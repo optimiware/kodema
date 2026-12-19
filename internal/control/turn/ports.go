@@ -7,7 +7,9 @@ import (
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/service"
+	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/id"
@@ -47,6 +49,11 @@ type ListFilter struct {
 	IncludeAll bool
 }
 
+// CheckoutResolver holds an authorized repository observation through one
+// admission. Bound threads already own their exact checkout.
+type CommitCheckout func(PinnedContext, []store.Lock) error
+type CheckoutResolver func(context.Context, identity.Principal, ThreadMeta, CommitCheckout) error
+
 // AdmitUnit is the complete atomic commit unit for admitting a durable room
 // frame plus zero or more disposable agent turns under a thread row lock.
 type AdmitUnit struct {
@@ -54,6 +61,9 @@ type AdmitUnit struct {
 	ThreadID               id.ThreadID
 	ExpectedContentVersion uint64
 	ExpectedNextSeq        uint64
+	ExpectedPin            PinnedContext // relational observation, including private binding identity
+	CheckoutLocks          []store.Lock
+	ServiceVersions        map[service.ServiceID]uint64
 	NextAdmissionSeq       uint64
 	Delivery               Delivery
 	Turns                  []Turn
@@ -80,24 +90,29 @@ type MarkDeliveredUnit struct {
 // ClaimUnit atomically claims a FIFO head or reclaims an expired lease.
 type ClaimUnit struct {
 	Scope           tenancy.Scope
+	ThreadID        id.ThreadID
+	ServiceID       service.ServiceID
+	ServiceVersion  uint64
 	TurnID          TurnID
 	ExpectedVersion uint64
 	ExpectedState   State
+	ExpectedPin     PinnedContext
 	ExpectedAttempt int
+	ExpectedLease   *time.Time
 	NextAttempt     int
 	ClaimTokenHash  [32]byte
 	ClaimedAt       time.Time
 	LeaseExpiresAt  time.Time
-	PinnedContext   *PinnedContext
 	At              time.Time
 	Events          []event.Envelope
 }
 
-// HeartbeatUnit renews lease_expires_at without bumping version so heartbeats
-// never invalidate an in-flight valid completion.
+// HeartbeatUnit renews a still-live claim. Concurrent valid completions
+// may retry the bumped row version under the same claim proof.
 type HeartbeatUnit struct {
 	Scope              tenancy.Scope
 	TurnID             TurnID
+	ServiceVersion     uint64
 	ExpectedAttempt    int
 	ExpectedClaimHash  [32]byte
 	NextLeaseExpiresAt time.Time
@@ -110,13 +125,13 @@ type CompleteUnit struct {
 	Scope                tenancy.Scope
 	ThreadID             id.ThreadID
 	TurnID               TurnID
+	ServiceVersion       uint64
 	ExpectedAttempt      int
 	ExpectedClaimHash    [32]byte
 	ExpectedVersion      uint64
 	ReplyFrameID         string
 	Result               Result
 	Delivery             Delivery
-	UpdatePlanRef        string
 	ExpectedPlanRevision *uint64
 	At                   time.Time
 	Audit                []event.Audit
@@ -127,6 +142,7 @@ type CompleteUnit struct {
 type FailUnit struct {
 	Scope             tenancy.Scope
 	TurnID            TurnID
+	ServiceVersion    uint64
 	ExpectedAttempt   int
 	ExpectedClaimHash [32]byte
 	ExpectedVersion   uint64
@@ -173,6 +189,7 @@ type ExpireUnit struct {
 	TurnID          TurnID
 	ExpectedVersion uint64
 	ExpectedState   State
+	ExpectedExpiry  time.Time
 	FailureCode     string
 	FailureReason   string
 	At              time.Time
@@ -228,17 +245,14 @@ type PendingRoomLister interface {
 // ThreadMeta carries the thread row fields needed for atomic turn admission
 // and plan revision CAS without altering lifecycle_version.
 type ThreadMeta struct {
-	ID                   id.ThreadID
-	Scope                tenancy.Scope
-	State                thread.State
-	ContentVersion       uint64
-	LifecycleVersion     uint64
-	NextAdmissionSeq     uint64
-	RepositoryResourceID string
-	WorkRef              string
-	PlanRef              string
-	PlanRevision         uint64
-	SettledAt            *time.Time
+	ID               id.ThreadID
+	Scope            tenancy.Scope
+	State            thread.State
+	ContentVersion   uint64
+	LifecycleVersion uint64
+	NextAdmissionSeq uint64
+	PinnedContext
+	SettledAt *time.Time
 }
 
 // ClaimableTurn is one service-inbox candidate offered to an eligible service.

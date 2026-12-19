@@ -100,191 +100,118 @@ type ManagementConfig struct {
 // Management orchestrates authorized pipeline authoring. Each mutation builds
 // one complete ChangeUnit whose authority reads are re-read and confirmed
 // before the unit commits.
-type Management struct {
-	clock        Clock
-	ids          IDSource
-	authorizer   authorize.Authorizer
-	authority    authorize.AuthorityReader
-	changes      ChangePort
-	reader       Reader
-	services     service.ServiceReader
-	gitTemplates GitTemplateFetcher
-}
+type Management struct{ config ManagementConfig }
 
 // NewManagement validates the management boundary dependencies.
 func NewManagement(config ManagementConfig) (*Management, error) {
 	if config.Clock == nil || config.IDs == nil || config.Authorizer == nil || config.Authority == nil || config.Changes == nil || config.Reader == nil {
 		return nil, fault.New(fault.InternalFailure, "management requires clock, ids, authorizer, authority, changes and reader")
 	}
-	return &Management{
-		clock:        config.Clock,
-		ids:          config.IDs,
-		authorizer:   config.Authorizer,
-		authority:    config.Authority,
-		changes:      config.Changes,
-		reader:       config.Reader,
-		services:     config.Services,
-		gitTemplates: config.GitTemplates,
-	}, nil
+	return &Management{config: config}, nil
 }
 
 // Apply authorizes and commits one pipeline creation or same-name replacement.
-func (management *Management) Apply(ctx context.Context, command ApplyCommand) (ChangeResult, error) {
-	const operation authorize.OperationName = "pipeline.apply"
-	if err := management.authorize(ctx, command.Actor, operation, command.Scope); err != nil {
+func (m *Management) Apply(ctx context.Context, c ApplyCommand) (ChangeResult, error) {
+	return m.change(ctx, ChangeApply, UpdateCommand{Actor: c.Actor, Scope: c.Scope, Name: c.Name, YAML: c.YAML, CallerKey: c.CallerKey, Content: c.Content})
+}
+
+func (m *Management) Update(ctx context.Context, c UpdateCommand) (ChangeResult, error) {
+	return m.change(ctx, ChangeUpdate, c)
+}
+
+func (m *Management) Delete(ctx context.Context, c DeleteCommand) (ChangeResult, error) {
+	return m.change(ctx, ChangeDelete, UpdateCommand{Actor: c.Actor, Scope: c.Scope, PipelineID: c.PipelineID, ExpectedVersion: c.ExpectedVersion, CallerKey: c.CallerKey, Content: c.Content})
+}
+
+// Only apply discovers its version by name. Explicit updates and deletes
+// always carry the caller's version through the receipt-first commit.
+func (m *Management) change(ctx context.Context, kind ChangeKind, c UpdateCommand) (ChangeResult, error) {
+	op := authorize.OperationName("pipeline." + kind)
+	if err := m.authorize(ctx, c.Actor, op, c.Scope); err != nil {
 		return ChangeResult{}, err
 	}
-	if err := validatePipelineName(command.Name); err != nil {
-		return ChangeResult{}, err
-	}
-	canonicalYAML, parsed, err := compileServerDocument(ctx, command.Scope, command.Actor, command.YAML, DefaultLimits, management.gitTemplates)
-	if err != nil {
-		return ChangeResult{}, err
-	}
-	request := changeRequest{
-		kind:        ChangeApply,
-		operation:   operation,
-		scope:       command.Scope,
-		actor:       command.Actor,
-		name:        command.Name,
-		yaml:        canonicalYAML,
-		callerKey:   command.CallerKey,
-		content:     command.Content,
-		subjectID:   command.Name,
-		subjectBase: 0,
-	}
-	current, err := management.reader.ByName(ctx, command.Scope, command.Name)
-	if err != nil {
-		if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
+	var parsed parsedDocument
+	var err error
+	if kind != ChangeDelete {
+		if err := validatePipelineName(c.Name); err != nil {
 			return ChangeResult{}, err
 		}
-	} else {
-		projected, err := withPushProjection(current)
+		c.YAML, parsed, err = compileServerDocument(ctx, c.Scope, c.Actor, c.YAML, DefaultLimits, m.config.GitTemplates)
 		if err != nil {
 			return ChangeResult{}, err
 		}
-		current = projected
-		request.pipelineID = current.ID
-		request.expected = current.Version
-		request.subjectID = string(current.ID)
-		request.subjectBase = current.Version
-		request.includePush = !pushEqual(pushOf(current), parsed.push)
 	}
-	if request.pipelineID == "" {
-		request.includePush = parsed.push != nil
+	var current Definition
+	if kind == ChangeApply {
+		current, err = m.config.Reader.ByName(ctx, c.Scope, c.Name)
+	} else {
+		current, err = m.config.Reader.Get(ctx, c.Scope, c.PipelineID)
 	}
-	request.push = parsed.push
-	unit, err := management.buildChangeUnit(request)
 	if err != nil {
-		return ChangeResult{}, err
-	}
-	return management.commit(ctx, unit)
-}
-
-// Update authorizes and commits one versioned pipeline replacement.
-func (management *Management) Update(ctx context.Context, command UpdateCommand) (ChangeResult, error) {
-	const operation authorize.OperationName = "pipeline.update"
-	if err := management.authorize(ctx, command.Actor, operation, command.Scope); err != nil {
-		return ChangeResult{}, err
-	}
-	if err := validatePipelineName(command.Name); err != nil {
-		return ChangeResult{}, err
-	}
-	canonicalYAML, parsed, err := compileServerDocument(ctx, command.Scope, command.Actor, command.YAML, DefaultLimits, management.gitTemplates)
-	if err != nil {
-		return ChangeResult{}, err
-	}
-	current, err := management.reader.Get(ctx, command.Scope, command.PipelineID)
-	if err != nil {
-		return ChangeResult{}, err
-	}
-	projected, err := withPushProjection(current)
-	if err != nil {
-		return ChangeResult{}, err
-	}
-	current = projected
-	unit, err := management.buildChangeUnit(changeRequest{
-		kind:        ChangeUpdate,
-		operation:   operation,
-		scope:       command.Scope,
-		actor:       command.Actor,
-		pipelineID:  command.PipelineID,
-		name:        command.Name,
-		yaml:        canonicalYAML,
-		expected:    command.ExpectedVersion,
-		callerKey:   command.CallerKey,
-		content:     command.Content,
-		subjectID:   string(command.PipelineID),
-		subjectBase: command.ExpectedVersion,
-		includePush: !pushEqual(pushOf(current), parsed.push),
-		push:        parsed.push,
-	})
-	if err != nil {
-		return ChangeResult{}, err
-	}
-	return management.commit(ctx, unit)
-}
-
-// Delete authorizes and commits one versioned pipeline deletion.
-func (management *Management) Delete(ctx context.Context, command DeleteCommand) (ChangeResult, error) {
-	const operation authorize.OperationName = "pipeline.delete"
-	if err := management.authorize(ctx, command.Actor, operation, command.Scope); err != nil {
-		return ChangeResult{}, err
-	}
-	current, err := management.reader.Get(ctx, command.Scope, command.PipelineID)
-	if err != nil {
-		if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
+		// A missing row is a new apply or a possible lost delete reply.
+		if class, _ := fault.ClassOf(err); class != fault.NotFound || kind == ChangeUpdate {
 			return ChangeResult{}, err
 		}
-		// The row may already be gone because this exact delete committed and
-		// its response was lost. The receipt-first change port still has to
-		// observe the unit so the retry converges on the original result
-		// instead of failing not_found before the replay check runs.
-		current = Definition{ID: command.PipelineID}
+		current = Definition{}
 	} else {
-		projected, err := withPushProjection(current)
+		current, err = withPushProjection(current)
 		if err != nil {
 			return ChangeResult{}, err
 		}
-		current = projected
 	}
-	unit, err := management.buildChangeUnit(changeRequest{
-		kind:        ChangeDelete,
-		operation:   operation,
-		scope:       command.Scope,
-		actor:       command.Actor,
-		pipelineID:  command.PipelineID,
-		name:        current.Name,
-		expected:    command.ExpectedVersion,
-		callerKey:   command.CallerKey,
-		content:     command.Content,
-		subjectID:   string(command.PipelineID),
-		subjectBase: command.ExpectedVersion,
-		includePush: pushOf(current) != nil,
-	})
+	if kind == ChangeApply {
+		c.PipelineID, c.ExpectedVersion = current.ID, current.Version
+	}
+	if kind == ChangeDelete {
+		c.Name = current.Name
+	}
+	subject := string(c.PipelineID)
+	if kind == ChangeApply && subject == "" {
+		subject = c.Name
+	}
+	grant, err := authorize.RegistryRequires(op)
 	if err != nil {
 		return ChangeResult{}, err
 	}
-	return management.commit(ctx, unit)
+	reads := []authorize.AuthorityRead{
+		authorize.NewRead(op, grant, authorize.CheckMembership, c.Scope, c.Actor.ID, "", 0),
+		authorize.NewRead(op, grant, authorize.CheckPipelineVersion, c.Scope, c.Actor.ID, string(c.PipelineID), c.ExpectedVersion),
+	}
+	if !pushEqual(pushOf(current), parsed.push) {
+		reads = append(reads, authorize.NewRead(op, grant, authorize.CheckPushServiceAdmin, c.Scope, c.Actor.ID, "", 0))
+	}
+	now := m.config.Clock.Now()
+	record, audit, err := event.CommandRecords(m.config.IDs, c.Scope, c.Actor.ID, string(op), c.CallerKey, c.Content, now, nil)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	envelope, err := event.ShellEvent(m.config.IDs, event.TypeConfigChanged, c.Scope, subject, c.ExpectedVersion+1, c.Actor.ID, now)
+	if err != nil {
+		return ChangeResult{}, err
+	}
+	return m.commit(ctx, ChangeUnit{Owner: c.Scope, Kind: kind, PipelineID: c.PipelineID, Name: c.Name, YAML: slices.Clone(c.YAML),
+		ExpectedVersion: c.ExpectedVersion, PushTriggers: pushProjection(parsed.push), Receipt: record, Audit: []event.Audit{audit},
+		Events: []event.Envelope{envelope}, Authority: reads, PostCommit: []event.PostCommitEffect{event.PublishEffect()}})
+}
+
+func (m *Management) authorizeRead(ctx context.Context, actor authorize.Principal, op authorize.OperationName, scope tenancy.Scope) error {
+	if err := m.authorize(ctx, actor, op, scope); err != nil {
+		return err
+	}
+	grant, err := authorize.RegistryRequires(op)
+	if err != nil {
+		return err
+	}
+	return authorize.ConfirmCurrent(ctx, m.config.Authority, []authorize.AuthorityRead{authorize.NewRead(op, grant, authorize.CheckMembership, scope, actor.ID, "", 0)})
 }
 
 // Read authorizes, rechecks current membership and returns one definition.
-func (management *Management) Read(ctx context.Context, command ReadCommand) (Definition, error) {
+func (m *Management) Read(ctx context.Context, command ReadCommand) (Definition, error) {
 	const operation authorize.OperationName = "pipeline.read"
-	if err := management.authorize(ctx, command.Actor, operation, command.Scope); err != nil {
+	if err := m.authorizeRead(ctx, command.Actor, operation, command.Scope); err != nil {
 		return Definition{}, err
 	}
-	requires, err := registryRequires(operation)
-	if err != nil {
-		return Definition{}, err
-	}
-	reads := []authorize.AuthorityRead{
-		newAuthorityRead(operation, requires, authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0),
-	}
-	if err := management.confirm(ctx, reads); err != nil {
-		return Definition{}, err
-	}
-	current, err := management.reader.Get(ctx, command.Scope, command.PipelineID)
+	current, err := m.config.Reader.Get(ctx, command.Scope, command.PipelineID)
 	if err != nil {
 		return Definition{}, err
 	}
@@ -293,22 +220,12 @@ func (management *Management) Read(ctx context.Context, command ReadCommand) (De
 
 // List authorizes, rechecks current membership and returns the scoped
 // definitions.
-func (management *Management) List(ctx context.Context, command ListCommand) ([]Definition, error) {
+func (m *Management) List(ctx context.Context, command ListCommand) ([]Definition, error) {
 	const operation authorize.OperationName = "pipeline.list"
-	if err := management.authorize(ctx, command.Actor, operation, command.Scope); err != nil {
+	if err := m.authorizeRead(ctx, command.Actor, operation, command.Scope); err != nil {
 		return nil, err
 	}
-	requires, err := registryRequires(operation)
-	if err != nil {
-		return nil, err
-	}
-	reads := []authorize.AuthorityRead{
-		newAuthorityRead(operation, requires, authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0),
-	}
-	if err := management.confirm(ctx, reads); err != nil {
-		return nil, err
-	}
-	definitions, err := management.reader.List(ctx, command.Scope)
+	definitions, err := m.config.Reader.List(ctx, command.Scope)
 	if err != nil {
 		return nil, err
 	}
@@ -326,126 +243,25 @@ func (management *Management) List(ctx context.Context, command ListCommand) ([]
 // compile-time templates (`kodema/*@v1` and authorized `git://`), validates
 // the resulting flat pipeline, and returns canonical YAML without persisting
 // anything. Plain pipelines without `uses:` return exact input bytes.
-func (management *Management) Render(ctx context.Context, command RenderCommand) ([]byte, error) {
+func (m *Management) Render(ctx context.Context, command RenderCommand) ([]byte, error) {
 	const operation authorize.OperationName = "pipeline.read"
-	if err := management.authorize(ctx, command.Actor, operation, command.Scope); err != nil {
+	if err := m.authorizeRead(ctx, command.Actor, operation, command.Scope); err != nil {
 		return nil, err
 	}
-	requires, err := registryRequires(operation)
-	if err != nil {
-		return nil, err
-	}
-	reads := []authorize.AuthorityRead{
-		newAuthorityRead(operation, requires, authorize.CheckMembership, command.Scope, command.Actor.ID, "", 0),
-	}
-	if err := management.confirm(ctx, reads); err != nil {
-		return nil, err
-	}
-	canonicalYAML, _, err := compileServerDocument(ctx, command.Scope, command.Actor, command.YAML, DefaultLimits, management.gitTemplates)
+	canonicalYAML, _, err := compileServerDocument(ctx, command.Scope, command.Actor, command.YAML, DefaultLimits, m.config.GitTemplates)
 	if err != nil {
 		return nil, err
 	}
 	return canonicalYAML, nil
 }
 
-type changeRequest struct {
-	kind        ChangeKind
-	operation   authorize.OperationName
-	scope       tenancy.Scope
-	actor       authorize.Principal
-	pipelineID  PipelineID
-	name        string
-	yaml        []byte
-	expected    uint64
-	callerKey   string
-	content     receipt.Content
-	subjectID   string
-	subjectBase uint64
-	includePush bool
-	push        *PushTrigger
-}
-
-func (management *Management) buildChangeUnit(request changeRequest) (ChangeUnit, error) {
-	requires, err := registryRequires(request.operation)
-	if err != nil {
-		return ChangeUnit{}, err
-	}
-	contentHash, err := receipt.Fingerprint(request.content)
-	if err != nil {
-		return ChangeUnit{}, fault.Wrap(fault.InvalidInput, "receipt content is invalid", err)
-	}
-	receiptID, err := management.ids.NewReceiptID()
-	if err != nil {
-		return ChangeUnit{}, err
-	}
-	auditID, err := management.ids.NewEventID()
-	if err != nil {
-		return ChangeUnit{}, err
-	}
-	eventID, err := management.ids.NewEventID()
-	if err != nil {
-		return ChangeUnit{}, err
-	}
-	now := management.clock.Now()
-	reads := []authorize.AuthorityRead{
-		newAuthorityRead(request.operation, requires, authorize.CheckMembership, request.scope, request.actor.ID, "", 0),
-		newAuthorityRead(request.operation, requires, authorize.CheckPipelineVersion, request.scope, request.actor.ID, string(request.pipelineID), request.expected),
-	}
-	if request.includePush {
-		reads = append(reads, newAuthorityRead(request.operation, requires, authorize.CheckPushServiceAdmin, request.scope, request.actor.ID, "", 0))
-	}
-	unit := ChangeUnit{
-		Owner:           request.scope,
-		Kind:            request.kind,
-		PipelineID:      request.pipelineID,
-		Name:            request.name,
-		YAML:            append([]byte(nil), request.yaml...),
-		ExpectedVersion: request.expected,
-		PushTriggers:    pushProjection(request.push),
-		Receipt: receipt.Record{
-			ID: receiptID,
-			Key: receipt.Key{
-				TenantID:    request.scope.TenantID,
-				ProjectID:   request.scope.ProjectID,
-				PrincipalID: request.actor.ID,
-				Operation:   string(request.operation),
-				CallerKey:   request.callerKey,
-			},
-			ContentHash: contentHash,
-			At:          now,
-		},
-		Audit: []event.Audit{{
-			ID:        auditID,
-			Scope:     request.scope,
-			Actor:     request.actor.ID,
-			Operation: string(request.operation),
-			At:        now,
-		}},
-		Events: []event.Envelope{{
-			ID:             eventID,
-			Type:           event.TypeConfigChanged,
-			Source:         event.Source{Kind: event.SourceShell, PrincipalID: request.actor.ID},
-			At:             now,
-			Scope:          request.scope,
-			SubjectID:      request.subjectID,
-			SubjectVersion: request.subjectBase + 1,
-		}},
-		Authority:  reads,
-		PostCommit: []event.PostCommitEffect{{Kind: event.PostPublishEvent}},
-	}
-	if err := unit.Receipt.Key.Validate(); err != nil {
-		return ChangeUnit{}, err
-	}
-	return unit, nil
-}
-
-func (management *Management) commit(ctx context.Context, unit ChangeUnit) (ChangeResult, error) {
+func (m *Management) commit(ctx context.Context, unit ChangeUnit) (ChangeResult, error) {
 	// A pipeline-version read is enforced atomically by the change port after
 	// its receipt-first replay check. Confirming it here would reject a
 	// lost-response retry whose committed write already advanced the version,
 	// so the replay would never be reached. Current membership (and the push
 	// grant) are still rechecked before the port is invoked.
-	if err := management.confirm(ctx, preCommitReads(unit.Authority)); err != nil {
+	if err := authorize.ConfirmCurrent(ctx, m.config.Authority, preCommitReads(unit.Authority)); err != nil {
 		return ChangeResult{}, err
 	}
 	// Pre-validate referenced on.push services when a ServiceReader is supplied,
@@ -458,7 +274,7 @@ func (management *Management) commit(ctx context.Context, unit ChangeUnit) (Chan
 	var invalidPushService error
 	if unit.Kind == ChangeApply || unit.Kind == ChangeUpdate {
 		for _, trigger := range unit.PushTriggers {
-			if err := management.validatePushService(ctx, unit.Owner, trigger.Service); err != nil {
+			if err := m.validatePushService(ctx, unit.Owner, trigger.Service); err != nil {
 				if class, ok := fault.ClassOf(err); !ok || class != fault.InvalidInput {
 					return ChangeResult{}, err
 				}
@@ -467,7 +283,7 @@ func (management *Management) commit(ctx context.Context, unit ChangeUnit) (Chan
 			}
 		}
 	}
-	result, err := management.changes.Change(ctx, unit)
+	result, err := m.config.Changes.Change(ctx, unit)
 	if err != nil {
 		if invalidPushService != nil {
 			if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
@@ -483,17 +299,17 @@ func (management *Management) commit(ctx context.Context, unit ChangeUnit) (Chan
 // service exists in project or tenant scope, is enabled and holds the engineer
 // role required to start executions on push. Failing fast here prevents silent
 // push-trigger drops at runtime.
-func (management *Management) validatePushService(ctx context.Context, scope tenancy.Scope, serviceID service.ServiceID) error {
-	if management.services == nil {
+func (m *Management) validatePushService(ctx context.Context, scope tenancy.Scope, serviceID service.ServiceID) error {
+	if m.config.Services == nil {
 		return nil
 	}
-	account, err := management.services.ReadService(ctx, service.ServiceReadRequest{
+	account, err := m.config.Services.ReadService(ctx, service.ServiceReadRequest{
 		Scope:     scope,
 		ServiceID: serviceID,
 	})
 	if err != nil {
 		if class, ok := fault.ClassOf(err); ok && class == fault.NotFound && scope.ProjectScoped() {
-			account, err = management.services.ReadService(ctx, service.ServiceReadRequest{
+			account, err = m.config.Services.ReadService(ctx, service.ServiceReadRequest{
 				Scope:     tenancy.Scope{TenantID: scope.TenantID},
 				ServiceID: serviceID,
 			})
@@ -528,19 +344,11 @@ func preCommitReads(reads []authorize.AuthorityRead) []authorize.AuthorityRead {
 	return filtered
 }
 
-func (management *Management) confirm(ctx context.Context, reads []authorize.AuthorityRead) error {
-	facts, err := management.authority.Read(ctx, reads)
-	if err != nil {
-		return err
-	}
-	return authorize.Confirm(reads, facts)
-}
-
-func (management *Management) authorize(ctx context.Context, actor authorize.Principal, operation authorize.OperationName, scope tenancy.Scope) error {
+func (m *Management) authorize(ctx context.Context, actor authorize.Principal, operation authorize.OperationName, scope tenancy.Scope) error {
 	if !actor.Scope.Contains(scope) {
 		return fault.New(fault.Forbidden, "actor scope does not match command scope")
 	}
-	decision, err := management.authorizer.Authorize(ctx, actor, operation, scope)
+	decision, err := m.config.Authorizer.Authorize(ctx, actor, operation, scope)
 	if err != nil {
 		return err
 	}
@@ -548,26 +356,6 @@ func (management *Management) authorize(ctx context.Context, actor authorize.Pri
 		return fault.New(fault.Forbidden, fmt.Sprintf("principal is not authorized for %q", operation))
 	}
 	return nil
-}
-
-func registryRequires(operation authorize.OperationName) (authorize.Requires, error) {
-	registered, ok := authorize.LookupOperation(operation)
-	if !ok {
-		return authorize.Requires{}, fault.New(fault.InternalFailure, fmt.Sprintf("operation %q is not registered", operation))
-	}
-	return registered.Requires, nil
-}
-
-func newAuthorityRead(operation authorize.OperationName, requires authorize.Requires, check authorize.AuthorityCheck, scope tenancy.Scope, principal id.PrincipalID, target string, expected uint64) authorize.AuthorityRead {
-	return authorize.AuthorityRead{
-		Operation:       operation,
-		Required:        requires,
-		Check:           check,
-		Scope:           scope,
-		PrincipalID:     principal,
-		TargetID:        target,
-		ExpectedVersion: expected,
-	}
 }
 
 func validatePipelineName(name string) error {
@@ -589,21 +377,7 @@ func validatePipelineName(name string) error {
 }
 
 func pushEqual(left, right *PushTrigger) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	if left.Repository != right.Repository || left.Service != right.Service {
-		return false
-	}
-	if len(left.Refs) != len(right.Refs) {
-		return false
-	}
-	for index := range left.Refs {
-		if left.Refs[index] != right.Refs[index] {
-			return false
-		}
-	}
-	return true
+	return left == right || left != nil && right != nil && left.Repository == right.Repository && left.Service == right.Service && slices.Equal(left.Refs, right.Refs)
 }
 
 // pushOf returns the single effective push trigger a definition carries: the
@@ -627,24 +401,13 @@ func pushProjection(push *PushTrigger) []PushTrigger {
 	if push == nil {
 		return nil
 	}
-	return []PushTrigger{{
-		Repository: push.Repository,
-		Service:    push.Service,
-		Refs:       append([]string(nil), push.Refs...),
-	}}
+	return clonePushTriggers([]PushTrigger{*push})
 }
 
 func clonePushTriggers(triggers []PushTrigger) []PushTrigger {
-	if triggers == nil {
-		return nil
-	}
-	cloned := make([]PushTrigger, len(triggers))
-	for index, trigger := range triggers {
-		cloned[index] = PushTrigger{
-			Repository: trigger.Repository,
-			Service:    trigger.Service,
-			Refs:       append([]string(nil), trigger.Refs...),
-		}
+	cloned := slices.Clone(triggers)
+	for i := range cloned {
+		cloned[i].Refs = slices.Clone(triggers[i].Refs)
 	}
 	return cloned
 }

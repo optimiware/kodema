@@ -243,8 +243,9 @@ func (m *KodemaExecutionSandboxManager) Acquire(ctx context.Context, req Sandbox
 	idemKey := deriveIdemKey("hrn-sbox:", idemScope)
 
 	decoded, err := servicekit.InvokePublicOperation(ctx, m.handler, OperationPipelineStart, api.PipelineStartRequest{
-		ProjectID: string(m.project),
-		YAML:      yamlBytes,
+		WorkAttempt: req.WorkAttempt,
+		ProjectID:   string(m.project),
+		YAML:        yamlBytes,
 	}, nil, idemKey)
 	if err != nil {
 		cleanupSecret()
@@ -689,6 +690,12 @@ func sandboxFailureDetail(inspected api.ExecutionInspectResult) string {
 }
 
 func validateSandboxRequest(req SandboxRequest) error {
+	if req.WorkAttempt != nil && (req.WorkAttempt.Validate() != nil || req.WorkAttempt.ExecutionID != req.ExecutionID || req.WorkAttempt.ActionID != req.ActionID || req.CheckoutCommit == "") {
+		return errors.New("invalid sandbox parent attempt")
+	}
+	if req.CheckoutCommit != "" && (!isValidCommitSHA(req.CheckoutCommit) || req.BaseRef != req.CheckoutCommit || req.Repository == "" || len(req.TrustedOrigins) == 0) {
+		return errors.New("invalid pinned sandbox checkout")
+	}
 	for _, field := range []struct {
 		name  string
 		value string
@@ -772,7 +779,9 @@ func BuildSandboxPipelineYAML(req SandboxRequest, tokenSecretName string) ([]byt
 	var script strings.Builder
 	script.WriteString("set -eu\n")
 
-	if req.Repository != "" {
+	if req.CheckoutCommit != "" {
+		writePinnedCheckout(&script, req)
+	} else if req.Repository != "" {
 		branchShort := strings.TrimPrefix(req.WorkBranch, "refs/heads/")
 		if branchShort == "" {
 			branchShort = "work/" + req.ThreadID
@@ -940,7 +949,7 @@ func CommitAndPushViaSandboxMCP(
 }
 
 func isValidCommitSHA(s string) bool {
-	if len(s) != 40 {
+	if (len(s) != 40 && len(s) != 64) || strings.Trim(s, "0") == "" {
 		return false
 	}
 	for i := 0; i < len(s); i++ {

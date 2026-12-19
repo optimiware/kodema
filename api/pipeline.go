@@ -200,10 +200,11 @@ func (result PipelineDeleteResult) Validate() error {
 // YAML document on the thread-free executions route. An inline document is
 // admitted with no stored pipeline row and is identified by its exact bytes.
 type PipelineStartRequest struct {
-	ProjectID  string            `json:"project_id,omitempty" schema:"id"`
-	PipelineID string            `json:"pipeline_id,omitempty" schema:"id"`
-	YAML       []byte            `json:"yaml,omitempty" schema:"yaml"`
-	Inputs     map[string]string `json:"inputs,omitempty"`
+	WorkAttempt *WorkAttempt      `json:"work_attempt,omitempty"`
+	ProjectID   string            `json:"project_id,omitempty" schema:"id"`
+	PipelineID  string            `json:"pipeline_id,omitempty" schema:"id"`
+	YAML        []byte            `json:"yaml,omitempty" schema:"yaml"`
+	Inputs      map[string]string `json:"inputs,omitempty"`
 }
 
 // Validate checks the optional project identity, the exclusive stored/inline
@@ -215,6 +216,14 @@ func (request PipelineStartRequest) Validate() error {
 	}
 	stored := request.PipelineID != ""
 	inline := len(request.YAML) > 0
+	if request.WorkAttempt != nil {
+		if !inline {
+			return invalid("work_attempt requires an inline sandbox")
+		}
+		if err := request.WorkAttempt.Validate(); err != nil {
+			return err
+		}
+	}
 	switch {
 	case stored && inline:
 		return invalid("pipeline.start accepts exactly one of pipeline_id or yaml; both were supplied")
@@ -253,11 +262,13 @@ func PipelineStartIdempotencyContent(request PipelineStartRequest, expectedVersi
 		}
 		digest := sha256.Sum256(request.YAML)
 		return json.Marshal(struct {
-			YAMLSHA256 string            `json:"yaml_sha256"`
-			Inputs     map[string]string `json:"inputs"`
+			YAMLSHA256  string            `json:"yaml_sha256"`
+			Inputs      map[string]string `json:"inputs"`
+			WorkAttempt *WorkAttempt      `json:"work_attempt,omitempty"`
 		}{
-			YAMLSHA256: "sha256:" + hex.EncodeToString(digest[:]),
-			Inputs:     inputs,
+			YAMLSHA256:  "sha256:" + hex.EncodeToString(digest[:]),
+			Inputs:      inputs,
+			WorkAttempt: request.WorkAttempt,
 		})
 	}
 	if expectedVersion == nil {

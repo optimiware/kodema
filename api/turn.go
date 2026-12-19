@@ -52,6 +52,8 @@ func validTurnSessionPolicy(policy string) bool {
 // TurnPinnedContext carries immutable repository/ref/plan pointers pinned for
 // a turn so reclaims observe identical inputs.
 type TurnPinnedContext struct {
+	*CodingRevision
+	SummaryRef           string `json:"summary_ref,omitempty" schema:"kv_key"`
 	RepositoryResourceID string `json:"repository_resource_id,omitempty"`
 	Repository           string `json:"repository,omitempty"`
 	WorkRef              string `json:"work_ref,omitempty"`
@@ -73,6 +75,7 @@ type TurnControlDirectiveView struct {
 // TurnResultView carries bounded, redacted summary metadata committed on
 // successful turn completion.
 type TurnResultView struct {
+	PlanSelected  *bool               `json:"plan_selected,omitempty"`
 	ReplyFrameID  string              `json:"reply_frame_id,omitempty"`
 	PlanRef       string              `json:"plan_ref,omitempty"`
 	PlanRevision  uint64              `json:"plan_revision,omitempty"`
@@ -147,6 +150,20 @@ func (v TurnView) Validate() error {
 	if v.Deadline.IsZero() || v.CreatedAt.IsZero() || v.UpdatedAt.IsZero() {
 		return invalid("turn timestamps must be non-zero")
 	}
+	if v.PinnedContext != nil {
+		if pin := v.PinnedContext.Pin(); pin != nil {
+			if err := pin.Validate(); err != nil {
+				return err
+			}
+		} else if v.PinnedContext.SummaryRef != "" {
+			return invalid("unbound turn summary")
+		}
+	}
+	if v.Result != nil && v.Result.PlanSelected != nil {
+		if *v.Result.PlanSelected != (v.Result.PlanRevision != 0) || v.Result.PlanRevision > MaxSafeRevision || v.Result.PlanRef != "" && !ValidKVKey(v.Result.PlanRef) {
+			return invalid("inconsistent plan selection result")
+		}
+	}
 	return nil
 }
 
@@ -208,9 +225,13 @@ func (r TurnReadResult) Validate() error {
 
 // TurnClaimRequest is the turn.claim input.
 type TurnClaimRequest struct {
-	TurnID        string             `json:"turn_id,omitempty" schema:"id"`
-	ClaimNonce    string             `json:"claim_nonce,omitempty"`
-	PinnedContext *TurnPinnedContext `json:"pinned_context,omitempty"`
+	TurnID     string `json:"turn_id,omitempty" schema:"id"`
+	ClaimNonce string `json:"claim_nonce,omitempty"`
+}
+
+func (r *TurnClaimRequest) UnmarshalJSON(data []byte) error {
+	type wire TurnClaimRequest
+	return decodeContinuity(data, (*wire)(r))
 }
 
 // Validate checks the optional turn identity and optional claim nonce.
@@ -282,15 +303,27 @@ type TurnCompleteRequest struct {
 	Refs                 []string            `json:"refs,omitempty"`
 	ToolSummaries        []ThreadToolSummary `json:"tool_summaries,omitempty"`
 	PlanRef              string              `json:"plan_ref,omitempty"`
-	ExpectedPlanRevision *uint64             `json:"expected_plan_revision,omitempty"`
+	ExpectedPlanRevision *uint64             `json:"expected_plan_revision,omitempty" schema:"revision"`
 	SessionID            string              `json:"session_id,omitempty"`
 	DurationMS           int64               `json:"duration_ms,omitempty"`
 	ToolCount            int                 `json:"tool_count,omitempty"`
 	CommandCount         int                 `json:"command_count,omitempty"`
 }
 
+func (r *TurnCompleteRequest) UnmarshalJSON(data []byte) error {
+	type wire TurnCompleteRequest
+	return decodeContinuity(data, (*wire)(r))
+}
+
 // Validate checks the bounded completion request.
 func (r TurnCompleteRequest) Validate() error {
+	// A legacy reply may display a plan without selecting it. A selection
+	// assertion always needs a durable plan and a non-exhausted CAS value.
+	if r.ExpectedPlanRevision != nil {
+		if _, _, ok := ParseKVRef(r.PlanRef); !ok || strings.TrimSpace(r.PlanRef) != r.PlanRef || *r.ExpectedPlanRevision >= MaxSafeRevision {
+			return invalid("invalid plan selection")
+		}
+	}
 	if r.TurnID != "" && !validID(r.TurnID) {
 		return invalid("turn_id is invalid")
 	}

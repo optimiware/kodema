@@ -65,7 +65,12 @@ func raceBlockingCommands() []string {
 // workspace file until the test releases it.
 func applyRaceBlockingPipeline(t *testing.T, harness *factory.Harness, name string) api.PipelineApplyResult {
 	t.Helper()
-	return applyPipeline(t, harness, name, marshalPipeline(t, pipelineDoc{
+	return applyPipeline(t, harness, name, raceBlockingPipeline(t, harness))
+}
+
+func raceBlockingPipeline(t *testing.T, harness *factory.Harness) []byte {
+	t.Helper()
+	return marshalPipeline(t, pipelineDoc{
 		Actions: []pipelineActionDoc{{
 			Name:     "work",
 			Image:    harness.Image.Reference,
@@ -73,7 +78,7 @@ func applyRaceBlockingPipeline(t *testing.T, harness *factory.Harness, name stri
 			Outputs:  []string{"artifact"},
 			Commands: raceBlockingCommands(),
 		}},
-	}))
+	})
 }
 
 // startBlockingExecution starts one blocking pipeline and returns the execution
@@ -1095,6 +1100,11 @@ type raceTask struct {
 func startRaceTask(t *testing.T, harness *factory.Harness, name, key string) raceTask {
 	t.Helper()
 	applied := applyRaceBlockingPipeline(t, harness, name)
+	return startAppliedRaceTask(t, harness, name, key, applied)
+}
+
+func startAppliedRaceTask(t *testing.T, harness *factory.Harness, name, key string, applied api.PipelineApplyResult) raceTask {
+	t.Helper()
 	created := harness.MustREST(harness.ProjectToken, "thread.create", api.ThreadCreateRequest{
 		ProjectID:  factory.ProjectID,
 		Title:      name,

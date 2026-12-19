@@ -311,8 +311,9 @@ func serviceExecutionRow(pipelineID pipeline.PipelineID, threadID id.ThreadID, e
 			Actions: []admittedActionWant{{Name: "build", Kind: definition.ActionKindContainer, Timeout: 5 * time.Minute}},
 		}),
 		"token_nonce": pgtest.NullValue, "token_expires_at": pgtest.NullValue,
-		"workspace_id": string(snapshotdoc.DeriveWorkspaceID(executionID)),
-		"failure":      pgtest.NullValue, "created_at": pgtest.FixtureTime,
+		"workspace_id":  string(snapshotdoc.DeriveWorkspaceID(executionID)),
+		"work_child_id": pgtest.NullValue,
+		"failure":       pgtest.NullValue, "created_at": pgtest.FixtureTime,
 	}
 }
 
@@ -464,7 +465,7 @@ func TestRealTaskLifecycleOnPostgreSQL(t *testing.T) {
 			// An ask without references stores the JSON value null (not SQL NULL):
 			// jsonColumn(nil) in internal/shell/store/units/work/task.go encodes it.
 			questionReferences = "null"
-			selection = pgtest.GoldenJSONOf(map[string]any{"initiator": "principal-1", "pipeline_id": string(applied.PipelineID), "inputs": nil, "completes_thread": true, "yaml_sha256": sha256.Sum256(pipelineYAML)})
+			selection = pgtest.GoldenJSONOf(map[string]any{"initiator": "principal-1", "initiator_kind": "human", "pipeline_id": string(applied.PipelineID), "inputs": nil, "completes_thread": true, "yaml_sha256": sha256.Sum256(pipelineYAML)})
 		}
 		var writerExec any = pgtest.NullValue
 		var settledAt any = pgtest.NullValue
@@ -1783,20 +1784,35 @@ func TestObservedTaskCompleteOnPostgreSQL(t *testing.T) {
 
 func withThreadRowDefaults(row map[string]any) map[string]any {
 	defaults := map[string]any{
-		"thread_archive_refs":    pgtest.NullValue,
-		"last_activity_at":       pgtest.NullValue,
-		"next_admission_seq":     int64(0),
-		"settled_at":             pgtest.NullValue,
-		"settled_reason":         pgtest.NullValue,
-		"purged_at":              pgtest.NullValue,
-		"topic_kind":             pgtest.NullValue,
-		"topic_key":              pgtest.NullValue,
-		"repository_resource_id": pgtest.NullValue,
-		"work_ref":               pgtest.NullValue,
-		"plan_ref":               pgtest.NullValue,
-		"plan_revision":          int64(0),
-		"summary_ref":            pgtest.NullValue,
-		"writer_execution_id":    pgtest.NullValue,
+		"thread_archive_refs":        pgtest.NullValue,
+		"last_activity_at":           pgtest.NullValue,
+		"next_admission_seq":         int64(0),
+		"settled_at":                 pgtest.NullValue,
+		"settled_reason":             pgtest.NullValue,
+		"purged_at":                  pgtest.NullValue,
+		"topic_kind":                 pgtest.NullValue,
+		"topic_key":                  pgtest.NullValue,
+		"repository_resource_id":     pgtest.NullValue,
+		"repository_binding_version": pgtest.NullValue,
+		"repository_binding_id":      pgtest.NullValue,
+		"repository_binding_sha256":  pgtest.NullValue,
+		"repository":                 pgtest.NullValue,
+		"target_ref":                 pgtest.NullValue,
+		"base_commit":                pgtest.NullValue,
+		"work_ref_unborn":            pgtest.NullValue,
+		"work_revision":              int64(0),
+		"work_commit":                pgtest.NullValue,
+		"work_origin":                pgtest.NullValue,
+		"work_actor_kind":            pgtest.NullValue,
+		"work_actor_id":              pgtest.NullValue,
+		"work_at":                    pgtest.NullValue,
+		"work_execution_id":          pgtest.NullValue,
+		"work_action_name":           pgtest.NullValue,
+		"work_ref":                   pgtest.NullValue,
+		"plan_ref":                   pgtest.NullValue,
+		"plan_revision":              int64(0),
+		"summary_ref":                pgtest.NullValue,
+		"writer_execution_id":        pgtest.NullValue,
 	}
 	for k, v := range defaults {
 		if _, exists := row[k]; !exists {

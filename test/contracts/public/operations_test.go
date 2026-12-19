@@ -83,6 +83,9 @@ var operationCases = []operationCase{
 	{operation: "project.create", request: api.ProjectCreateRequest{}, result: api.ProjectCreateResult{}, identifiers: []string{"project_id"}},
 	{operation: "project.update", request: api.ProjectUpdateRequest{}, result: api.ProjectUpdateResult{}},
 	{operation: "project.list", request: api.ProjectListRequest{}, result: api.ProjectListResult{}},
+	{operation: "project.coding_defaults.read", request: api.CodingDefaultsRequest{}, result: api.CodingDefaultsResult{}},
+	{operation: "project.coding_defaults.set", request: api.CodingDefaultsSetRequest{}, result: api.CodingDefaultsResult{}},
+	{operation: "project.coding_defaults.clear", request: api.CodingDefaultsRequest{}, result: api.CodingDefaultsResult{}},
 	{operation: "membership.grant", request: api.MembershipGrantRequest{}, result: api.MembershipGrantResult{}, enums: []enumProbe{{"roles", `["owner"]`}}},
 	{operation: "membership.revoke", request: api.MembershipRevokeRequest{}, result: api.MembershipRevokeResult{}},
 	{operation: "membership.list", request: api.MembershipListRequest{}, result: api.MembershipListResult{}},
@@ -132,6 +135,8 @@ var operationCases = []operationCase{
 	{operation: "thread.select_pipeline", request: api.ThreadSelectPipelineRequest{}, result: api.ThreadSelectPipelineResult{}, identifiers: []string{"pipeline_id"}},
 	{operation: "thread.start", request: api.ThreadStartRequest{}, result: api.ThreadStartResult{}, identifiers: []string{"pipeline_id"}},
 	{operation: "thread.restart", request: api.ThreadRestartRequest{}, result: api.ThreadRestartResult{}, identifiers: []string{"pipeline_id"}},
+	{operation: "thread.adopt_revision", request: api.RevisionRepairRequest{}, result: api.RevisionRepairResult{}, identifiers: []string{"repository_resource_id"}},
+	{operation: "thread.reset_revision", request: api.RevisionRepairRequest{}, result: api.RevisionRepairResult{}, identifiers: []string{"repository_resource_id"}},
 	{operation: "thread.create_and_start", request: api.ThreadCreateAndStartRequest{}, result: api.ThreadCreateAndStartResult{}, identifiers: []string{"pipeline_id"}},
 	{operation: "thread.ask", request: api.ThreadAskRequest{}, result: api.ThreadAskResult{}, enums: []enumProbe{{"assignment", `"role/owner"`}}},
 	{operation: "thread.reply", request: api.ThreadReplyRequest{}, result: api.ThreadReplyResult{}, identifiers: []string{"question_id"}},
@@ -318,7 +323,7 @@ func jsonFieldName(field reflect.StructField) (name string, omitempty bool, ok b
 		name = field.Name
 	}
 	for _, option := range parts[1:] {
-		if option == "omitempty" {
+		if option == "omitempty" || option == "omitzero" {
 			omitempty = true
 		}
 	}
@@ -332,9 +337,8 @@ func structFields(typ reflect.Type) []reflect.StructField {
 		return nil
 	}
 	fields := make([]reflect.StructField, 0, typ.NumField())
-	for index := 0; index < typ.NumField(); index++ {
-		field := typ.Field(index)
-		if !field.IsExported() {
+	for _, field := range reflect.VisibleFields(typ) {
+		if !field.IsExported() || field.Anonymous {
 			continue
 		}
 		if _, _, ok := jsonFieldName(field); !ok {

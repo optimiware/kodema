@@ -35,6 +35,7 @@ func bindingFixture() map[string]any {
 		"reportable_events": []byte(`["git.ref.updated"]`),
 		"metadata":          []byte(`{"repo":"acme/app"}`),
 		"version":           int64(4),
+		"created_at":        testTime(),
 	}
 }
 
@@ -165,6 +166,17 @@ func TestStoreReadBindingRefusesCrossScopeRow(t *testing.T) {
 	if got := db.conn(t).terminalCalls(); got != 1 {
 		t.Fatalf("cross-scope binding read issued %d terminal calls; want 1", got)
 	}
+}
+
+func TestStoreReadBindingRefusesWrongEnforcer(t *testing.T) {
+	fixture := bindingFixture()
+	fixture["service_id"] = "another-service"
+	db := newFakeDB()
+	db.script.setQuery(queryByTable(map[string]map[string]any{"resource_bindings": fixture}))
+	_, err := New(db).ReadBinding(t.Context(), verify.BindingQuery{
+		Scope: testProjectScope(), ResourceID: testResourceID, ServiceID: testServiceID,
+	})
+	assertFaultClass(t, err, fault.InternalFailure)
 }
 
 func TestStoreReadBindingRollsBackOnQueryFailure(t *testing.T) {

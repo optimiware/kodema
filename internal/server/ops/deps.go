@@ -7,6 +7,7 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/coding/observation"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/execution"
 	"github.com/optimiware/kodema/internal/control/identity"
@@ -40,6 +41,7 @@ import (
 // adapters for the three principal-bound optional surfaces); tests bind the
 // real services over the memory-store adapters.
 type Dependencies struct {
+	ReviewGit observation.Reader
 	// Tenancy is the real tenancy administration service.
 	Tenancy TenancyAdmin
 	// Bindings is the real resource-binding service.
@@ -125,6 +127,8 @@ type TenancyAdmin interface {
 	RotateTenantKey(context.Context, tenancyadmin.TenantKeyRotationCommand) (tenancyadmin.TenantKeyRotationResult, error)
 	CreateProject(context.Context, tenancyadmin.ProjectCreateCommand) (tenancyadmin.ProjectCreateResult, error)
 	UpdateProject(context.Context, tenancyadmin.ProjectUpdateCommand) (tenancyadmin.ProjectUpdateResult, error)
+	ReadCodingDefaults(context.Context, authorize.Principal, tenancy.Scope) (api.CodingDefaultsResult, error)
+	ChangeCodingDefaults(context.Context, tenancyadmin.CodingDefaultsCommand) (api.CodingDefaultsResult, error)
 	GrantMembership(context.Context, tenancyadmin.MembershipGrantCommand) (tenancyadmin.MembershipGrantResult, error)
 	RevokeMembership(context.Context, tenancyadmin.MembershipRevokeCommand) (tenancyadmin.MembershipRevokeResult, error)
 	ListMemberships(context.Context, tenancyadmin.MembershipListCommand) (tenancyadmin.MembershipPage, error)
@@ -198,6 +202,7 @@ type CredentialAdministration interface {
 
 // ThreadOperations is the task command and read surface.
 type ThreadOperations interface {
+	Repair(context.Context, thread.RepairCommand) (api.RevisionRepairResult, error)
 	Create(context.Context, thread.CreateCommand) (thread.CreateResult, error)
 	Edit(context.Context, thread.EditCommand) (thread.EditResult, error)
 	Start(context.Context, thread.StartCommand) (thread.StartResult, error)

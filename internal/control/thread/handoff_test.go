@@ -11,6 +11,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
+	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
@@ -55,6 +56,28 @@ func cancelCommand(actor authorize.Principal, expectedLifecycle uint64) thread.C
 		ExpectedLifecycleVersion: expectedLifecycle,
 		CallerKey:                "caller-cancel",
 		Content:                  receiptContent(`{"cancel":"task"}`),
+	}
+}
+
+func TestGenericAskPreservesOperatorStarterWithoutRequiringFreshStart(t *testing.T) {
+	env := newTestEnv(t)
+	actor := humanActor(engineerPrincipal, tenancy.RoleEngineer)
+	value := baseTask()
+	value.Initiator = operatorPrincipal
+	env.reader.put(value)
+	run := openExecution(2)
+	run.Selection = &thread.Continuation{PipelineID: pipelineID, Initiator: operatorPrincipal, InitiatorKind: identity.KindHuman}
+	env.executions.put(run)
+	_, err := env.service.Ask(t.Context(), askCommand(actor, 4, "Which candidate?", roleAssignment(t, tenancy.RoleReviewer)))
+	requireNoError(t, err, "interrupt generic retry")
+	unit := env.ports.lastAsk(t)
+	if unit.Selection == nil || unit.Selection.Initiator != operatorPrincipal || unit.Selection.InitiatorKind != identity.KindHuman {
+		t.Fatalf("interruption changed the starter: %+v", unit.Selection)
+	}
+	for _, read := range unit.Authority {
+		if read.Operation == "thread.start" {
+			t.Fatal("generic interruption required a new start grant")
+		}
 	}
 }
 
@@ -122,48 +145,46 @@ func TestAskCommitsWaitingHandoff(t *testing.T) {
 	}
 }
 
-// TestAskOnWaitingRetryReachesPort proves a lost-response retry on a waiting
-// task still reaches the receipt-first port, an identical retry replays and a
-// different question is refused as a conflict.
-func TestAskOnWaitingRetryReachesPort(t *testing.T) {
+func TestAskWaitingReplayPrecedesAdmission(t *testing.T) {
 	env := newTestEnv(t)
 	actor := humanActor(engineerPrincipal, tenancy.RoleEngineer)
-	value := waitingTask(t)
-	value.LifecycleVersion = 5
-	env.reader.put(value)
-
+	env.reader.put(openTaskWithoutExecution())
 	var storedHash string
-	applied := 0
 	env.ports.setAsk(func(unit thread.AskUnit) (thread.AskResult, error) {
-		if storedHash == "" {
-			storedHash = unit.Receipt.ContentHash
-			applied++
-			return thread.AskResult{}, fault.New(fault.DependencyUnavailable, "response lost after commit")
-		}
-		if storedHash != unit.Receipt.ContentHash {
-			return thread.AskResult{}, fault.New(fault.VersionConflict, "a different question while waiting")
-		}
-		return thread.AskResult{LifecycleVersion: 6, QuestionVersion: 2, Replayed: true}, nil
+		storedHash = unit.Receipt.ContentHash
+		return thread.AskResult{}, fault.New(fault.DependencyUnavailable, "response lost after commit")
 	})
 
 	assignment := roleAssignment(t, tenancy.RoleReviewer)
-	if _, err := env.service.Ask(t.Context(), askCommand(actor, 5, "First question", assignment)); err == nil {
+	cmd := askCommand(actor, 4, "First question", assignment)
+	if _, err := env.service.Ask(t.Context(), cmd); err == nil {
 		t.Fatal("first ask reported success despite the lost response")
 	} else {
 		requireFaultClass(t, err, fault.DependencyUnavailable)
 	}
-	result, err := env.service.Ask(t.Context(), askCommand(actor, 5, "First question", assignment))
+	env.reader.put(waitingTask(t))
+	env.reader.receipt = func(key receipt.Key, content receipt.Content) ([]byte, error) {
+		if key.CallerKey != "caller-ask" {
+			return nil, nil
+		}
+		hash, err := receipt.Fingerprint(content)
+		if err != nil || hash != storedHash {
+			return nil, fault.New(fault.VersionConflict, "changed question")
+		}
+		return json.Marshal(thread.AskResult{LifecycleVersion: 5, QuestionVersion: 1})
+	}
+	result, err := env.service.Ask(t.Context(), cmd)
 	requireNoError(t, err, "Ask retry")
-	if !result.Replayed || result.LifecycleVersion != 6 {
+	if !result.Replayed || result.LifecycleVersion != 5 {
 		t.Fatalf("retry result = %+v; want the original replay", result)
 	}
-	_, err = env.service.Ask(t.Context(), askCommand(actor, 5, "Different question", assignment))
+	_, err = env.service.Ask(t.Context(), askCommand(actor, 4, "Different question", assignment))
 	requireFaultClass(t, err, fault.VersionConflict)
-	if applied != 1 {
-		t.Fatalf("applied asks = %d; want 1", applied)
-	}
-	if len(env.ports.asks) != 3 {
-		t.Fatalf("ask port calls = %d; want every attempt to reach the port", len(env.ports.asks))
+	cmd.CallerKey = "new-ask"
+	_, err = env.service.Ask(t.Context(), cmd)
+	requireFaultClass(t, err, fault.VersionConflict)
+	if len(env.ports.asks) != 1 {
+		t.Fatalf("ask port calls = %d; want only the original commit", len(env.ports.asks))
 	}
 }
 
@@ -337,8 +358,8 @@ func TestReplyQueuesOneFreshExecutionWithUpdatedConversation(t *testing.T) {
 	if !reflect.DeepEqual(startAuthority.Required.HumanRoles, []tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}) {
 		t.Fatalf("reply initiator start read human roles = %v; want [admin engineer]", startAuthority.Required.HumanRoles)
 	}
-	if !reflect.DeepEqual(startAuthority.Required.ServiceRoles, []tenancy.Role{tenancy.RoleEngineer}) {
-		t.Fatalf("reply initiator start read service roles = %v; want the registry engineer grant unchanged", startAuthority.Required.ServiceRoles)
+	if len(startAuthority.Required.ServiceRoles) != 0 {
+		t.Fatalf("reply could reauthorize a human starter as a service: %+v", startAuthority.Required)
 	}
 	if result.ExecutionID != unit.NewExecutionID || result.LifecycleVersion != 5 || result.QuestionVersion != 2 || result.Replayed {
 		t.Fatalf("reply result = %+v", result)
@@ -470,6 +491,9 @@ func TestReplyRollsBackOnAdmissionFailure(t *testing.T) {
 // authority is re-read before admission; a revoked initiator commits nothing.
 func TestReplyRollsBackOnRevokedInitiator(t *testing.T) {
 	cases := map[string]func(*testEnv){
+		"initiator membership removed": func(env *testEnv) {
+			delete(env.principals.principals, engineerPrincipal)
+		},
 		"disabled initiator": func(env *testEnv) {
 			env.principals.put(identity.Principal{
 				ID: engineerPrincipal, Kind: identity.KindHuman, Scope: projectScope(),
@@ -635,25 +659,30 @@ func TestReplyRefusesStaleQuestionAndTerminalStates(t *testing.T) {
 	}
 }
 
-// TestReplyOpenTaskLostResponseReachesPort proves an open task is treated as a
-// possible lost-response retry and still reaches the receipt-first port.
-func TestReplyOpenTaskLostResponseReachesPort(t *testing.T) {
+func TestReplyOpenThreadOnlyReplaysCommittedAnswer(t *testing.T) {
 	env := newTestEnv(t)
 	actor := humanActor(reviewerPrincipal, tenancy.RoleReviewer)
 	value := baseTask()
 	env.reader.put(value)
 	original := thread.ReplyResult{ExecutionID: "execution-original", LifecycleVersion: 5, QuestionVersion: 2, Replayed: true}
-	env.ports.setReply(func(unit thread.ReplyUnit) (thread.ReplyResult, error) {
-		return original, nil
-	})
-
-	result, err := env.service.Reply(t.Context(), replyCommand(actor, 4, questionID, 1, "Answer"))
+	cmd := replyCommand(actor, 4, questionID, 1, "Answer")
+	env.reader.receipt = func(key receipt.Key, _ receipt.Content) ([]byte, error) {
+		if key.CallerKey == "caller-reply" {
+			return json.Marshal(original)
+		}
+		return nil, nil
+	}
+	result, err := env.service.Reply(t.Context(), cmd)
 	requireNoError(t, err, "Reply retry on an open task")
 	if result != original {
 		t.Fatalf("reply result = %+v; want the original replay %+v", result, original)
 	}
-	if len(env.ports.replies) != 1 {
-		t.Fatalf("reply port calls = %d; want the retry to reach the port", len(env.ports.replies))
+	cmd.CallerKey = "fresh-reply"
+	_, err = env.service.Reply(t.Context(), cmd)
+	requireFaultClass(t, err, fault.VersionConflict)
+	requireNoPortCalls(t, env.ports)
+	if env.admission.callCount() != 0 {
+		t.Fatal("reply on an open thread reached admission")
 	}
 }
 

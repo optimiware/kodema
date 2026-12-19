@@ -2,7 +2,6 @@ package harness
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -371,135 +370,98 @@ func (m *GitWorktreeManager) Remove(ctx context.Context, repository, threadID st
 	return os.RemoveAll(worktreePath)
 }
 
-// ResolveRef refreshes the local bare mirror for repository and resolves ref
-// to an exact commit SHA without creating a writable worktree.
-func (m *GitWorktreeManager) ResolveRef(ctx context.Context, repository, ref string) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if !servicekit.ValidRepository(repository) {
-		return "", fmt.Errorf("repository %q is invalid", repository)
-	}
-	if strings.TrimSpace(ref) == "" {
-		ref = DefaultBaseRef
-	}
-	if !ValidGitRef(ref) {
-		return "", fmt.Errorf("git ref %q is invalid", ref)
-	}
-	repoSlug := safeRepoSlug(repository)
-	mirrorPath := filepath.Join(m.reposDir, repoSlug+".git")
-	if !isContainedPath(m.reposDir, mirrorPath) {
-		return "", fmt.Errorf("derived mirror path escapes state directory")
-	}
-	remoteURL := m.repositoryURL(repository)
-	env, remoteArgs, err := m.remoteEnvironment(remoteURL)
-	if err != nil {
-		return "", err
-	}
-
-	mu := m.mirrorLock(repoSlug)
-	mu.Lock()
-	defer mu.Unlock()
-
-	if err := m.ensureMirror(ctx, mirrorPath, remoteURL, env, remoteArgs); err != nil {
-		return "", err
-	}
-	return m.resolveMirrorRef(ctx, mirrorPath, ref)
-}
-
 // PrepareReadOnly materializes an ephemeral, detached read-only worktree
 // pinned to commitSHA, strictly isolated from any concurrent writer worktree.
 // Callers must invoke the returned ReadOnlyCheckout.Cleanup when the turn ends.
 func (m *GitWorktreeManager) PrepareReadOnly(ctx context.Context, repository, commitSHA, turnID string) (ReadOnlyCheckout, error) {
+	if !ValidSafePathSlug(turnID) {
+		return ReadOnlyCheckout{}, fmt.Errorf("invalid turn identity")
+	}
+	return m.prepareDetached(ctx, repository, commitSHA)
+}
+
+func (m *GitWorktreeManager) prepareDetached(ctx context.Context, repository, commitSHA string) (ReadOnlyCheckout, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if !servicekit.ValidRepository(repository) {
 		return ReadOnlyCheckout{}, fmt.Errorf("repository %q is invalid", repository)
 	}
-	commitSHA = strings.TrimSpace(commitSHA)
-	if !ValidGitRef(commitSHA) {
-		return ReadOnlyCheckout{}, fmt.Errorf("pinned commit %q is invalid", commitSHA)
+	if !isValidCommitSHA(commitSHA) {
+		return ReadOnlyCheckout{}, fmt.Errorf("invalid detached checkout identity")
 	}
-	turnID = strings.TrimSpace(turnID)
-	if !ValidSafePathSlug(turnID) {
-		return ReadOnlyCheckout{}, fmt.Errorf("turn id %q is invalid for read-only checkout", turnID)
-	}
-
-	repoSlug := safeRepoSlug(repository)
-	mirrorPath := filepath.Join(m.reposDir, repoSlug+".git")
-	roRootDir := filepath.Join(m.worktreesDir, "_readonly")
-	roRepoDir := filepath.Join(roRootDir, repoSlug)
-	var suffixBytes [8]byte
-	if _, err := rand.Read(suffixBytes[:]); err != nil {
-		return ReadOnlyCheckout{}, fmt.Errorf("generate read-only checkout suffix: %w", err)
-	}
-	roDir := filepath.Join(roRepoDir, turnID+"-"+hex.EncodeToString(suffixBytes[:]))
-	if !isContainedPath(m.reposDir, mirrorPath) ||
-		!isContainedPath(m.worktreesDir, roRootDir) ||
-		!isContainedPath(roRootDir, roRepoDir) ||
-		!isContainedPath(roRepoDir, roDir) {
-		return ReadOnlyCheckout{}, fmt.Errorf("derived read-only checkout path escapes state directory")
-	}
-
-	remoteURL := m.repositoryURL(repository)
-	env, remoteArgs, err := m.remoteEnvironment(remoteURL)
+	// Fetch by OID in a new repository. A mirror hit cannot prove current
+	// authorization, nor can it prove that the origin still has the object.
+	remote := m.repositoryURL(repository)
+	env, config, err := m.remoteEnvironment(remote)
 	if err != nil {
 		return ReadOnlyCheckout{}, err
 	}
-
-	mu := m.mirrorLock(repoSlug)
-	mu.Lock()
-	defer mu.Unlock()
-
-	var exactSHA string
-	if _, statErr := os.Stat(filepath.Join(mirrorPath, "HEAD")); statErr == nil {
-		if res, err := m.command(ctx, mirrorPath, nil, nil, "rev-parse", "--verify", commitSHA+"^{commit}"); err == nil && res.ExitCode == 0 {
-			exactSHA = strings.TrimSpace(string(res.Stdout))
-		}
+	dir, err := os.MkdirTemp(m.worktreesDir, "pin-*")
+	if err != nil {
+		return ReadOnlyCheckout{}, err
 	}
-	if exactSHA == "" {
-		if err := m.ensureMirror(ctx, mirrorPath, remoteURL, env, remoteArgs); err != nil {
+	cleanup := func() error { return os.RemoveAll(dir) }
+	ready := false
+	defer func() {
+		if !ready {
+			_ = cleanup()
+		}
+	}()
+	for _, args := range [][]string{
+		{"init", "--quiet", "--object-format=" + objectFormat(commitSHA)},
+		{"remote", "add", "origin", remote},
+		{"fetch", "--no-tags", "--no-recurse-submodules", "origin", commitSHA},
+		{"checkout", "--detach", commitSHA, "--"},
+	} {
+		var auth, options []string
+		if args[0] == "fetch" {
+			auth, options = env, config
+		}
+		if _, err = m.require(ctx, dir, auth, options, args...); err != nil {
 			return ReadOnlyCheckout{}, err
 		}
-		resolved, err := m.resolveMirrorRef(ctx, mirrorPath, commitSHA)
-		if err != nil {
-			return ReadOnlyCheckout{}, fmt.Errorf("resolve pinned commit %q: %w", commitSHA, err)
+	}
+	if err = m.verifyDetached(ctx, dir, remote, commitSHA, true); err != nil {
+		return ReadOnlyCheckout{}, err
+	}
+	ready = true
+	return ReadOnlyCheckout{Repository: repository, Commit: commitSHA, Dir: dir, Cleanup: cleanup}, nil
+}
+
+func objectFormat(sha string) string {
+	if len(sha) == 64 {
+		return "sha256"
+	}
+	return "sha1"
+}
+
+func (m *GitWorktreeManager) verifyDetached(ctx context.Context, dir, remote, sha string, clean bool) error {
+	for _, check := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"remote", "get-url", "--all", "origin"}, remote},
+		{[]string{"remote", "get-url", "--push", "--all", "origin"}, remote},
+		{[]string{"rev-parse", "--verify", "HEAD"}, sha},
+		{[]string{"cat-file", "-t", sha}, "commit"},
+	} {
+		out, err := m.require(ctx, dir, nil, nil, check.args...)
+		if err != nil || strings.TrimSpace(string(out.Stdout)) != check.want {
+			return fmt.Errorf("detached checkout %s mismatch", check.args[0])
 		}
-		exactSHA = resolved
 	}
-
-	if err := os.MkdirAll(roRepoDir, 0o700); err != nil {
-		return ReadOnlyCheckout{}, fmt.Errorf("create read-only checkouts directory: %w", err)
+	head, err := m.command(ctx, dir, nil, nil, "symbolic-ref", "-q", "HEAD")
+	if err != nil || head.ExitCode != 1 {
+		return fmt.Errorf("checkout HEAD is not detached")
 	}
-	if _, err := m.require(ctx, mirrorPath, nil, nil, "worktree", "add", "--detach", roDir, exactSHA); err != nil {
-		_ = os.RemoveAll(roDir)
-		return ReadOnlyCheckout{}, fmt.Errorf("create detached read-only worktree at %s: %w", exactSHA, err)
+	if clean {
+		status, err := m.require(ctx, dir, nil, nil, "status", "--porcelain", "--ignored", "--untracked-files=all")
+		if err != nil || len(status.Stdout) != 0 {
+			return fmt.Errorf("pinned checkout is not clean")
+		}
 	}
-
-	var cleanupOnce sync.Once
-	cleanup := func() error {
-		var cleanErr error
-		cleanupOnce.Do(func() {
-			cleanCtx := context.Background()
-			mu := m.mirrorLock(repoSlug)
-			mu.Lock()
-			defer mu.Unlock()
-			if _, err := os.Stat(mirrorPath); err == nil {
-				_, _ = m.command(cleanCtx, mirrorPath, nil, nil, "worktree", "remove", "--force", roDir)
-				_, _ = m.command(cleanCtx, mirrorPath, nil, nil, "worktree", "prune")
-			}
-			cleanErr = os.RemoveAll(roDir)
-		})
-		return cleanErr
-	}
-
-	return ReadOnlyCheckout{
-		Repository: repository,
-		Commit:     exactSHA,
-		Dir:        roDir,
-		Cleanup:    cleanup,
-	}, nil
+	return nil
 }
 
 func (m *GitWorktreeManager) ensureMirror(ctx context.Context, mirrorPath, remoteURL string, env, remoteArgs []string) error {

@@ -117,6 +117,17 @@ func (scope Scope) Contains(target Scope) bool {
 	return scope.ProjectID == "" || scope.ProjectID == target.ProjectID
 }
 
+// RequireProject rejects tenant-only targets before a project operation.
+func (scope Scope) RequireProject() error {
+	if err := scope.Validate(); err != nil {
+		return err
+	}
+	if !scope.ProjectScoped() {
+		return fault.New(fault.InvalidInput, "operation requires a project scope")
+	}
+	return nil
+}
+
 // Validate checks that the scope names a usable tenant and, when present, a
 // usable project. Failures use the declared invalid_input class.
 func (scope Scope) Validate() error {
@@ -151,10 +162,21 @@ func (tenant Tenant) Validate() error {
 
 // Project is one project inside a tenant.
 type Project struct {
-	ID       id.ProjectID `json:"id"`
-	TenantID id.TenantID  `json:"tenant_id"`
-	Name     string       `json:"name"`
-	Version  uint64       `json:"version"`
+	ID                    id.ProjectID    `json:"id"`
+	TenantID              id.TenantID     `json:"tenant_id"`
+	Name                  string          `json:"name"`
+	Version               uint64          `json:"version"`
+	CodingDefaultsVersion uint64          `json:"coding_defaults_version,omitempty"`
+	CodingDefaults        *CodingDefaults `json:"coding_defaults,omitempty"`
+}
+
+// CodingDefaults is a replaceable project selection, not an authorization
+// or a fallback to the last pipeline selected on a thread.
+type CodingDefaults struct {
+	DefaultCodingPipelineID     string `json:"default_coding_pipeline_id"`
+	DefaultRepositoryResourceID string `json:"default_repository_resource_id,omitempty"`
+	DefaultTargetRef            string `json:"default_target_ref,omitempty"`
+	DefaultAgentServiceID       string `json:"default_agent_service_id,omitempty"`
 }
 
 // Validate checks the project identity, owning tenant and display name.

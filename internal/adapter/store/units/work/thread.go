@@ -11,6 +11,10 @@ import (
 
 	executionstore "github.com/optimiware/kodema/internal/adapter/store/units/execution"
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
+	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
+	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/coding"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/request"
@@ -27,76 +31,24 @@ import (
 // defaultHistoryLimit is the history page size when the caller asks for zero.
 const defaultHistoryLimit = 50
 
-// executionPlan is one queued execution plus its ordered admitted actions.
-type executionPlan struct {
-	executionID     id.ExecutionID
-	pipelineID      pipeline.PipelineID
-	pipelineVersion uint64
-	threadID        id.ThreadID
-	principal       id.PrincipalID
-	startedBy       id.PrincipalID
-	trigger         *snapshotdoc.TriggerMetadata
-	snapshot        pipeline.Snapshot
-	actions         []pipeline.AdmittedAction
-	at              time.Time
+// A start, create-and-start or assigned reply advances the same execution
+// history. A reply without a selection doesn't enter this path.
+func queueThread(admission snapshotdoc.Admitted, threadID id.ThreadID, exec id.ExecutionID, principal id.PrincipalID, at time.Time, history []id.ExecutionID, values map[string]any) ([]store.Write, error) {
+	writes, err := admission.Queue(exec, principal, threadID, at)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := jsonColumn(append(slices.Clip(history), exec))
+	if err != nil {
+		return nil, err
+	}
+	values["pipeline_id"], values["current_execution_id"], values["execution_history"] = string(admission.PipelineID), string(exec), encoded
+	return writes, nil
 }
 
-// writes renders the queued execution row and every admitted action row through
-// the shared snapshot document codec, so a task or trigger start round-trips
-// through the Kernel engine exactly like a thread-free execution start.
-func (plan executionPlan) writes() ([]store.Write, error) {
-	if err := requireNonEmpty("execution id", string(plan.executionID)); err != nil {
-		return nil, err
-	}
-	if err := requireNonEmpty("execution principal", string(plan.principal)); err != nil {
-		return nil, err
-	}
-	if plan.at.IsZero() {
-		return nil, fault.New(fault.InvalidInput, "execution commit time is zero")
-	}
-	document, err := snapshotdoc.Encode(snapshotdoc.Admitted{
-		PipelineID:      plan.pipelineID,
-		PipelineVersion: plan.pipelineVersion,
-		Snapshot:        plan.snapshot,
-		Actions:         plan.actions,
-		StartedBy:       plan.startedBy,
-		Trigger:         plan.trigger,
-	})
-	if err != nil {
-		return nil, err
-	}
-	actions, err := snapshotdoc.ActionRows(plan.executionID, plan.actions)
-	if err != nil {
-		return nil, err
-	}
-	digest := plan.snapshot.YAMLSHA256
-	writes := []store.Write{{
-		Table:  "executions",
-		ID:     string(plan.executionID),
-		Insert: true,
-		Values: map[string]any{
-			"pipeline_id":      nullableText(string(plan.pipelineID)),
-			"thread_id":        nullableText(string(plan.threadID)),
-			"principal_id":     string(plan.principal),
-			"state":            string(engine.ExecutionQueued),
-			"version":          int64(1),
-			"yaml_sha256":      digest[:],
-			"snapshot":         document,
-			"token_nonce":      nil,
-			"token_expires_at": nil,
-			"workspace_id":     string(snapshotdoc.DeriveWorkspaceID(plan.executionID)),
-			"created_at":       plan.at,
-		},
-	}}
-	for _, action := range actions {
-		writes = append(writes, store.Write{
-			Table:  "actions",
-			ID:     action.ID,
-			Insert: true,
-			Values: action.Values,
-		})
-	}
-	return writes, nil
+func startDocument(u thread.StartUnit) snapshotdoc.Admitted {
+	return snapshotdoc.Admitted{PipelineID: u.PipelineID, PipelineVersion: u.ExpectedPipelineVersion, Snapshot: u.Snapshot,
+		Actions: u.Actions, StartedBy: u.Initiator, StartedByKind: u.InitiatorKind}
 }
 
 // taskWrite renders one guarded tasks update. The tasks table has no single
@@ -151,32 +103,28 @@ func (adapter *Task) executionWritesWorkRefEnabled(ctx context.Context, scope te
 
 // taskColumns is the decoded durable task conversation.
 type taskColumns struct {
-	parentID             id.ThreadID
-	contentVersion       uint64
-	lifecycleVersion     uint64
-	state                thread.State
-	title                string
-	description          string
-	metadata             map[string]string
-	inputs               map[id.InputKey]string
-	history              []id.ExecutionID
-	threadArchiveRefs    []thread.ThreadArchiveStage
-	pipelineID           pipeline.PipelineID
-	currentExecution     id.ExecutionID
-	writerExecutionID    id.ExecutionID
-	settledAt            *time.Time
-	settledReason        string
-	lastActivityAt       *time.Time
-	purgedAt             *time.Time
-	topicKind            string
-	topicKey             string
-	repositoryResourceID string
-	workRef              string
-	planRef              string
-	planRevision         uint64
-	summaryRef           string
-	initiator            id.PrincipalID
-	question             *thread.Question
+	parentID          id.ThreadID
+	contentVersion    uint64
+	lifecycleVersion  uint64
+	state             thread.State
+	title             string
+	description       string
+	metadata          map[string]string
+	inputs            map[id.InputKey]string
+	history           []id.ExecutionID
+	threadArchiveRefs []thread.ThreadArchiveStage
+	pipelineID        pipeline.PipelineID
+	currentExecution  id.ExecutionID
+	writerExecutionID id.ExecutionID
+	settledAt         *time.Time
+	settledReason     string
+	lastActivityAt    *time.Time
+	purgedAt          *time.Time
+	topicKind         string
+	topicKey          string
+	pin               coding.Pin
+	initiator         id.PrincipalID
+	question          *thread.Question
 }
 
 // readTaskRow reads and decodes one scoped tasks row.
@@ -190,27 +138,80 @@ func (adapter *Task) readTaskRow(ctx context.Context, scope tenancy.Scope, ident
 	return readRow(ctx, adapter.executor, scope, "threads", string(identity))
 }
 
+func (adapter *Task) ReadCodingFence(ctx context.Context, scope tenancy.Scope, identity id.ThreadID) (store.CodingFence, error) {
+	return readers.ReadCodingFence(ctx, adapter.executor, scope, identity)
+}
+
+func (adapter *Task) ReadThreadReceipt(ctx context.Context, key receipt.Key, content receipt.Content, kind identity.PrincipalKind) ([]byte, error) {
+	lookup, err := readers.NewReceiptLookup(adapter.scanner)
+	if err != nil {
+		return nil, err
+	}
+	record, found, err := lookup.Lookup(ctx, key)
+	if err != nil || !found {
+		return nil, err
+	}
+	op, ok := authorize.LookupOperation(authorize.OperationName(key.Operation))
+	if !ok {
+		return nil, fault.New(fault.InternalFailure, "unknown thread receipt operation")
+	}
+	read := authorize.AuthorityRead{Operation: op.Name, Required: thread.ReplayGrant(op.Requires, kind), Check: authorize.CheckMembership,
+		PrincipalID: key.PrincipalID, Scope: tenancy.Scope{TenantID: key.TenantID, ProjectID: key.ProjectID}}
+	if _, err := authorityLocks(ctx, adapter.executor, adapter.scanner, []authorize.AuthorityRead{read}, authorityContext{}); err != nil {
+		return nil, err
+	}
+	hash, err := receipt.Fingerprint(content)
+	if err != nil {
+		return nil, err
+	}
+	if outcome, err := receipt.Match(&record, receipt.Record{Key: key, ContentHash: hash}); err != nil || outcome != receipt.OutcomeReplay {
+		return nil, err
+	}
+	if len(record.Result) == 0 {
+		return nil, fault.New(fault.InternalFailure, "missing thread receipt result")
+	}
+	return record.Result, nil
+}
+
+// Guard the complete mutation, including a create's own insert, before the
+// executor begins its receipt-first transaction. Guards perform no I/O.
+func (adapter *Task) admit(ctx context.Context, scope tenancy.Scope, guard thread.AdmissionGuard, unit store.Unit) (store.UnitResult, error) {
+	if guard != nil {
+		if err := guard(&unit); err != nil {
+			return store.UnitResult{}, err
+		}
+		// The starter or respondent can also be the enforcing service.
+		// Membership locks must not upgrade #175's shared FK-safe locks.
+		for i, lock := range unit.Locks {
+			if (lock.Table == "services" || lock.Table == "resources") && lock.ExpectBindingCount == 0 {
+				unit.Locks[i].ReferenceOnly = true
+			}
+		}
+	}
+	return execute(ctx, adapter.executor, scope, unit)
+}
+
 // decodeTaskColumns decodes the durable columns of one tasks row.
 func decodeTaskColumns(row store.Row) (taskColumns, error) {
+	pin, err := readers.CodingPin(row)
+	if err != nil {
+		return taskColumns{}, err
+	}
 	columns := taskColumns{
-		parentID:             id.ThreadID(textValue(row, "parent_id")),
-		contentVersion:       versionValue(row, "content_version"),
-		lifecycleVersion:     versionValue(row, "lifecycle_version"),
-		state:                thread.State(textValue(row, "state")),
-		title:                textValue(row, "title"),
-		description:          textValue(row, "description"),
-		pipelineID:           pipeline.PipelineID(textValue(row, "pipeline_id")),
-		currentExecution:     id.ExecutionID(textValue(row, "current_execution_id")),
-		writerExecutionID:    id.ExecutionID(textValue(row, "writer_execution_id")),
-		settledReason:        textValue(row, "settled_reason"),
-		topicKind:            textValue(row, "topic_kind"),
-		topicKey:             textValue(row, "topic_key"),
-		repositoryResourceID: textValue(row, "repository_resource_id"),
-		workRef:              textValue(row, "work_ref"),
-		planRef:              textValue(row, "plan_ref"),
-		planRevision:         versionValue(row, "plan_revision"),
-		summaryRef:           textValue(row, "summary_ref"),
-		initiator:            id.PrincipalID(textValue(row, "initiator_id")),
+		parentID:          id.ThreadID(textValue(row, "parent_id")),
+		contentVersion:    versionValue(row, "content_version"),
+		lifecycleVersion:  versionValue(row, "lifecycle_version"),
+		state:             thread.State(textValue(row, "state")),
+		title:             textValue(row, "title"),
+		description:       textValue(row, "description"),
+		pipelineID:        pipeline.PipelineID(textValue(row, "pipeline_id")),
+		currentExecution:  id.ExecutionID(textValue(row, "current_execution_id")),
+		writerExecutionID: id.ExecutionID(textValue(row, "writer_execution_id")),
+		settledReason:     textValue(row, "settled_reason"),
+		topicKind:         textValue(row, "topic_kind"),
+		topicKey:          textValue(row, "topic_key"),
+		pin:               pin,
+		initiator:         id.PrincipalID(textValue(row, "initiator_id")),
 	}
 	if ts := timeValue(row, "settled_at"); !ts.IsZero() {
 		columns.settledAt = &ts
@@ -271,35 +272,31 @@ func decodeTaskColumns(row store.Row) (taskColumns, error) {
 // taskValue shapes one decoded task row as the capability value.
 func taskValue(identity id.ThreadID, scope tenancy.Scope, columns taskColumns, messages []thread.Message) thread.Thread {
 	return thread.Thread{
-		ID:                   identity,
-		ParentID:             columns.parentID,
-		Scope:                scope,
-		Title:                columns.title,
-		Description:          columns.description,
-		Metadata:             columns.metadata,
-		Messages:             messages,
-		ThreadArchiveRefs:    columns.threadArchiveRefs,
-		ContentVersion:       columns.contentVersion,
-		LifecycleVersion:     columns.lifecycleVersion,
-		State:                columns.state,
-		SelectedPipeline:     columns.pipelineID,
-		Inputs:               columns.inputs,
-		Initiator:            columns.initiator,
-		ExecutionHistory:     columns.history,
-		CurrentExecution:     columns.currentExecution,
-		WriterExecutionID:    columns.writerExecutionID,
-		SettledAt:            columns.settledAt,
-		SettledReason:        columns.settledReason,
-		LastActivityAt:       columns.lastActivityAt,
-		PurgedAt:             columns.purgedAt,
-		TopicKind:            columns.topicKind,
-		TopicKey:             columns.topicKey,
-		RepositoryResourceID: columns.repositoryResourceID,
-		WorkRef:              columns.workRef,
-		PlanRef:              columns.planRef,
-		PlanRevision:         columns.planRevision,
-		SummaryRef:           columns.summaryRef,
-		Question:             columns.question,
+		ID:                identity,
+		ParentID:          columns.parentID,
+		Scope:             scope,
+		Title:             columns.title,
+		Description:       columns.description,
+		Metadata:          columns.metadata,
+		Messages:          messages,
+		ThreadArchiveRefs: columns.threadArchiveRefs,
+		ContentVersion:    columns.contentVersion,
+		LifecycleVersion:  columns.lifecycleVersion,
+		State:             columns.state,
+		SelectedPipeline:  columns.pipelineID,
+		Inputs:            columns.inputs,
+		Initiator:         columns.initiator,
+		ExecutionHistory:  columns.history,
+		CurrentExecution:  columns.currentExecution,
+		WriterExecutionID: columns.writerExecutionID,
+		SettledAt:         columns.settledAt,
+		SettledReason:     columns.settledReason,
+		LastActivityAt:    columns.lastActivityAt,
+		PurgedAt:          columns.purgedAt,
+		TopicKind:         columns.topicKind,
+		TopicKey:          columns.topicKey,
+		Pin:               columns.pin,
+		Question:          columns.question,
 	}
 }
 
@@ -505,6 +502,8 @@ func (adapter *Task) Create(ctx context.Context, unit thread.CreateUnit) (thread
 	if unit.Start != nil {
 		start := *unit.Start
 		switch {
+		case start.Snapshot.WorkOrder.IsCoding() && start.Guard == nil:
+			return thread.CreateResult{}, fault.New(fault.InvalidInput, "coding creation requires a workspace guard")
 		case start.Owner != unit.Owner:
 			return thread.CreateResult{}, fault.New(fault.InvalidInput, "nested start owner does not match the creation scope")
 		case start.ThreadID != unit.ThreadID:
@@ -542,7 +541,11 @@ func (adapter *Task) Create(ctx context.Context, unit thread.CreateUnit) (thread
 		return thread.CreateResult{}, err
 	}
 	locks = append(locks, authority...)
-	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
+	var guard thread.AdmissionGuard
+	if unit.Start != nil {
+		guard = unit.Start.Guard
+	}
+	committed, err := adapter.admit(ctx, unit.Owner, guard, store.Unit{
 		Locks:   locks,
 		Writes:  writes,
 		Receipt: &record,
@@ -571,6 +574,7 @@ func creationWrites(unit thread.CreateUnit) ([]store.Write, []store.Lock, error)
 		"state":              string(thread.StateOpen),
 		"next_admission_seq": int64(0),
 		"plan_revision":      int64(0),
+		"work_revision":      int64(0),
 		"last_activity_at":   unit.At,
 		"initiator_id":       string(unit.Initiator),
 		"title":              unit.Title,
@@ -617,34 +621,12 @@ func creationWrites(unit thread.CreateUnit) ([]store.Write, []store.Lock, error)
 		return writes, locks, nil
 	}
 	start := *unit.Start
-	plan := executionPlan{
-		executionID:     start.NewExecutionID,
-		pipelineID:      start.PipelineID,
-		pipelineVersion: start.ExpectedPipelineVersion,
-		threadID:        unit.ThreadID,
-		principal:       start.ExecutionPrincipal,
-		startedBy:       start.Initiator,
-		snapshot:        start.Snapshot,
-		actions:         start.Actions,
-		at:              start.At,
-	}
-	executionWrites, err := plan.writes()
-	if err != nil {
-		return nil, nil, err
-	}
-	history, err := jsonColumn([]id.ExecutionID{start.NewExecutionID})
+	startTaskValues := map[string]any{"state": string(thread.StateOpen), "lifecycle_version": int64(2), "last_activity_at": start.At}
+	executionWrites, err := queueThread(startDocument(start), unit.ThreadID, start.NewExecutionID, start.ExecutionPrincipal, start.At, nil, startTaskValues)
 	if err != nil {
 		return nil, nil, err
 	}
 	writes = append(writes, executionWrites...)
-	startTaskValues := map[string]any{
-		"state":                string(thread.StateOpen),
-		"lifecycle_version":    int64(2),
-		"pipeline_id":          string(start.PipelineID),
-		"current_execution_id": string(start.NewExecutionID),
-		"execution_history":    history,
-		"last_activity_at":     start.At,
-	}
 	if start.Snapshot.WritesWorkRefEnabled() {
 		startTaskValues["writer_execution_id"] = string(start.NewExecutionID)
 	}
@@ -698,9 +680,6 @@ func (adapter *Task) Start(ctx context.Context, unit thread.StartUnit) (thread.S
 	if err != nil {
 		return thread.StartResult{}, err
 	}
-	history := make([]id.ExecutionID, 0, len(curCols.history)+1)
-	history = append(history, curCols.history...)
-	history = append(history, unit.NewExecutionID)
 	result := thread.StartResult{
 		ExecutionID:      unit.NewExecutionID,
 		LifecycleVersion: unit.ExpectedLifecycleVersion + 1,
@@ -712,39 +691,29 @@ func (adapter *Task) Start(ctx context.Context, unit thread.StartUnit) (thread.S
 	if err != nil {
 		return thread.StartResult{}, err
 	}
-	plan := executionPlan{
-		executionID:     unit.NewExecutionID,
-		pipelineID:      unit.PipelineID,
-		pipelineVersion: unit.ExpectedPipelineVersion,
-		threadID:        unit.ThreadID,
-		principal:       unit.ExecutionPrincipal,
-		startedBy:       unit.Initiator,
-		snapshot:        unit.Snapshot,
-		actions:         unit.Actions,
-		at:              unit.At,
-	}
-	writes, err := plan.writes()
-	if err != nil {
-		return thread.StartResult{}, err
-	}
-	historyValue, err := jsonColumn(history)
-	if err != nil {
-		return thread.StartResult{}, err
-	}
 	taskExpect := map[string]any{
 		"state":             string(expectedState),
 		"lifecycle_version": int64(unit.ExpectedLifecycleVersion),
 		"purged_at":         nil,
 	}
+	if unit.Guard == nil {
+		if unit.Snapshot.WorkOrder.IsCoding() {
+			return thread.StartResult{}, fault.New(fault.InvalidInput, "coding start requires a workspace guard")
+		}
+		// Generic admission did not observe a bound workspace. Never
+		// commit it over a concurrent first binding, even after writer exit.
+		taskExpect["base_commit"] = nil
+	}
 	taskValues := map[string]any{
-		"state":                string(thread.StateOpen),
-		"lifecycle_version":    int64(unit.ExpectedLifecycleVersion + 1),
-		"pipeline_id":          string(unit.PipelineID),
-		"current_execution_id": string(unit.NewExecutionID),
-		"execution_history":    historyValue,
-		"last_activity_at":     unit.At,
-		"settled_at":           nil,
-		"settled_reason":       nil,
+		"state":             string(thread.StateOpen),
+		"lifecycle_version": int64(unit.ExpectedLifecycleVersion + 1),
+		"last_activity_at":  unit.At,
+		"settled_at":        nil,
+		"settled_reason":    nil,
+	}
+	writes, err := queueThread(startDocument(unit), unit.ThreadID, unit.NewExecutionID, unit.ExecutionPrincipal, unit.At, curCols.history, taskValues)
+	if err != nil {
+		return thread.StartResult{}, err
 	}
 	if unit.UpdateInputs {
 		if len(unit.Inputs) > 0 {
@@ -869,7 +838,7 @@ func (adapter *Task) Start(ctx context.Context, unit thread.StartUnit) (thread.S
 	writes = append(writes, taskWrite(unit.ThreadID, taskExpect, taskValues))
 	locks = append(locks, taskLock(unit.ThreadID, taskExpect))
 	locks = append(locks, authority...)
-	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
+	committed, err := adapter.admit(ctx, unit.Owner, unit.Guard, store.Unit{
 		Locks:   locks,
 		Writes:  writes,
 		Receipt: &record,
@@ -877,7 +846,7 @@ func (adapter *Task) Start(ctx context.Context, unit thread.StartUnit) (thread.S
 		Events:  unit.Events,
 	})
 	if err != nil {
-		if !replaying && isWriter {
+		if !replaying && isWriter && unit.Guard == nil {
 			if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
 				if latestRow, rErr := adapter.readTaskRow(ctx, unit.Owner, unit.ThreadID); rErr == nil {
 					if activeWriter := id.ExecutionID(textValue(latestRow, "writer_execution_id")); activeWriter != "" {
@@ -972,6 +941,11 @@ func (adapter *Task) Ask(ctx context.Context, unit thread.AskUnit) (thread.AskRe
 	}
 	var locks []store.Lock
 	var extraCancelWrites []store.Write
+	if unit.Guard == nil && (unit.SourceExecution != "" || unit.Selection != nil && unit.Selection.PipelineID != "") {
+		// A legacy ask prepared before first binding must not interrupt a
+		// coding execution without a live receive fence.
+		taskExpect["base_commit"] = nil
+	}
 	if unit.Selection != nil {
 		values["question_selection"], err = jsonColumn(unit.Selection)
 		if err != nil {
@@ -1093,7 +1067,7 @@ func (adapter *Task) Ask(ctx context.Context, unit thread.AskUnit) (thread.AskRe
 		return thread.AskResult{}, err
 	}
 	locks = append(locks, authority...)
-	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
+	committed, err := adapter.admit(ctx, unit.Owner, unit.Guard, store.Unit{
 		Locks:   locks,
 		Writes:  writes,
 		Receipt: &record,
@@ -1236,25 +1210,24 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 	}
 	var writes []store.Write
 	taskValues := map[string]any{
-		"state":               string(thread.StateOpen),
-		"lifecycle_version":   int64(unit.ExpectedLifecycleVersion + 1),
-		"last_activity_at":    unit.At,
-		"settled_at":          nil,
-		"settled_reason":      nil,
-		"question_id":         nil,
-		"question_body":       nil,
-		"question_assignment": nil,
-		"question_references": nil,
-		"question_version":    nil,
-		"question_asked_by":   nil,
-		"question_at":         nil,
-		"question_selection":  nil,
+		"state":             string(thread.StateOpen),
+		"lifecycle_version": int64(unit.ExpectedLifecycleVersion + 1),
+		"last_activity_at":  unit.At,
+		"settled_at":        nil,
+		"settled_reason":    nil,
 	}
+	clearQuestion(taskValues)
 	taskExpect := map[string]any{
 		"state":             string(thread.StateWaiting),
 		"lifecycle_version": int64(unit.ExpectedLifecycleVersion),
 		"question_version":  int64(unit.ExpectedQuestionVersion),
 		"question_id":       string(unit.QuestionID),
+	}
+	if admitsExecution && unit.Guard == nil {
+		if unit.Snapshot.WorkOrder.IsCoding() {
+			return thread.ReplyResult{}, fault.New(fault.InvalidInput, "coding reply requires a workspace guard")
+		}
+		taskExpect["base_commit"] = nil
 	}
 	var locks []store.Lock
 	replaying, err := adapter.committedReceipt(ctx, unit.Owner, unit.Receipt.Key)
@@ -1268,44 +1241,53 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 			}
 		}
 	}
+	if !replaying && unit.Assignment.Valid() {
+		if columns.question == nil || columns.question.Assignment != unit.Assignment {
+			return thread.ReplyResult{}, fault.New(fault.VersionConflict, "question assignment changed")
+		}
+		taskExpect["question_assignment"] = bytesValue(row, "question_assignment")
+		bound := columns.question.Selection
+		if admitsExecution && columns.pin.BaseCommit != "" && (bound == nil || bound.InitiatorKind == "") {
+			return thread.ReplyResult{}, fault.New(fault.VersionConflict, "missing coding starter provenance")
+		}
+		if bound != nil && bound.InitiatorKind != "" {
+			if bound.InitiatorKind != unit.InitiatorKind || bound.Initiator != unit.Initiator {
+				return thread.ReplyResult{}, fault.New(fault.VersionConflict, "question starter changed")
+			}
+			taskExpect["question_selection"] = bytesValue(row, "question_selection")
+		}
+		if unit.Assignment.Kind == request.AssignmentService {
+			// The principal reader projects service roles into the project.
+			// Only authentication supplies the credential's actual owner
+			// scope and version. Never replace these with a newer service row.
+			if unit.RespondentVersion == 0 || !unit.RespondentScope.Contains(unit.Owner) ||
+				string(unit.Assignment.ServiceID) != string(unit.Receipt.Key.PrincipalID) {
+				return thread.ReplyResult{}, fault.New(fault.Forbidden, "invalid service respondent")
+			}
+			locks = append(locks, store.Lock{Table: "services", IDs: []string{string(unit.Assignment.ServiceID)},
+				ReferenceOnly: true, TenantWide: unit.RespondentScope.TenantScoped(), ExpectVersion: unit.RespondentVersion,
+				Expect: map[string]any{"state": serviceStateEnabled}, Deadline: &store.DeadlineGuard{Column: "token_expires_at"}})
+		}
+	}
 	authority, err := authorityLocks(ctx, adapter.executor, adapter.scanner, unit.Authority, authorityContext{ThreadID: unit.ThreadID})
 	if err != nil {
 		return thread.ReplyResult{}, err
 	}
 	if admitsExecution {
-		history := make([]id.ExecutionID, 0, len(columns.history)+1)
-		history = append(history, columns.history...)
-		history = append(history, unit.NewExecutionID)
-		historyValue, err := jsonColumn(history)
+		admission := snapshotdoc.Admitted{PipelineID: unit.PipelineID, PipelineVersion: unit.ExpectedPipelineVersion,
+			Snapshot: unit.Snapshot, Actions: unit.Actions, StartedBy: unit.Initiator, StartedByKind: unit.InitiatorKind}
+		writes, err = queueThread(admission, unit.ThreadID, unit.NewExecutionID, unit.ExecutionPrincipal, unit.At, columns.history, taskValues)
 		if err != nil {
 			return thread.ReplyResult{}, err
 		}
-		plan := executionPlan{
-			executionID:     unit.NewExecutionID,
-			pipelineID:      unit.PipelineID,
-			pipelineVersion: unit.ExpectedPipelineVersion,
-			threadID:        unit.ThreadID,
-			principal:       unit.ExecutionPrincipal,
-			startedBy:       unit.Initiator,
-			snapshot:        unit.Snapshot,
-			actions:         unit.Actions,
-			at:              unit.At,
-		}
-		writes, err = plan.writes()
-		if err != nil {
-			return thread.ReplyResult{}, err
-		}
-		taskValues["pipeline_id"] = string(unit.PipelineID)
 		taskValues["initiator_id"] = string(unit.Initiator)
 		taskValues["inputs"] = nil
-		if len(unit.Snapshot.Inputs) > 0 {
-			taskValues["inputs"], err = jsonColumn(unit.Snapshot.Inputs)
+		if ordinary := unit.Snapshot.OrdinaryInputs(); len(ordinary) > 0 {
+			taskValues["inputs"], err = jsonColumn(ordinary)
 			if err != nil {
 				return thread.ReplyResult{}, err
 			}
 		}
-		taskValues["current_execution_id"] = string(unit.NewExecutionID)
-		taskValues["execution_history"] = historyValue
 		writerLocks, err := adapter.planWriterAdmission(
 			ctx, unit.Owner, unit.ThreadID, columns.writerExecutionID, "",
 			unit.NewExecutionID, unit.Snapshot.WritesWorkRefEnabled(), replaying, taskExpect, taskValues,
@@ -1316,40 +1298,14 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 		locks = append(locks, writerLocks...)
 		locks = append(locks, pipelineLock(unit.PipelineID, unit.ExpectedPipelineVersion))
 	}
-	// Mark matching open scoped thread_handoffs row answered if present.
-	if openHandoffs, hErr := scanAll(ctx, adapter.scanner, unit.Owner, store.ScanQuery{
-		Table:   store.ThreadHandoffsTable,
-		Equals:  map[string]any{"thread_id": string(unit.ThreadID), "state": "open"},
-		OrderBy: []store.Order{{Column: "id"}},
-		Limit:   10,
-	}); hErr != nil {
-		return thread.ReplyResult{}, hErr
-	} else {
-		var replyExecVal any
-		if admitsExecution {
-			replyExecVal = string(unit.NewExecutionID)
-		}
-		for _, handoffRow := range openHandoffs {
-			hID := textValue(handoffRow, "id")
-			hVer := versionValue(handoffRow, "version")
-			if hID == "" || hVer == 0 {
-				continue
-			}
-			writes = append(writes, store.Write{
-				Table:         store.ThreadHandoffsTable,
-				ID:            hID,
-				ExpectVersion: hVer,
-				Expect:        map[string]any{"state": "open"},
-				Values: map[string]any{
-					"state":              "answered",
-					"answer_body":        unit.Answer,
-					"answered_by":        string(record.Key.PrincipalID),
-					"answered_at":        unit.At,
-					"reply_execution_id": replyExecVal,
-				},
-			})
-		}
+	handoffs, err := adapter.closeHandoffs(ctx, unit.Owner, unit.ThreadID, map[string]any{
+		"state": "answered", "answer_body": unit.Answer, "answered_by": string(record.Key.PrincipalID),
+		"answered_at": unit.At, "reply_execution_id": nullableText(string(unit.NewExecutionID)),
+	})
+	if err != nil {
+		return thread.ReplyResult{}, err
 	}
+	writes = append(writes, handoffs...)
 	writes = append(writes, taskWrite(unit.ThreadID, taskExpect, taskValues))
 	// If the outstanding question was persisted before Ask began writing
 	// thread_messages directly (e.g. a pre-upgrade waiting task), preserve it
@@ -1404,7 +1360,7 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 	})
 	locks = append(locks, taskLock(unit.ThreadID, taskExpect))
 	locks = append(locks, authority...)
-	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
+	committed, err := adapter.admit(ctx, unit.Owner, unit.Guard, store.Unit{
 		Locks:   locks,
 		Writes:  writes,
 		Receipt: &record,
@@ -1425,433 +1381,236 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 	return result, nil
 }
 
-// Cancel applies one complete task-cancellation commit unit.
-func (adapter *Task) Cancel(ctx context.Context, unit thread.CancelUnit) (thread.CancelResult, error) {
-	if err := validProjectScope(unit.Owner); err != nil {
-		return thread.CancelResult{}, err
+func clearQuestion(values map[string]any) {
+	for _, field := range []string{"id", "body", "assignment", "references", "version", "asked_by", "at", "selection"} {
+		values["question_"+field] = nil
 	}
-	if err := requireNonEmpty("task id", string(unit.ThreadID)); err != nil {
-		return thread.CancelResult{}, err
-	}
-	if unit.ExpectedLifecycleVersion == 0 {
-		return thread.CancelResult{}, fault.New(fault.InvalidInput, "cancel requires an expected lifecycle version")
-	}
-	if err := validateReceipt(unit.Receipt); err != nil {
-		return thread.CancelResult{}, err
-	}
-	result := thread.CancelResult{LifecycleVersion: unit.ExpectedLifecycleVersion + 1}
-	record, err := withResult(unit.Receipt, result)
+}
+
+func (a *Task) closeHandoffs(ctx context.Context, scope tenancy.Scope, owner id.ThreadID, values map[string]any) ([]store.Write, error) {
+	rows, err := scanAll(ctx, a.scanner, scope, store.ScanQuery{Table: store.ThreadHandoffsTable,
+		Equals: map[string]any{"thread_id": string(owner), "state": "open"}, OrderBy: []store.Order{{Column: "id"}}})
 	if err != nil {
-		return thread.CancelResult{}, err
+		return nil, err
 	}
-	replaying, err := adapter.committedReceipt(ctx, unit.Owner, unit.Receipt.Key)
+	writes := make([]store.Write, 0, len(rows))
+	for _, row := range rows {
+		writes = append(writes, store.Write{Table: store.ThreadHandoffsTable, ID: textValue(row, "id"), ExpectVersion: versionValue(row, "version"),
+			Expect: map[string]any{"state": "open", "thread_id": string(owner)}, Values: values})
+	}
+	return writes, nil
+}
+
+// Both terminal transitions compare the caller's lifecycle and the observed
+// writer. Only cancellation may close a question or stop a live execution.
+type terminalChange struct {
+	scope                       tenancy.Scope
+	threadID                    id.ThreadID
+	lifecycle, executionVersion uint64
+	authority                   []authorize.AuthorityRead
+	tx                          store.Unit
+	cancel                      *thread.CancelUnit
+}
+
+func (a *Task) Cancel(ctx context.Context, u thread.CancelUnit) (thread.CancelResult, error) {
+	result, err := a.finish(ctx, terminalChange{scope: u.Owner, threadID: u.ThreadID, lifecycle: u.ExpectedLifecycleVersion,
+		executionVersion: u.ExpectedExecutionVersion, authority: u.Authority, cancel: &u,
+		tx: store.Unit{Receipt: &u.Receipt, Audit: u.Audit, Events: u.Events}})
+	return thread.CancelResult(result), err
+}
+
+func (a *Task) Complete(ctx context.Context, u thread.CompleteUnit) (thread.CompleteResult, error) {
+	return a.finish(ctx, terminalChange{scope: u.Owner, threadID: u.ThreadID, lifecycle: u.ExpectedLifecycleVersion,
+		executionVersion: u.ExpectedExecutionVersion, authority: u.Authority,
+		tx: store.Unit{Receipt: &u.Receipt, Audit: u.Audit, Events: u.Events}})
+}
+
+func (a *Task) finish(ctx context.Context, c terminalChange) (thread.CompleteResult, error) {
+	var zero thread.CompleteResult
+	if err := validProjectScope(c.scope); err != nil {
+		return zero, err
+	}
+	if c.threadID == "" || c.lifecycle == 0 {
+		return zero, fault.New(fault.InvalidInput, "terminal transition requires a task id and lifecycle version")
+	}
+	if err := validateReceipt(*c.tx.Receipt); err != nil {
+		return zero, err
+	}
+	result := thread.CompleteResult{LifecycleVersion: c.lifecycle + 1}
+	record, err := withResult(*c.tx.Receipt, result)
 	if err != nil {
-		return thread.CancelResult{}, err
+		return zero, err
 	}
-	lockExpect := map[string]any{"lifecycle_version": int64(unit.ExpectedLifecycleVersion)}
-	writeExpect := map[string]any{"lifecycle_version": int64(unit.ExpectedLifecycleVersion)}
-	var columns taskColumns
+	if record.Key.TenantID != c.scope.TenantID || record.Key.ProjectID != c.scope.ProjectID {
+		return zero, fault.New(fault.InvalidInput, "terminal receipt has a different owner")
+	}
+	c.tx.Receipt = &record
+	lookup, err := readers.NewReceiptLookup(a.scanner)
+	if err != nil {
+		return zero, err
+	}
+	prior, replaying, err := lookup.Lookup(ctx, record.Key)
+	if err != nil {
+		return zero, err
+	}
 	if !replaying {
-		row, err := adapter.readTaskRow(ctx, unit.Owner, unit.ThreadID)
-		if err != nil {
-			return thread.CancelResult{}, err
-		}
-		columns, err = decodeTaskColumns(row)
-		if err != nil {
-			return thread.CancelResult{}, err
-		}
-		if columns.state != thread.StateOpen && columns.state != thread.StateWaiting {
-			replaying, err = adapter.committedReceipt(ctx, unit.Owner, unit.Receipt.Key)
+		if planErr := a.planTerminal(ctx, &c); planErr != nil {
+			// An identical concurrent winner can invalidate the observations.
+			// Never submit a partially planned transition on this path.
+			prior, replaying, err = lookup.Lookup(ctx, record.Key)
 			if err != nil {
-				return thread.CancelResult{}, err
+				return zero, err
 			}
 			if !replaying {
-				return thread.CancelResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("task state %q does not permit cancel", columns.state))
-			}
-		} else {
-			lockExpect["state"] = string(columns.state)
-			writeExpect["state"] = string(columns.state)
-			if columns.writerExecutionID == "" {
-				lockExpect["writer_execution_id"] = nil
-				writeExpect["writer_execution_id"] = nil
-			} else {
-				lockExpect["writer_execution_id"] = string(columns.writerExecutionID)
-				writeExpect["writer_execution_id"] = string(columns.writerExecutionID)
+				return zero, planErr
 			}
 		}
 	}
-	var cancelLocks []store.Lock
-	var cancelWrites []store.Write
-	if !replaying {
-		primaryLocks, primaryWrites, cancelErr := adapter.cancellationPlanFor(
-			ctx, unit.Owner, columns.currentExecution, unit.ExpectedExecutionVersion, unit.Commit, unit.CredentialUpdate,
-		)
-		if cancelErr != nil {
-			committed, lookupErr := adapter.committedReceipt(ctx, unit.Owner, unit.Receipt.Key)
-			if lookupErr != nil {
-				return thread.CancelResult{}, lookupErr
-			}
-			if !committed {
-				return thread.CancelResult{}, cancelErr
-			}
-			replaying = true
-		} else {
-			cancelLocks = append(cancelLocks, primaryLocks...)
-			cancelWrites = append(cancelWrites, primaryWrites...)
-		}
-	}
-	if !replaying {
-		additionalByID := make(map[id.ExecutionID]thread.ExecutionCancel, len(unit.AdditionalCancels))
-		for _, ac := range unit.AdditionalCancels {
-			if ac.ExecutionID == "" {
-				return thread.CancelResult{}, fault.New(fault.InvalidInput, "additional cancellation entry requires an execution id")
-			}
-			if ac.ExecutionID == columns.currentExecution {
-				continue
-			}
-			additionalByID[ac.ExecutionID] = ac
-		}
-		cancelledInTx := map[id.ExecutionID]bool{}
-		if unit.Commit != nil && unit.Commit.ExecutionID != "" {
-			cancelledInTx[unit.Commit.ExecutionID] = true
-		}
-		// Scan every execution belonging to this thread so thread.cancel NEVER
-		// orphans a running writer or parallel reader.
-		execRows, err := scanAll(ctx, adapter.scanner, unit.Owner, store.ScanQuery{
-			Table:   "executions",
-			Equals:  map[string]any{"thread_id": string(unit.ThreadID)},
-			OrderBy: []store.Order{{Column: "created_at"}, {Column: "id"}},
-			Limit:   store.MaxQueryLimit,
-		})
-		if err != nil {
-			return thread.CancelResult{}, err
-		}
-		sawWriter := columns.writerExecutionID == "" || columns.writerExecutionID == columns.currentExecution
-		for _, execRow := range execRows {
-			execID := id.ExecutionID(textValue(execRow, "id"))
-			if execID == "" || execID == columns.currentExecution {
-				continue
-			}
-			if execID == columns.writerExecutionID {
-				sawWriter = true
-			}
-			execState := engine.ExecutionState(textValue(execRow, "state"))
-			if ac, provided := additionalByID[execID]; provided {
-				delete(additionalByID, execID)
-				extraLocks, extraWrites, extraErr := adapter.cancellationPlanFor(
-					ctx, unit.Owner, execID, ac.ExpectedExecutionVersion, ac.Commit, unit.CredentialUpdate,
-				)
-				if extraErr != nil {
-					committed, lookupErr := adapter.committedReceipt(ctx, unit.Owner, unit.Receipt.Key)
-					if lookupErr != nil {
-						return thread.CancelResult{}, lookupErr
-					}
-					if !committed {
-						return thread.CancelResult{}, extraErr
-					}
-					replaying = true
-					break
-				}
-				cancelLocks = append(cancelLocks, extraLocks...)
-				cancelWrites = append(cancelWrites, extraWrites...)
-				if ac.Commit != nil {
-					cancelledInTx[execID] = true
-				}
-			} else if !execState.Terminal() {
-				committed, lookupErr := adapter.committedReceipt(ctx, unit.Owner, unit.Receipt.Key)
-				if lookupErr != nil {
-					return thread.CancelResult{}, lookupErr
-				}
-				if committed {
-					replaying = true
-					break
-				}
-				return thread.CancelResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("cannot cancel thread %q while execution %q is %q without a cancel commit", unit.ThreadID, execID, execState))
-			} else if execID == columns.writerExecutionID {
-				cancelLocks = append(cancelLocks, executionStateLock(execID, execState))
-			}
-		}
-		if !replaying && !sawWriter && columns.writerExecutionID != "" {
-			writerRow, wErr := readRow(ctx, adapter.executor, unit.Owner, "executions", string(columns.writerExecutionID))
-			if wErr != nil {
-				if class, ok := fault.ClassOf(wErr); !ok || class != fault.NotFound {
-					return thread.CancelResult{}, wErr
-				}
-			} else {
-				writerState := engine.ExecutionState(textValue(writerRow, "state"))
-				if !writerState.Terminal() && !cancelledInTx[columns.writerExecutionID] {
-					return thread.CancelResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("cannot cancel thread %q while writer execution %q is %q without a cancel commit", unit.ThreadID, columns.writerExecutionID, writerState))
-				}
-				if writerState.Terminal() {
-					cancelLocks = append(cancelLocks, executionStateLock(columns.writerExecutionID, writerState))
-				}
-			}
-		}
-		if !replaying && len(additionalByID) > 0 {
-			for execID, ac := range additionalByID {
-				extraLocks, extraWrites, extraErr := adapter.cancellationPlanFor(
-					ctx, unit.Owner, execID, ac.ExpectedExecutionVersion, ac.Commit, unit.CredentialUpdate,
-				)
-				if extraErr != nil {
-					return thread.CancelResult{}, extraErr
-				}
-				cancelLocks = append(cancelLocks, extraLocks...)
-				cancelWrites = append(cancelWrites, extraWrites...)
-			}
-		}
-	}
-	writes := []store.Write{taskWrite(unit.ThreadID, writeExpect, map[string]any{
-		"state":               string(thread.StateCancelled),
-		"lifecycle_version":   int64(unit.ExpectedLifecycleVersion + 1),
-		"writer_execution_id": nil,
-		"settled_at":          record.At,
-		"settled_reason":      "cancelled",
-		"last_activity_at":    record.At,
-		"question_id":         nil,
-		"question_body":       nil,
-		"question_assignment": nil,
-		"question_references": nil,
-		"question_version":    nil,
-		"question_asked_by":   nil,
-		"question_at":         nil,
-		"question_selection":  nil,
-	})}
-	locks := []store.Lock{taskLock(unit.ThreadID, lockExpect)}
-	if !replaying {
-		locks = append(locks, cancelLocks...)
-		writes = append(writes, cancelWrites...)
-		handoffs, err := scanAll(ctx, adapter.scanner, unit.Owner, store.ScanQuery{
-			Table: store.ThreadHandoffsTable, Equals: map[string]any{"thread_id": string(unit.ThreadID), "state": "open"},
-			OrderBy: []store.Order{{Column: "id"}}, Limit: store.MaxQueryLimit,
-		})
-		if err != nil {
-			return thread.CancelResult{}, err
-		}
-		for _, h := range handoffs {
-			writes = append(writes, store.Write{Table: store.ThreadHandoffsTable, ID: textValue(h, "id"),
-				ExpectVersion: versionValue(h, "version"), Expect: map[string]any{"state": "open"}, Values: map[string]any{"state": "cancelled"}})
-		}
-		// Atomically revoke any active approval decisions belonging to this
-		// task so cross-execution verification immediately rejects them.
-		decisionRows, err := scanAll(ctx, adapter.scanner, unit.Owner, store.ScanQuery{
-			Table:   store.ApprovalDecisionsTable,
-			Equals:  map[string]any{"thread_id": string(unit.ThreadID)},
-			OrderBy: []store.Order{{Column: "id"}},
-			Limit:   store.MaxQueryLimit,
-		})
-		if err != nil {
-			return thread.CancelResult{}, err
-		}
-		for _, decisionRow := range decisionRows {
-			if decisionRow.Values["revoked_at"] != nil {
-				continue
-			}
-			decisionID := textValue(decisionRow, "id")
-			ver := versionValue(decisionRow, "version")
-			if decisionID == "" || ver == 0 {
-				continue
-			}
-			locks = append(locks, store.Lock{
-				Table:         store.ApprovalDecisionsTable,
-				IDs:           []string{decisionID},
-				ExpectVersion: ver,
-			})
-			writes = append(writes, store.Write{
-				Table:         store.ApprovalDecisionsTable,
-				ID:            decisionID,
-				ExpectVersion: ver,
-				Values: map[string]any{
-					"revoked_at":     unit.Receipt.At,
-					"revoked_reason": "thread_cancelled",
-				},
-			})
-		}
-	}
-	authority, err := authorityLocks(ctx, adapter.executor, adapter.scanner, unit.Authority, authorityContext{ThreadID: unit.ThreadID})
+	pins, err := authorityLocks(ctx, a.executor, a.scanner, c.authority, authorityContext{ThreadID: c.threadID})
 	if err != nil {
-		return thread.CancelResult{}, err
+		return zero, err
 	}
-	locks = append(locks, authority...)
-	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
-		Locks:   locks,
-		Writes:  writes,
-		Receipt: &record,
-		Audit:   unit.Audit,
-		Events:  unit.Events,
-	})
-	if err != nil {
-		return thread.CancelResult{}, err
+	var committed store.UnitResult
+	if replaying {
+		if _, err := receipt.Match(&prior, record); err != nil {
+			return zero, err
+		}
+		committed = store.UnitResult{Replayed: true, Receipt: prior}
+	} else {
+		c.tx.Locks = append(c.tx.Locks, pins...)
+		committed, err = execute(ctx, a.executor, c.scope, c.tx)
+		if err != nil {
+			return zero, err
+		}
 	}
-	replayed, isReplay, err := replay[thread.CancelResult](committed)
-	if err != nil {
-		return thread.CancelResult{}, err
-	}
-	if isReplay {
-		replayed.Replayed = true
-		return replayed, nil
+	if committed.Replayed {
+		result, _, err = replay[thread.CompleteResult](committed)
+		if err != nil {
+			return zero, err
+		}
+		result.Replayed = true
 	}
 	return result, nil
 }
 
-// Complete applies one complete explicit-task-completion commit unit,
-// transitioning an open task with no nonterminal current execution to done.
-func (adapter *Task) Complete(ctx context.Context, unit thread.CompleteUnit) (thread.CompleteResult, error) {
-	if err := validProjectScope(unit.Owner); err != nil {
-		return thread.CompleteResult{}, err
-	}
-	if err := requireNonEmpty("task id", string(unit.ThreadID)); err != nil {
-		return thread.CompleteResult{}, err
-	}
-	if unit.ExpectedLifecycleVersion == 0 {
-		return thread.CompleteResult{}, fault.New(fault.InvalidInput, "complete requires an expected lifecycle version")
-	}
-	if err := validateReceipt(unit.Receipt); err != nil {
-		return thread.CompleteResult{}, err
-	}
-	result := thread.CompleteResult{LifecycleVersion: unit.ExpectedLifecycleVersion + 1}
-	record, err := withResult(unit.Receipt, result)
+func (a *Task) planTerminal(ctx context.Context, c *terminalChange) error {
+	row, err := a.readTaskRow(ctx, c.scope, c.threadID)
 	if err != nil {
-		return thread.CompleteResult{}, err
+		return err
 	}
-	replaying, err := adapter.committedReceipt(ctx, unit.Owner, unit.Receipt.Key)
+	cols, err := decodeTaskColumns(row)
 	if err != nil {
-		return thread.CompleteResult{}, err
+		return err
 	}
-	lockExpect := map[string]any{
-		"state":             string(thread.StateOpen),
-		"lifecycle_version": int64(unit.ExpectedLifecycleVersion),
+	if cols.state != thread.StateOpen && !(c.cancel != nil && cols.state == thread.StateWaiting) {
+		return fault.New(fault.VersionConflict, fmt.Sprintf("task state %q does not permit this transition", cols.state))
 	}
-	writeExpect := map[string]any{
-		"state":             string(thread.StateOpen),
-		"lifecycle_version": int64(unit.ExpectedLifecycleVersion),
+	expect := map[string]any{"state": string(cols.state), "lifecycle_version": int64(c.lifecycle),
+		"writer_execution_id": nullableText(string(cols.writerExecutionID)), "current_execution_id": nullableText(string(cols.currentExecution))}
+	values := map[string]any{"state": string(thread.StateDone), "lifecycle_version": int64(c.lifecycle + 1), "writer_execution_id": nil,
+		"settled_at": c.tx.Receipt.At, "settled_reason": "completed", "last_activity_at": c.tx.Receipt.At}
+	if c.cancel != nil {
+		values["state"], values["settled_reason"] = string(thread.StateCancelled), "cancelled"
+		clearQuestion(values)
+	} else if err := a.completionBarrier(ctx, c.scope, c.threadID, row, expect); err != nil {
+		return err
 	}
-	var extraLocks []store.Lock
-	if !replaying {
-		row, err := adapter.readTaskRow(ctx, unit.Owner, unit.ThreadID)
+	c.tx.Locks = append(c.tx.Locks, taskLock(c.threadID, expect))
+	c.tx.Writes = append(c.tx.Writes, taskWrite(c.threadID, expect, values))
+	if err := a.planTerminalExecutions(ctx, c, cols); err != nil {
+		return err
+	}
+	if c.cancel == nil {
+		return nil
+	}
+	handoffs, err := a.closeHandoffs(ctx, c.scope, c.threadID, map[string]any{"state": "cancelled"})
+	if err != nil {
+		return err
+	}
+	c.tx.Writes = append(c.tx.Writes, handoffs...)
+	decisions, err := scanAll(ctx, a.scanner, c.scope, store.ScanQuery{Table: store.ApprovalDecisionsTable,
+		Equals: map[string]any{"thread_id": string(c.threadID)}, OrderBy: []store.Order{{Column: "id"}}})
+	if err != nil {
+		return err
+	}
+	for _, decision := range decisions {
+		if decision.Values["revoked_at"] != nil {
+			continue
+		}
+		key, version := textValue(decision, "id"), versionValue(decision, "version")
+		c.tx.Locks = append(c.tx.Locks, store.Lock{Table: store.ApprovalDecisionsTable, IDs: []string{key}, ExpectVersion: version})
+		c.tx.Writes = append(c.tx.Writes, store.Write{Table: store.ApprovalDecisionsTable, ID: key, ExpectVersion: version,
+			Values: map[string]any{"revoked_at": c.tx.Receipt.At, "revoked_reason": "thread_cancelled"}})
+	}
+	return nil
+}
+
+// Scan the relational owner, including parallel readers. Legacy pointers
+// may predate the reverse thread link, so also inspect any missing targets.
+func (a *Task) planTerminalExecutions(ctx context.Context, c *terminalChange, cols taskColumns) error {
+	extra := map[id.ExecutionID]thread.ExecutionCancel{}
+	if u := c.cancel; u != nil {
+		locks, writes, err := a.cancellationPlanFor(ctx, c.scope, cols.currentExecution, c.executionVersion, u.Commit, u.CredentialUpdate)
 		if err != nil {
-			return thread.CompleteResult{}, err
+			return err
 		}
-		columns, err := decodeTaskColumns(row)
+		c.tx.Locks = append(c.tx.Locks, locks...)
+		c.tx.Writes = append(c.tx.Writes, writes...)
+		for _, ac := range u.AdditionalCancels {
+			if ac.ExecutionID == "" {
+				return fault.New(fault.InvalidInput, "additional cancellation requires an execution id")
+			}
+			if ac.ExecutionID != cols.currentExecution {
+				extra[ac.ExecutionID] = ac
+			}
+		}
+	}
+	rows, err := scanAll(ctx, a.scanner, c.scope, store.ScanQuery{Table: "executions", Equals: map[string]any{"thread_id": string(c.threadID)}, OrderBy: []store.Order{{Column: "id"}}})
+	if err != nil {
+		return err
+	}
+	for _, key := range []id.ExecutionID{cols.currentExecution, cols.writerExecutionID} {
+		if key == "" || c.cancel != nil && key == cols.currentExecution || slices.ContainsFunc(rows, func(r store.Row) bool { return textValue(r, "id") == string(key) }) {
+			continue
+		}
+		row, err := a.executor.Read(ctx, c.scope, "executions", string(key))
+		if class, _ := fault.ClassOf(err); class == fault.NotFound {
+			continue
+		}
 		if err != nil {
-			return thread.CompleteResult{}, err
+			return err
 		}
-		if columns.state != thread.StateOpen {
-			replaying, err = adapter.committedReceipt(ctx, unit.Owner, unit.Receipt.Key)
+		rows = append(rows, row)
+	}
+	for _, row := range rows {
+		key := id.ExecutionID(textValue(row, "id"))
+		if c.cancel != nil && key == cols.currentExecution {
+			continue
+		}
+		if ac, ok := extra[key]; ok {
+			delete(extra, key)
+			locks, writes, err := a.cancellationPlanFor(ctx, c.scope, key, ac.ExpectedExecutionVersion, ac.Commit, c.cancel.CredentialUpdate)
 			if err != nil {
-				return thread.CompleteResult{}, err
+				return err
 			}
-			if !replaying {
-				return thread.CompleteResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("task state %q does not permit complete", columns.state))
-			}
-		} else {
-			if columns.writerExecutionID == "" {
-				lockExpect["writer_execution_id"] = nil
-				writeExpect["writer_execution_id"] = nil
-			} else {
-				lockExpect["writer_execution_id"] = string(columns.writerExecutionID)
-				writeExpect["writer_execution_id"] = string(columns.writerExecutionID)
-			}
-			if err := adapter.completionBarrier(ctx, unit.Owner, unit.ThreadID, row, lockExpect); err != nil {
-				return thread.CompleteResult{}, err
-			}
-			// Refuse to complete a thread if ANY execution on the thread
-			// (writer, current, or parallel reader) is still nonterminal.
-			execRows, err := scanAll(ctx, adapter.scanner, unit.Owner, store.ScanQuery{
-				Table:   "executions",
-				Equals:  map[string]any{"thread_id": string(unit.ThreadID)},
-				OrderBy: []store.Order{{Column: "id"}},
-				Limit:   store.MaxQueryLimit,
-			})
-			if err != nil {
-				return thread.CompleteResult{}, err
-			}
-			sawCurrent := columns.currentExecution == ""
-			sawWriter := columns.writerExecutionID == "" || columns.writerExecutionID == columns.currentExecution
-			for _, execRow := range execRows {
-				execID := id.ExecutionID(textValue(execRow, "id"))
-				execState := engine.ExecutionState(textValue(execRow, "state"))
-				if !execState.Terminal() {
-					return thread.CompleteResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("cannot complete task while execution %q is %q", execID, execState))
-				}
-				if execID == columns.currentExecution {
-					sawCurrent = true
-					if unit.ExpectedExecutionVersion != 0 {
-						extraLocks = append(extraLocks, executionLock(columns.currentExecution, unit.ExpectedExecutionVersion))
-					} else {
-						extraLocks = append(extraLocks, executionStateLock(execID, execState))
-					}
-				} else if execID == columns.writerExecutionID {
-					sawWriter = true
-					extraLocks = append(extraLocks, executionStateLock(execID, execState))
-				}
-			}
-			if !sawCurrent {
-				execRow, err := readRow(ctx, adapter.executor, unit.Owner, "executions", string(columns.currentExecution))
-				if err != nil {
-					if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
-						return thread.CompleteResult{}, err
-					}
-				} else {
-					execState := engine.ExecutionState(textValue(execRow, "state"))
-					if !execState.Terminal() {
-						return thread.CompleteResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("cannot complete task while current execution %q is %q", columns.currentExecution, execState))
-					}
-					if unit.ExpectedExecutionVersion != 0 {
-						extraLocks = append(extraLocks, executionLock(columns.currentExecution, unit.ExpectedExecutionVersion))
-					} else {
-						extraLocks = append(extraLocks, executionStateLock(columns.currentExecution, execState))
-					}
-				}
-			}
-			if !sawWriter {
-				writerRow, err := readRow(ctx, adapter.executor, unit.Owner, "executions", string(columns.writerExecutionID))
-				if err != nil {
-					if class, ok := fault.ClassOf(err); !ok || class != fault.NotFound {
-						return thread.CompleteResult{}, err
-					}
-				} else {
-					writerState := engine.ExecutionState(textValue(writerRow, "state"))
-					if !writerState.Terminal() {
-						return thread.CompleteResult{}, fault.New(fault.VersionConflict, fmt.Sprintf("cannot complete task while writer execution %q is %q", columns.writerExecutionID, writerState))
-					}
-					extraLocks = append(extraLocks, executionStateLock(columns.writerExecutionID, writerState))
-				}
-			}
+			c.tx.Locks = append(c.tx.Locks, locks...)
+			c.tx.Writes = append(c.tx.Writes, writes...)
+			continue
+		}
+		state := engine.ExecutionState(textValue(row, "state"))
+		if !state.Terminal() {
+			return fault.New(fault.VersionConflict, fmt.Sprintf("execution %q is still %q", key, state))
+		}
+		if key == cols.currentExecution && c.executionVersion != 0 {
+			c.tx.Locks = append(c.tx.Locks, executionLock(key, c.executionVersion))
+		} else if key == cols.currentExecution || key == cols.writerExecutionID {
+			c.tx.Locks = append(c.tx.Locks, executionStateLock(key, state))
 		}
 	}
-	locks := append([]store.Lock{taskLock(unit.ThreadID, lockExpect)}, extraLocks...)
-	writes := []store.Write{taskWrite(unit.ThreadID, writeExpect, map[string]any{
-		"state":               string(thread.StateDone),
-		"lifecycle_version":   int64(unit.ExpectedLifecycleVersion + 1),
-		"writer_execution_id": nil,
-		"settled_at":          record.At,
-		"settled_reason":      "completed",
-		"last_activity_at":    record.At,
-	})}
-	authority, err := authorityLocks(ctx, adapter.executor, adapter.scanner, unit.Authority, authorityContext{ThreadID: unit.ThreadID})
-	if err != nil {
-		return thread.CompleteResult{}, err
+	if len(extra) != 0 {
+		return fault.New(fault.VersionConflict, "additional cancellation does not belong to this thread")
 	}
-	locks = append(locks, authority...)
-	committed, err := execute(ctx, adapter.executor, unit.Owner, store.Unit{
-		Locks:   locks,
-		Writes:  writes,
-		Receipt: &record,
-		Audit:   unit.Audit,
-		Events:  unit.Events,
-	})
-	if err != nil {
-		return thread.CompleteResult{}, err
-	}
-	replayed, isReplay, err := replay[thread.CompleteResult](committed)
-	if err != nil {
-		return thread.CompleteResult{}, err
-	}
-	if isReplay {
-		replayed.Replayed = true
-		return replayed, nil
-	}
-	return result, nil
+	return nil
 }
 
 // Edit applies one complete task-edit commit unit.
@@ -2093,6 +1852,9 @@ func (adapter *Task) Apply(ctx context.Context, unit thread.ProgressUnit) (threa
 	}
 	if columns.currentExecution != unit.ExecutionID {
 		return thread.ProgressResult{}, fault.New(fault.VersionConflict, "execution is not current")
+	}
+	if err := adapter.deliveryGuard(ctx, unit, row, lockExpect); err != nil {
+		return thread.ProgressResult{}, err
 	}
 	if err := adapter.completionBarrier(ctx, unit.Owner, unit.ThreadID, row, lockExpect); err != nil {
 		return thread.ProgressResult{}, err

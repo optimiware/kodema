@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -52,12 +54,29 @@ func OperationInputSchema(operation string) (json.RawMessage, error) {
 		"additionalProperties": false,
 		"properties": map[string]any{
 			"input":            input,
-			"expected_version": map[string]any{"type": "integer", "minimum": 1},
+			"expected_version": expectedVersionSchema(operation),
 			"idempotency_key":  map[string]any{"type": "string", "maxLength": MaxIdempotencyKeyBytes},
 		},
 		"required": envelopeRequired,
 	}
+	if codec.RequiresIdempotencyKey {
+		envelope["properties"].(map[string]any)["idempotency_key"] = map[string]any{
+			"type": "string", "minLength": 1, "maxLength": MaxIdempotencyKeyBytes, "pattern": "^[A-Za-z0-9._:-]+$",
+		}
+	}
 	return json.Marshal(envelope)
+}
+
+func expectedVersionSchema(operation string) map[string]any {
+	switch operation {
+	case "thread.create_and_start":
+		// Historical Go envelopes include an explicit null here.
+		return map[string]any{"type": "null"}
+	case "thread.start", "thread.restart", "thread.ask", "thread.reply", OperationCodingDefaultsSet, OperationCodingDefaultsClear, OperationAdoptRevision, OperationResetRevision:
+		return map[string]any{"type": "integer", "minimum": 1, "maximum": MaxSafeRevision}
+	default:
+		return map[string]any{"type": "integer", "minimum": 1}
+	}
 }
 
 // addRequiredInputFields merges the operation's required route-derived input
@@ -203,9 +222,8 @@ func (p *schemaProjector) refStruct(typ reflect.Type) map[string]any {
 func (p *schemaProjector) projectStruct(typ reflect.Type) map[string]any {
 	properties := make(map[string]any)
 	required := make([]string, 0, typ.NumField())
-	for index := 0; index < typ.NumField(); index++ {
-		field := typ.Field(index)
-		if !field.IsExported() {
+	for _, field := range reflect.VisibleFields(typ) {
+		if !field.IsExported() || field.Anonymous {
 			continue
 		}
 		name, omitempty, ok := schemaJSONName(field)
@@ -213,7 +231,7 @@ func (p *schemaProjector) projectStruct(typ reflect.Type) map[string]any {
 			continue
 		}
 		properties[name] = p.projectField(field)
-		if !omitempty {
+		if !omitempty && !(len(field.Index) > 1 && typ.Field(field.Index[0]).Type.Kind() == reflect.Pointer) {
 			required = append(required, name)
 		}
 	}
@@ -226,12 +244,112 @@ func (p *schemaProjector) projectStruct(typ reflect.Type) map[string]any {
 		sort.Strings(required)
 		schema["required"] = required
 	}
+	switch typ {
+	case reflect.TypeFor[PipelineStartRequest]():
+		schema["dependentRequired"] = map[string]any{"work_attempt": []string{"yaml"}}
+	case reflect.TypeFor[ThreadCreateAndStartRequest]():
+		schema["description"] = runRolloutDescription
+		properties["intent"] = map[string]any{"type": "string", "const": IntentBuild}
+		schema["if"] = map[string]any{"not": map[string]any{"required": []string{"intent"}}}
+		schema["then"] = map[string]any{"required": []string{"pipeline_id"}}
+	case reflect.TypeFor[ThreadStartRequest](), reflect.TypeFor[ThreadRestartRequest]():
+		schema["description"] = runRolloutDescription
+		schema["if"] = map[string]any{"required": []string{"intent"}, "properties": map[string]any{"intent": map[string]any{"enum": []string{IntentStage, IntentDelivery}}}}
+		schema["then"] = map[string]any{"required": []string{"pipeline_id"}}
+	case reflect.TypeFor[TurnCompleteRequest]():
+		schema["dependentRequired"] = map[string]any{"expected_plan_revision": []string{"plan_ref"}}
+	case reflect.TypeFor[InboxItem]():
+		// Older noncoding reviews carry free-form explanations.
+		properties["stale_reason"].(map[string]any)["description"] = "Coding reviews: " + strings.Join(staleReasons, ", ") + ". Legacy reviews may carry free-form text."
+	case reflect.TypeFor[ExecutionWorkOrder]():
+		return workOrderSchema(properties, p.projectStruct(reflect.TypeFor[CodingPin]()))
+	case reflect.TypeFor[CodingPin](), reflect.TypeFor[RevisionRepairResult]():
+		applyPinRules(schema)
+	case reflect.TypeFor[ThreadReadResult](), reflect.TypeFor[TurnPinnedContext]():
+		// A legacy partial row can contain a work ref or plan. Any new
+		// coding-only field requires the entire pin, even without base_commit.
+		markers := threadPinFields
+		if typ == reflect.TypeFor[TurnPinnedContext]() {
+			markers = turnPinFields
+		}
+		present := make([]any, 0, len(markers))
+		for _, name := range markers {
+			present = append(present, map[string]any{"required": []string{name}})
+		}
+		pin := p.projectStruct(reflect.TypeFor[CodingPin]())
+		delete(pin, "additionalProperties") // the enclosing DTO owns its other members
+		schema["if"] = map[string]any{"anyOf": present}
+		schema["then"] = pin
+	}
 	return schema
+}
+
+const runRolloutDescription = "Continuity fields are reserved during rollout. Servers without governed admission return unsupported_capability; never retry by dropping intent or guards."
+
+// applyPinRules describes the discriminators shared by every flat pin.
+// An unborn ref is required at zero and also possible after a rotation at
+// positive revision. JSON Schema cannot compare SHA values; CodingPin.Validate
+// additionally checks the derived checkout and repository object format.
+func applyPinRules(schema map[string]any) {
+	actorKinds := func(kinds ...string) map[string]any {
+		return map[string]any{"properties": map[string]any{"kind": map[string]any{"enum": kinds}}}
+	}
+	schema["if"] = map[string]any{"properties": map[string]any{"work_revision": map[string]any{"const": 0}}}
+	schema["then"] = map[string]any{"properties": map[string]any{
+		"work_ref_unborn": map[string]any{"const": true},
+		"work_commit":     false, "work_origin": false, "work_actor": false, "work_at": false,
+		"work_execution_id": false, "work_action_name": false, "summary_ref": false,
+	}}
+	schema["else"] = map[string]any{
+		"required": []string{"work_commit", "work_origin", "work_actor", "work_at"},
+		"if":       map[string]any{"properties": map[string]any{"work_origin": map[string]any{"const": "producer"}}},
+		"then": map[string]any{
+			"required":   []string{"work_execution_id", "work_action_name"},
+			"properties": map[string]any{"work_actor": actorKinds("service", "execution")},
+		},
+		"else": map[string]any{"properties": map[string]any{
+			"work_actor":        actorKinds("human"),
+			"work_execution_id": false, "work_action_name": false, "summary_ref": false,
+		}},
+	}
+}
+
+// Work orders are a discriminated union. A v2 order cannot silently match
+// the legacy branch if its binding, revision or other required fields vanish.
+func workOrderSchema(properties, pin map[string]any) map[string]any {
+	legacy := maps.Clone(properties)
+	for _, key := range workOrderV2Fields {
+		delete(legacy, key)
+	}
+	legacy["version"] = map[string]any{"type": "integer", "const": 1}
+	properties["version"] = map[string]any{"type": "integer", "const": 2}
+	maps.Copy(properties, pin["properties"].(map[string]any))
+	properties["title"] = map[string]any{"type": "string", "minLength": 1, "x-maxBytes": MaxSubjectValueBytes}
+	properties["description"] = map[string]any{"type": "string", "x-maxBytes": ThreadMaxBodyBytes}
+	properties["instruction"] = map[string]any{"type": "string", "x-maxBytes": ThreadMaxBodyBytes}
+	properties["handoff_answer"] = map[string]any{"type": "string", "x-maxBytes": ThreadMaxBodyBytes}
+	properties["references"] = map[string]any{"type": "array", "maxItems": ThreadMaxRefs, "items": map[string]any{"type": "string", "minLength": 1, "x-maxBytes": ThreadMaxRefBytes}}
+	metadata := maps.Clone(properties["metadata"].(map[string]any))
+	metadata["x-maxBytes"] = MaxThreadMetadataBytes
+	properties["metadata"] = metadata
+	required := append(slices.Clone(pin["required"].([]string)), "version", "thread_id", "title", "description", "metadata", "intent")
+	sort.Strings(required)
+	pin["properties"] = properties
+	pin["required"] = required
+	pin["x-maxBytes"] = MaxWorkOrderBytes
+	return map[string]any{"oneOf": []any{
+		map[string]any{"type": "object", "additionalProperties": false, "properties": legacy,
+			"dependentRequired": map[string]any{"version": []string{"thread_id"}, "thread_id": []string{"version"}, "parent_id": []string{"version"}}},
+		pin,
+	}}
 }
 
 // projectField projects one struct field and applies its bound tag.
 func (p *schemaProjector) projectField(field reflect.StructField) map[string]any {
 	schema := p.projectType(field.Type)
+	if field.Type == reflect.TypeFor[*WorkAttempt]() {
+		schema["description"] = "Reserved during rollout; requires managed work verification and sandbox linkage."
+	}
 	applyFieldSchemaTag(schema, field.Tag.Get("schema"))
 	return schema
 }
@@ -240,6 +358,72 @@ func (p *schemaProjector) projectField(field reflect.StructField) map[string]any
 // struct tag.
 func applyFieldSchemaTag(schema map[string]any, tag string) {
 	switch tag {
+	case "coding_version", "revision":
+		schema["minimum"] = 0
+		if tag == "coding_version" {
+			schema["minimum"] = 1
+		}
+		schema["maximum"] = MaxSafeRevision
+	case "oid", "tip":
+		const oid = `(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})`
+		schema["pattern"] = "^" + oid + "$"
+		if tag == "tip" {
+			schema["pattern"] = "^(?:" + oid + ")?$"
+		}
+	case "key":
+		schema["pattern"] = "^[a-z][a-z0-9_-]{0,63}$"
+	case "action":
+		schema["maxLength"] = 64
+		schema["pattern"] = "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$"
+	case "target_ref", "work_ref":
+		schema["maxLength"] = len("refs/heads/") + maxIDLength
+		// Mirror ValidBranchName, including every segment's .lock suffix.
+		const branch = `(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$`
+		schema["pattern"] = `^refs/heads/(?!HEAD$|(?:internal|work)(?:/|$))` + branch
+		if tag == "work_ref" {
+			schema["pattern"] = `^refs/heads/(?=work/)` + branch
+		}
+	case "repository":
+		schema["maxLength"] = maxIDLength
+		schema["pattern"] = "^(?!admin(?:/|$))[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*$"
+	case "intent":
+		schema["enum"] = []string{IntentBuild, IntentStage, IntentDelivery}
+	case "instruction":
+		schema["x-maxBytes"] = ThreadMaxBodyBytes
+		schema["pattern"] = `\S`
+	case "reason", "note":
+		schema["x-maxBytes"] = MaxNoteBytes
+		if tag == "reason" {
+			schema["pattern"] = `\S`
+		}
+	case "field":
+		schema["x-maxBytes"] = 128
+	case "run_refs":
+		schema["maxItems"] = ThreadMaxRefs
+		schema["items"] = map[string]any{"type": "string", "pattern": "^kv:(?://(?:kv:)?)?sha256:[0-9a-f]{64}$", "maxLength": ThreadMaxRefBytes}
+	case "report_refs":
+		schema["maxItems"] = 1
+		applyFieldSchemaTag(schema["items"].(map[string]any), "kv_key")
+	case "feedback":
+		schema["maxItems"] = 8
+	case "history":
+		schema["maxItems"] = 32
+	case "actor_kind":
+		schema["enum"] = principalKinds
+	case "origin":
+		schema["enum"] = []string{"producer", "adoption"}
+	case "check_kind":
+		schema["enum"] = []string{"check", "review", "delivery"}
+	case "check_status":
+		schema["enum"] = []string{"pending", "passed", "failed", "missing"}
+	case "change_kind":
+		schema["enum"] = []string{"bound", "published", "adopted", "reset"}
+	case "revise":
+		schema["const"] = "revise"
+	case "stale_reason":
+		schema["enum"] = staleReasons
+	case "continuity_reason":
+		schema["enum"] = slices.Sorted(maps.Keys(continuityReasonCodes))
 	case "id":
 		schema["minLength"] = 1
 		schema["maxLength"] = maxIDLength
@@ -303,7 +487,7 @@ func schemaJSONName(field reflect.StructField) (name string, omitempty bool, ok 
 		name = field.Name
 	}
 	for _, option := range parts[1:] {
-		if option == "omitempty" {
+		if option == "omitempty" || option == "omitzero" {
 			omitempty = true
 		}
 	}

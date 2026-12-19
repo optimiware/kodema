@@ -2,11 +2,14 @@ package work
 
 import (
 	"context"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
+	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
@@ -41,6 +44,10 @@ func TestTaskCreateRoundTrip(t *testing.T) {
 	}
 	if len(got.Messages) != 0 || got.Question != nil || got.CurrentExecution != "" {
 		t.Fatalf("a plain create must not carry conversation or execution state: %+v", got)
+	}
+	row, ok := fixture.storedRow(t, scope, "threads", string(testTask))
+	if !ok || row.Values["work_revision"] != int64(0) || row.Values["base_commit"] != nil || got.CheckoutCommit() != "" {
+		t.Fatalf("plain create acquired a coding binding: %+v", row)
 	}
 }
 
@@ -537,6 +544,122 @@ func TestTaskProgressCurrentOnly(t *testing.T) {
 		At:                       testNow,
 	})
 	mustClass(t, err, fault.VersionConflict)
+}
+
+func TestTaskEditAndCurrentProgressPreserveCodingPin(t *testing.T) {
+	for _, mode := range []string{"delivery", "generic", "rotated", "adopted"} {
+		t.Run(mode, func(t *testing.T) { testCodingProgress(t, mode) })
+	}
+}
+
+type deliveryResolver struct{}
+
+func (deliveryResolver) Resolve(_ context.Context, req pipeline.ResolveRequest) (pipeline.ResolvedImage, error) {
+	return pipeline.ResolvedImage{Reference: req.Reference, Digest: "sha256:" + strings.Repeat("a", 64)}, nil
+}
+
+func testCodingProgress(t *testing.T, mode string) {
+	ctx, scope := t.Context(), testScope()
+	f := newFixture(t)
+	f.createTask(t, scope, testTask)
+	f.seedPipeline(t, scope, testPipeline, "build", []byte("kind: Pipeline\n"), 1)
+	f.seedBinding(t, scope, "binding", "repo", "git", 1)
+	commit := func(u store.Unit) {
+		t.Helper()
+		if _, err := f.store.Execute(ctx, scope, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit(store.Unit{Writes: []store.Write{{Table: "resource_bindings", ID: "binding", ExpectVersion: 1,
+		Values: map[string]any{"metadata": []byte(`{"repository":"shop/cart"}`)}}}})
+	binding, _ := f.storedRow(t, scope, "resource_bindings", "binding")
+	fence := store.CodingFence{ThreadID: testTask, Binding: binding, Pin: coding.Pin{
+		RepositoryResourceID: "repo", RepositoryBindingVersion: 2, Repository: "shop/cart",
+		TargetRef: "refs/heads/main", BaseCommit: strings.Repeat("a", 40),
+		WorkRef: "refs/heads/work/" + string(testTask), WorkRefUnborn: true,
+	}}
+	var bind, adopt store.Unit
+	if err := fence.Bind(&bind); err != nil {
+		t.Fatal(err)
+	}
+	commit(bind)
+	bound, err := f.thread.Get(ctx, scope, testTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fence.Pin = bound.Pin
+	if _, err := fence.Adopt(&adopt, 1, "alice", strings.Repeat("1", 40), testNow); err != nil {
+		t.Fatal(err)
+	}
+	commit(adopt)
+	before, err := f.thread.Get(ctx, scope, testTask)
+	if err != nil || before.WorkRevision != 1 {
+		t.Fatalf("adopted pin: %+v %v", before, err)
+	}
+	if _, err := f.thread.Edit(ctx, thread.EditUnit{
+		Owner: scope, ThreadID: testTask, Kind: thread.EditContent, ExpectedContentVersion: 1,
+		Title: "Edited", Metadata: map[string]string{"work_commit": strings.Repeat("2", 40)},
+		Receipt: f.receipt("thread.edit", "edit", contentHashA),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	start := f.startUnit(scope, testTask, testExecution, 2, 1, f.receipt("thread.start", "start", contentHashA))
+	// Generic preparation cannot cross a first binding, even at a matching
+	// lifecycle version with no active writer. A guarded retry may proceed.
+	_, err = f.thread.Start(ctx, start)
+	mustClass(t, err, fault.VersionConflict)
+	fence.Pin = before.Pin
+	start.Guard = fence.Guard
+	if mode != "generic" {
+		admitter, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{Resolver: deliveryResolver{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pin := before.CodingPin()
+		if mode == "rotated" {
+			pin.WorkRef = "refs/heads/work/recovery." + strings.Repeat("a", 32)
+			pin.WorkRefUnborn = true
+		}
+		if mode == "adopted" {
+			pin.WorkRevision++
+			pin.WorkCommit = strings.Repeat("2", 40)
+			pin.CheckoutCommit = pin.WorkCommit
+		}
+		got, err := admitter.Admit(ctx, pipeline.AdmitRequest{Scope: scope, DefaultTimeout: time.Minute,
+			Definition: pipeline.Definition{ID: testPipeline, Version: 1, YAML: []byte(`settles_thread: true
+writes_work_ref: true
+inputs: [{key: candidate, from: thread.work_commit, required: true}]
+actions: [{name: deliver, image: tool, commands: [deliver]}]
+`)},
+			Thread: pipeline.ThreadContext{ThreadID: testTask, Title: "Edited", Coding: &pipeline.ResolvedCodingContext{Intent: "delivery", Pin: *pin}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start.Snapshot, start.Actions, start.InitiatorKind = got.Snapshot, got.Actions, "human"
+	}
+	if _, err := f.thread.Start(ctx, start); err != nil {
+		t.Fatal(err)
+	}
+	f.succeed(t, scope, testExecution)
+	_, err = f.thread.Apply(ctx, thread.ProgressUnit{Owner: scope, ThreadID: testTask, ExecutionID: testExecution,
+		ExpectedLifecycleVersion: 3, At: testNow})
+	if mode != "delivery" {
+		mustClass(t, err, fault.VersionConflict)
+		after, err := f.thread.Get(ctx, scope, testTask)
+		if err != nil || after.State != thread.StateOpen || !reflect.DeepEqual(before.Pin, after.Pin) {
+			t.Fatalf("ineligible completion: %+v %v", after, err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := f.thread.Get(ctx, scope, testTask)
+	if err != nil || after.Title != "Edited" || after.WriterExecutionID != "" || after.CurrentExecution != testExecution ||
+		!reflect.DeepEqual(before.Pin, after.Pin) {
+		t.Fatalf("current execution overwrote the adopted pin: %+v %v", after, err)
+	}
 }
 
 func TestTaskProgressRefusesNonCurrentExecution(t *testing.T) {

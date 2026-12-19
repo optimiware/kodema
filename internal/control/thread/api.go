@@ -15,6 +15,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
@@ -60,7 +61,11 @@ type PipelineReader interface {
 // whether its admitted snapshot completes the task on success. It is read
 // evidence for one operation, never durable permission.
 type ExecutionView struct {
-	Selection       *Continuation
+	Selection *Continuation
+	// Preserve a previous answer and fallback separately from explicit intent
+	// on an exact retry. A new reply supplies its own answer.
+	HandoffAnswer   string
+	Instruction     string
 	ReadOnly        bool
 	ID              id.ExecutionID
 	Version         uint64
@@ -122,6 +127,10 @@ type HistoryPage struct {
 type Reader interface {
 	Get(context.Context, tenancy.Scope, id.ThreadID) (Thread, error)
 	History(context.Context, tenancy.Scope, id.ThreadID, HistoryQuery) (HistoryPage, error)
+	Evidence(context.Context, Thread, bool) (Evidence, error)
+	// ReadThreadReceipt returns the currently visible result, nil on a miss,
+	// or a conflict for the same caller key with different content.
+	ReadThreadReceipt(context.Context, receipt.Key, receipt.Content, identity.PrincipalKind) ([]byte, error)
 }
 
 // CreateUnit is the complete atomic task-creation commit unit. Start is nil for
@@ -265,6 +274,7 @@ type ProgressStatus struct {
 // CreateCommand is one authorized task creation. Start asks for
 // create-and-start: creation plus admission in one commit unit.
 type CreateCommand struct {
+	Run             api.ThreadRunOptions
 	Actor           authorize.Principal
 	Scope           tenancy.Scope
 	ParentID        id.ThreadID
@@ -301,6 +311,7 @@ type EditCommand struct {
 // StartCommand is one authorized task start. Optional PipelineID and Inputs
 // switch the task's selected pipeline and/or inputs atomically with admission.
 type StartCommand struct {
+	Run                      api.ThreadRunOptions
 	Actor                    authorize.Principal
 	Scope                    tenancy.Scope
 	ThreadID                 id.ThreadID
@@ -312,20 +323,20 @@ type StartCommand struct {
 	Content                  receipt.Content
 }
 
+// AllowsOperatorRetry only describes the submitted fields. A fresh retry
+// also needs an open thread and a version-guarded failed current execution.
+func (cmd StartCommand) AllowsOperatorRetry() bool {
+	return cmd.PipelineID == "" && cmd.Inputs == nil && cmd.CompletesThread == nil &&
+		cmd.Run.Intent == "" && cmd.Run.Instruction == "" && cmd.Run.References == nil &&
+		cmd.Run.RepositoryResourceID == "" && cmd.Run.TargetRef == "" && cmd.Run.AgentServiceID == ""
+}
+
 // RestartCommand is one authorized task restart. It atomically cancels any
 // active nonterminal execution as superseded (recording the optional Reason),
 // optionally switches PipelineID and/or Inputs, and queues a fresh execution.
 type RestartCommand struct {
-	Actor                    authorize.Principal
-	Scope                    tenancy.Scope
-	ThreadID                 id.ThreadID
-	ExpectedLifecycleVersion uint64
-	Reason                   string
-	PipelineID               pipeline.PipelineID
-	Inputs                   map[id.InputKey]string
-	CompletesThread          *bool
-	CallerKey                string
-	Content                  receipt.Content
+	StartCommand
+	Reason string
 }
 
 // AskCommand is one authorized conversation-handoff command.
@@ -387,6 +398,7 @@ type HistoryCommand struct {
 // ServiceConfig supplies every task boundary. A nil dependency is refused
 // rather than defaulted.
 type ServiceConfig struct {
+	Coding     *CodingAdmission
 	Clock      Clock
 	IDs        IDSource
 	Authorizer authorize.Authorizer

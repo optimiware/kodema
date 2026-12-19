@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
+	"github.com/optimiware/kodema/internal/control/kv"
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -76,24 +78,24 @@ func (t *Turns) readThreadMetaRow(ctx context.Context, scope tenancy.Scope, thre
 	if err != nil {
 		return turn.ThreadMeta{}, store.Row{}, err
 	}
-	nextSeq, _ := uintColumn(row.Values, "next_admission_seq")
-	planRev, _ := uintColumn(row.Values, "plan_revision")
-	repoRes, _ := optionalStringColumn(row.Values, "repository_resource_id")
-	workRef, _ := optionalStringColumn(row.Values, "work_ref")
-	planRef, _ := optionalStringColumn(row.Values, "plan_ref")
+	nextSeq, err := uintColumn(row.Values, "next_admission_seq")
+	if err != nil {
+		return turn.ThreadMeta{}, store.Row{}, err
+	}
+	pin, err := readers.CodingPin(row)
+	if err != nil {
+		return turn.ThreadMeta{}, store.Row{}, err
+	}
 	settledAt, _ := optionalTimeColumn(row.Values, "settled_at")
 	return turn.ThreadMeta{
-		ID:                   threadID,
-		Scope:                scope,
-		State:                thread.State(stateText),
-		ContentVersion:       contentVer,
-		LifecycleVersion:     lifecycleVer,
-		NextAdmissionSeq:     nextSeq,
-		RepositoryResourceID: repoRes,
-		WorkRef:              workRef,
-		PlanRef:              planRef,
-		PlanRevision:         planRev,
-		SettledAt:            settledAt,
+		ID:               threadID,
+		Scope:            scope,
+		State:            thread.State(stateText),
+		ContentVersion:   contentVer,
+		LifecycleVersion: lifecycleVer,
+		NextAdmissionSeq: nextSeq,
+		PinnedContext:    pin,
+		SettledAt:        settledAt,
 	}, row, nil
 }
 
@@ -108,18 +110,101 @@ func threadAdmissionExpect(row store.Row, expectedNextSeq, expectedContentVersio
 	return map[string]any{"next_admission_seq": int64(expectedNextSeq)}
 }
 
+// A handoff leaves the room writable for existing turns. A closed room may
+// not receive even a stale proposal's reply. Recheck this on every retry.
+func expectWritableRoom(row store.Row, expect map[string]any) error {
+	state := thread.State(textValue(row, "state"))
+	if (state != thread.StateOpen && state != thread.StateWaiting) || row.Values["settled_at"] != nil || row.Values["purged_at"] != nil {
+		return fault.New(fault.VersionConflict, "thread room is read-only")
+	}
+	expect["state"], expect["settled_at"], expect["purged_at"] = string(state), nil, nil
+	return nil
+}
+
+// Worker mutations that don't reserve room sequence numbers still fence
+// closure. Only room state is consulted here, never a new checkout.
+func (t *Turns) workerRoomLock(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID) (store.Lock, error) {
+	row, err := t.executor.Read(ctx, scope, "threads", string(threadID))
+	if err != nil {
+		return store.Lock{}, err
+	}
+	lock := store.Lock{Table: "threads", IDs: []string{string(threadID)}, Expect: make(map[string]any)}
+	if err := expectWritableRoom(row, lock.Expect); err != nil {
+		return store.Lock{}, err
+	}
+	return lock, nil
+}
+
+func turnAgentLock(agent service.ServiceID, version uint64) store.Lock {
+	return store.Lock{
+		Table: "services", IDs: []string{string(agent)}, ExpectVersion: version,
+		Expect: map[string]any{"state": string(service.StateEnabled)},
+	}
+}
+
+// Guard the snapshot itself as well as the claim version. Damage between
+// decoding and committing must not authorize a claim or select a plan.
+func expectTurnPin(expect map[string]any, pin turn.PinnedContext) error {
+	if pin.BaseCommit == "" && pin.WorkCommit == "" {
+		return nil
+	}
+	raw, err := json.Marshal(turn.PinView(pin))
+	if err != nil {
+		return fault.Wrap(fault.InternalFailure, "cannot encode turn snapshot", err)
+	}
+	expect["pinned_context"] = raw
+	return nil
+}
+
+// guardTurnPin always takes a relational observation. Never address a binding
+// using a turn's JSON. CodingFence.Guard adds WorkExpectation, plan revision
+// and the exact scoped binding row, including same-version replacements.
+func (t *Turns) guardTurnPin(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID, pin turn.PinnedContext, expect map[string]any, u *store.Unit) error {
+	expect["plan_revision"] = int64(pin.PlanRevision)
+	if pin.BaseCommit == "" {
+		// A first Build may race a legacy admission or plan proposal.
+		expect["base_commit"] = nil
+		return nil
+	}
+	binding, err := t.executor.Read(ctx, scope, "resource_bindings", pin.RepositoryBindingID)
+	if err != nil {
+		return err
+	}
+	fence := store.CodingFence{ThreadID: threadID, Pin: pin, Binding: binding}
+	if err := fence.Guard(u); err != nil {
+		return err
+	}
+	expect["plan_ref"] = nullableText(pin.PlanRef)
+	expect["summary_ref"] = nullableText(pin.SummaryRef)
+	return nil
+}
+
 func matchesRunningClaim(cur turn.Turn, expectedAttempt int, expectedClaimHash [32]byte) bool {
 	return cur.State == turn.StateRunning &&
 		cur.Attempt == expectedAttempt &&
 		bytes.Equal(cur.ClaimTokenHash, expectedClaimHash[:])
 }
 
-func runningClaimExpect(expectedAttempt int, expectedClaimHash [32]byte) map[string]any {
-	return map[string]any{
+// The lock checks the absolute deadline and the write checks the lease,
+// both against the store transaction clock. A valid heartbeat may advance
+// the row version but neither an expired nor a superseded claim can write.
+func runningClaimWrite(cur turn.Turn, expectedAttempt int, expectedClaimHash [32]byte) (store.Lock, store.Write) {
+	expect := map[string]any{
 		"state":            string(turn.StateRunning),
 		"attempt":          int64(expectedAttempt),
 		"claim_token_hash": expectedClaimHash[:],
+		"thread_id":        string(cur.ThreadID),
+		"service_id":       string(cur.ServiceID),
 	}
+	lock := store.Lock{
+		Table: store.TurnsTable, IDs: []string{string(cur.ID)}, ExpectVersion: cur.Version,
+		Expect: expect, Deadline: &store.DeadlineGuard{Column: "deadline"},
+	}
+	write := store.Write{
+		Table: store.TurnsTable, ID: string(cur.ID), ExpectVersion: cur.Version,
+		Expect: expect, Deadline: &store.DeadlineGuard{Column: "lease_expires_at"},
+	}
+	return lock, write
 }
 
 // GetTurn reads one turn row in scope.
@@ -439,11 +524,12 @@ func (t *Turns) CommitAdmit(ctx context.Context, unit turn.AdmitUnit) error {
 		return err
 	}
 	threadExpect := threadAdmissionExpect(threadRow, unit.ExpectedNextSeq, unit.ExpectedContentVersion)
-	state := thread.State(textValue(threadRow, "state"))
-	if state != thread.StateOpen && (state != thread.StateWaiting || len(unit.Turns) > 0) {
+	if err := expectWritableRoom(threadRow, threadExpect); err != nil {
+		return err
+	}
+	if len(unit.Turns) > 0 && threadExpect["state"] != string(thread.StateOpen) {
 		return fault.New(fault.VersionConflict, "thread no longer accepts this admission")
 	}
-	threadExpect["state"] = string(state)
 	locks = append(locks, store.Lock{
 		Table:  "threads",
 		IDs:    []string{string(unit.ThreadID)},
@@ -484,12 +570,22 @@ func (t *Turns) CommitAdmit(ctx context.Context, unit turn.AdmitUnit) error {
 		})
 	}
 
-	_, err = t.executor.Execute(ctx, unit.Scope, store.Unit{
+	commit := store.Unit{
 		Locks:  locks,
 		Writes: writes,
 		Audit:  unit.Audit,
 		Events: unit.Events,
-	})
+	}
+	if len(unit.Turns) > 0 {
+		commit.Locks = append(commit.Locks, unit.CheckoutLocks...)
+		if err := t.guardTurnPin(ctx, unit.Scope, unit.ThreadID, unit.ExpectedPin, threadExpect, &commit); err != nil {
+			return err
+		}
+		for _, tr := range unit.Turns {
+			commit.Locks = append(commit.Locks, turnAgentLock(tr.ServiceID, unit.ServiceVersions[tr.ServiceID]))
+		}
+	}
+	_, err = t.executor.Execute(ctx, unit.Scope, commit)
 	return err
 }
 
@@ -524,10 +620,16 @@ func (t *Turns) CommitMarkDelivered(ctx context.Context, unit turn.MarkDelivered
 		for _, tid := range sortedTurnIDs {
 			row, readErr := t.executor.Read(ctx, unit.Scope, store.TurnsTable, string(tid))
 			if readErr != nil {
-				continue
+				if class, _ := fault.ClassOf(readErr); class == fault.NotFound {
+					continue // a purge may already have removed the disposable row
+				}
+				return readErr
 			}
 			cur, decErr := decodeTurnRow(unit.Scope, row)
-			if decErr != nil || cur.InputConfirmed || cur.State.Terminal() {
+			if decErr != nil {
+				return decErr
+			}
+			if cur.InputConfirmed || cur.State.Terminal() {
 				continue
 			}
 			locks = append(locks, store.Lock{
@@ -709,6 +811,37 @@ func (t *Turns) RecordDeliveryAttemptError(ctx context.Context, scope tenancy.Sc
 // lease), guarded by expected version/state/attempt and the partial unique
 // turns_running_lane index.
 func (t *Turns) CommitClaim(ctx context.Context, unit turn.ClaimUnit) error {
+	expect := map[string]any{
+		"state": string(unit.ExpectedState), "attempt": int64(unit.ExpectedAttempt),
+		"thread_id": string(unit.ThreadID), "service_id": string(unit.ServiceID),
+	}
+	if err := expectTurnPin(expect, unit.ExpectedPin); err != nil {
+		return err
+	}
+	// Compare the exact value the timestamptz column will store. Otherwise
+	// a sub-microsecond remainder can admit a lease already at expiry.
+	unit.LeaseExpiresAt = unit.LeaseExpiresAt.Truncate(time.Microsecond)
+	if unit.LeaseExpiresAt.IsZero() || !unit.LeaseExpiresAt.After(unit.ClaimedAt) {
+		return fault.New(fault.InvalidInput, "claim requires a future lease")
+	}
+	window := &store.DeadlineGuard{Column: "deadline", Before: unit.LeaseExpiresAt}
+	if unit.ExpectedState == turn.StateRunning {
+		if unit.ExpectedLease == nil || unit.ExpectedLease.IsZero() || unit.ExpectedLease.After(unit.ClaimedAt) {
+			return fault.New(fault.VersionConflict, "reclaim requires an observed expired lease")
+		}
+		expect["lease_expires_at"] = *unit.ExpectedLease
+		window.NotBefore = *unit.ExpectedLease
+	}
+	room, err := t.workerRoomLock(ctx, unit.Scope, unit.ThreadID)
+	if err != nil {
+		return err
+	}
+	locks := []store.Lock{
+		room,
+		turnAgentLock(unit.ServiceID, unit.ServiceVersion),
+		{Table: store.TurnsTable, IDs: []string{string(unit.TurnID)}, ExpectVersion: unit.ExpectedVersion, Expect: expect,
+			Deadline: window},
+	}
 	values := map[string]any{
 		"state":            string(turn.StateRunning),
 		"attempt":          int64(unit.NextAttempt),
@@ -717,32 +850,14 @@ func (t *Turns) CommitClaim(ctx context.Context, unit turn.ClaimUnit) error {
 		"lease_expires_at": unit.LeaseExpiresAt,
 		"updated_at":       unit.At,
 	}
-	if unit.PinnedContext != nil {
-		encodedPinned, err := json.Marshal(unit.PinnedContext)
-		if err != nil {
-			return fault.Wrap(fault.InternalFailure, "failed to encode pinned context", err)
-		}
-		values["pinned_context"] = encodedPinned
-	}
-	_, err := t.executor.Execute(ctx, unit.Scope, store.Unit{
-		Locks: []store.Lock{{
-			Table:         store.TurnsTable,
-			IDs:           []string{string(unit.TurnID)},
-			ExpectVersion: unit.ExpectedVersion,
-			Expect: map[string]any{
-				"state":   string(unit.ExpectedState),
-				"attempt": int64(unit.ExpectedAttempt),
-			},
-		}},
+	_, err = t.executor.Execute(ctx, unit.Scope, store.Unit{
+		Locks: locks,
 		Writes: []store.Write{{
 			Table:         store.TurnsTable,
 			ID:            string(unit.TurnID),
 			ExpectVersion: unit.ExpectedVersion,
-			Expect: map[string]any{
-				"state":   string(unit.ExpectedState),
-				"attempt": int64(unit.ExpectedAttempt),
-			},
-			Values: values,
+			Expect:        expect,
+			Values:        values,
 		}},
 		Events: unit.Events,
 	})
@@ -752,342 +867,252 @@ func (t *Turns) CommitClaim(ctx context.Context, unit turn.ClaimUnit) error {
 // CommitHeartbeat extends lease_expires_at for an active fenced claim, retrying
 // cleanly if only the row version moved while the exact attempt & claim hash
 // remain active.
-func (t *Turns) CommitHeartbeat(ctx context.Context, unit turn.HeartbeatUnit) error {
+func (t *Turns) CommitHeartbeat(ctx context.Context, u turn.HeartbeatUnit) error {
+	return t.updateClaim(ctx, u.Scope, u.TurnID, u.ExpectedAttempt, u.ExpectedClaimHash, u.ServiceVersion, func(cur turn.Turn, write *store.Write, tx *store.Unit) error {
+		if cur.LeaseExpiresAt != nil && u.NextLeaseExpiresAt.Before(*cur.LeaseExpiresAt) {
+			return fault.New(fault.VersionConflict, "a later heartbeat already renewed the claim")
+		}
+		write.Values = map[string]any{"lease_expires_at": u.NextLeaseExpiresAt, "updated_at": u.At}
+		return nil
+	})
+}
+
+// Retry only a lost store comparison. Rebuild every predicate from a fresh
+// turn; an expired or superseded claim is a refusal, not contention.
+func (t *Turns) updateTurn(ctx context.Context, scope tenancy.Scope, key turn.TurnID, plan func(turn.Turn, *store.Unit) error) error {
 	for attempt := 0; attempt < maxTurnVersionRetry; attempt++ {
-		cur, err := t.GetTurn(ctx, unit.Scope, unit.TurnID)
+		cur, err := t.GetTurn(ctx, scope, key)
 		if err != nil {
 			return err
 		}
-		if !matchesRunningClaim(cur, unit.ExpectedAttempt, unit.ExpectedClaimHash) {
+		var tx store.Unit
+		if err := plan(cur, &tx); err != nil {
+			return err
+		}
+		if len(tx.Writes) == 0 {
+			if cur.State == turn.StateCancelled {
+				return nil // Idempotent cancellation.
+			}
+			return fault.New(fault.InternalFailure, "turn transition produced no write")
+		}
+		_, err = t.executor.Execute(ctx, scope, tx)
+		if class, _ := fault.ClassOf(err); class != fault.VersionConflict {
+			return err
+		}
+	}
+	return fault.New(fault.VersionConflict, "turn contention exceeded retry limit")
+}
+
+// Heartbeat and failure guard room closure without allocating a room sequence.
+func (t *Turns) updateClaim(ctx context.Context, scope tenancy.Scope, key turn.TurnID, attempt int, hash [32]byte, version uint64, plan func(turn.Turn, *store.Write, *store.Unit) error) error {
+	return t.updateTurn(ctx, scope, key, func(cur turn.Turn, tx *store.Unit) error {
+		if !matchesRunningClaim(cur, attempt, hash) {
 			return fault.New(fault.VersionConflict, "turn claim is no longer active")
 		}
-		_, err = t.executor.Execute(ctx, unit.Scope, store.Unit{
-			Writes: []store.Write{{
-				Table:         store.TurnsTable,
-				ID:            string(unit.TurnID),
-				ExpectVersion: cur.Version,
-				Expect:        runningClaimExpect(unit.ExpectedAttempt, unit.ExpectedClaimHash),
-				Values: map[string]any{
-					"lease_expires_at": unit.NextLeaseExpiresAt,
-					"updated_at":       unit.At,
-				},
-			}},
-		})
-		if err == nil {
-			return nil
+		room, err := t.workerRoomLock(ctx, scope, cur.ThreadID)
+		if err != nil {
+			return err
 		}
-		if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
-			continue
-		}
-		return err
-	}
-	return fault.New(fault.VersionConflict, "heartbeat contention exceeded retry limit")
+		lock, write := runningClaimWrite(cur, attempt, hash)
+		tx.Locks = []store.Lock{room, turnAgentLock(cur.ServiceID, version), lock}
+		tx.Writes = []store.Write{write}
+		return plan(cur, &tx.Writes[0], tx)
+	})
 }
 
-// CommitComplete atomically marks the turn done and inserts the immutable reply
-// delivery intent in one transaction. Retries transparently if a concurrent
-// heartbeat bumped turns.version while the exact same attempt & claim hash
-// remained running; immediately fails if cancelled or reclaimed!
-func (t *Turns) CommitComplete(ctx context.Context, unit turn.CompleteUnit) error {
-	resultBytes, err := json.Marshal(unit.Result)
-	if err != nil {
-		return fault.Wrap(fault.InternalFailure, "failed to encode turn result", err)
+// stagePlanSelection is evaluated again after every CAS failure. A stale
+// proposal is still a reply, but neither selects a plan nor claims a revision.
+func (t *Turns) stagePlanSelection(ctx context.Context, cur turn.Turn, meta turn.ThreadMeta, expected uint64, result *turn.Result, expect, values map[string]any, commit *store.Unit) error {
+	result.PlanSelected = new(false)
+	result.PlanRevision = 0
+	if meta.State != thread.StateOpen || !cur.CanSelectPlan(expected, meta.PinnedContext) {
+		return nil
 	}
-	deliveryValues, err := encodeDeliveryValues(unit.Delivery)
+	if err := t.guardTurnPin(ctx, cur.Scope, cur.ThreadID, meta.PinnedContext, expect, commit); err != nil {
+		if class, _ := fault.ClassOf(err); class == fault.VersionConflict || class == fault.NotFound {
+			// The original binding has been replaced or removed.
+			return nil
+		}
+		return err
+	}
+	if meta.BaseCommit != "" {
+		// A live proposal must name a durable object in this project, not
+		// just a plausible digest. KV objects are immutable.
+		objects, err := kv.NewStoreBackend(t.executor)
+		if err != nil {
+			return err
+		}
+		if _, err := objects.Get(ctx, cur.Scope, kv.Key(result.PlanRef)); err != nil {
+			return err
+		}
+	}
+	values["plan_ref"] = result.PlanRef
+	values["plan_revision"] = int64(expected + 1)
+	result.PlanSelected = new(true)
+	result.PlanRevision = expected + 1
+	return nil
+}
+
+// Completion and steering reserve the next room sequence together with the
+// turn transition and delivery. Only a completion can propose a new plan.
+func (t *Turns) deliver(ctx context.Context, scope tenancy.Scope, owner id.ThreadID, key turn.TurnID, at time.Time, d turn.Delivery,
+	plan func(turn.Turn, turn.ThreadMeta, *store.Write, *store.Unit) error) error {
+	if d.Scope != scope || d.ThreadID != owner || d.TurnID != key {
+		return fault.New(fault.InvalidInput, "delivery does not belong to the turn")
+	}
+	delivery, err := encodeDeliveryValues(d)
 	if err != nil {
 		return err
 	}
-
-	for attempt := 0; attempt < maxTurnVersionRetry; attempt++ {
-		cur, err := t.GetTurn(ctx, unit.Scope, unit.TurnID)
+	return t.updateTurn(ctx, scope, key, func(cur turn.Turn, tx *store.Unit) error {
+		if cur.ThreadID != owner || cur.State != turn.StateRunning {
+			return fault.New(fault.VersionConflict, "turn is no longer running on this thread")
+		}
+		meta, row, err := t.readThreadMetaRow(ctx, scope, owner)
 		if err != nil {
 			return err
 		}
-		if !matchesRunningClaim(cur, unit.ExpectedAttempt, unit.ExpectedClaimHash) {
-			return fault.New(fault.VersionConflict, fmt.Sprintf("turn completion fenced: state=%s attempt=%d", cur.State, cur.Attempt))
-		}
-		meta, threadRow, err := t.readThreadMetaRow(ctx, unit.Scope, unit.ThreadID)
-		if err != nil {
+		expect := threadAdmissionExpect(row, meta.NextAdmissionSeq, meta.ContentVersion)
+		if err := expectWritableRoom(row, expect); err != nil {
 			return err
 		}
-		threadExpect := threadAdmissionExpect(threadRow, meta.NextAdmissionSeq, meta.ContentVersion)
-		deliveryValues["admission_order"] = int64(meta.NextAdmissionSeq + 1)
-
-		threadValues := map[string]any{
-			"next_admission_seq": int64(meta.NextAdmissionSeq + 1),
-			"last_activity_at":   unit.At,
+		next := int64(meta.NextAdmissionSeq + 1)
+		room := taskWrite(owner, expect, map[string]any{"next_admission_seq": next, "last_activity_at": at})
+		if err := plan(cur, meta, &room, tx); err != nil {
+			return err
 		}
-		if unit.UpdatePlanRef != "" && unit.ExpectedPlanRevision != nil {
-			if meta.PlanRevision == *unit.ExpectedPlanRevision {
-				if threadRow.Values["plan_revision"] != nil {
-					threadExpect["plan_revision"] = int64(*unit.ExpectedPlanRevision)
-				}
-				threadValues["plan_ref"] = unit.UpdatePlanRef
-				threadValues["plan_revision"] = int64(*unit.ExpectedPlanRevision + 1)
+		delivery["admission_order"] = next
+		tx.Locks = append(tx.Locks, taskLock(owner, expect))
+		tx.Writes = append([]store.Write{room}, tx.Writes...)
+		tx.Writes = append(tx.Writes, store.Write{Table: store.ThreadDeliveriesTable, ID: d.ID, Insert: true, Values: delivery})
+		return nil
+	})
+}
+
+func (t *Turns) CommitComplete(ctx context.Context, u turn.CompleteUnit) error {
+	if u.ExpectedPlanRevision != nil && (u.ServiceVersion == 0 || !api.ValidKVKey(u.Result.PlanRef)) {
+		return fault.New(fault.InvalidInput, "plan selection requires an authorized service and a canonical plan key")
+	}
+	return t.deliver(ctx, u.Scope, u.ThreadID, u.TurnID, u.At, u.Delivery, func(cur turn.Turn, meta turn.ThreadMeta, room *store.Write, tx *store.Unit) error {
+		if !matchesRunningClaim(cur, u.ExpectedAttempt, u.ExpectedClaimHash) {
+			return fault.New(fault.VersionConflict, "turn completion fenced")
+		}
+		if u.ServiceVersion != 0 {
+			tx.Locks = append(tx.Locks, turnAgentLock(cur.ServiceID, u.ServiceVersion))
+		}
+		result := u.Result
+		if u.ExpectedPlanRevision != nil {
+			if err := t.stagePlanSelection(ctx, cur, meta, *u.ExpectedPlanRevision, &result, room.Expect, room.Values, tx); err != nil {
+				return err
 			}
 		}
-		claimExpect := runningClaimExpect(unit.ExpectedAttempt, unit.ExpectedClaimHash)
-
-		_, err = t.executor.Execute(ctx, unit.Scope, store.Unit{
-			Locks: []store.Lock{
-				{
-					Table:  "threads",
-					IDs:    []string{string(unit.ThreadID)},
-					Expect: threadExpect,
-				},
-				{
-					Table:         store.TurnsTable,
-					IDs:           []string{string(unit.TurnID)},
-					ExpectVersion: cur.Version,
-					Expect:        claimExpect,
-				},
-			},
-			Writes: []store.Write{
-				{
-					Table:  "threads",
-					ID:     string(unit.ThreadID),
-					Expect: threadExpect,
-					Values: threadValues,
-				},
-				{
-					Table:         store.TurnsTable,
-					ID:            string(unit.TurnID),
-					ExpectVersion: cur.Version,
-					Expect:        claimExpect,
-					Values: map[string]any{
-						"state":            string(turn.StateDone),
-						"claim_token_hash": nil,
-						"lease_expires_at": nil,
-						"reply_frame_id":   unit.ReplyFrameID,
-						"result":           resultBytes,
-						"updated_at":       unit.At,
-						"completed_at":     unit.At,
-					},
-				},
-				{
-					Table:  store.ThreadDeliveriesTable,
-					ID:     unit.Delivery.ID,
-					Insert: true,
-					Values: deliveryValues,
-				},
-			},
-			Audit:  unit.Audit,
-			Events: unit.Events,
-		})
-		if err == nil {
-			return nil
-		}
-		if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
-			continue
-		}
-		return err
-	}
-	return fault.New(fault.VersionConflict, "turn completion conflict exceeded retry limit")
-}
-
-// CommitFail atomically transitions a fenced running turn to failed or back to
-// queued (for retryable non-budget errors).
-func (t *Turns) CommitFail(ctx context.Context, unit turn.FailUnit) error {
-	for attempt := 0; attempt < maxTurnVersionRetry; attempt++ {
-		cur, err := t.GetTurn(ctx, unit.Scope, unit.TurnID)
+		raw, err := json.Marshal(result)
 		if err != nil {
+			return fault.Wrap(fault.InternalFailure, "failed to encode turn result", err)
+		}
+		lock, write := runningClaimWrite(cur, u.ExpectedAttempt, u.ExpectedClaimHash)
+		if err := expectTurnPin(write.Expect, cur.PinnedContext); err != nil {
 			return err
 		}
-		if !matchesRunningClaim(cur, unit.ExpectedAttempt, unit.ExpectedClaimHash) {
-			return fault.New(fault.VersionConflict, fmt.Sprintf("turn fail fenced: state=%s attempt=%d", cur.State, cur.Attempt))
-		}
-		values := map[string]any{
-			"state":            string(unit.NextState),
-			"claim_token_hash": nil,
-			"lease_expires_at": nil,
-			"failure_code":     nullableText(unit.FailureCode),
-			"failure_reason":   nullableText(unit.FailureReason),
-			"updated_at":       unit.At,
-		}
-		if unit.NextState.Terminal() {
-			values["completed_at"] = unit.At
-		}
-		_, err = t.executor.Execute(ctx, unit.Scope, store.Unit{
-			Writes: []store.Write{{
-				Table:         store.TurnsTable,
-				ID:            string(unit.TurnID),
-				ExpectVersion: cur.Version,
-				Expect:        runningClaimExpect(unit.ExpectedAttempt, unit.ExpectedClaimHash),
-				Values:        values,
-			}},
-			Events: unit.Events,
-		})
-		if err == nil {
-			return nil
-		}
-		if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
-			continue
-		}
-		return err
-	}
-	return fault.New(fault.VersionConflict, "turn fail conflict exceeded retry limit")
+		write.Values = endClaim(turn.StateDone, u.At)
+		write.Values["reply_frame_id"], write.Values["result"] = u.ReplyFrameID, raw
+		tx.Locks = append(tx.Locks, lock)
+		tx.Writes = []store.Write{write}
+		tx.Audit, tx.Events = u.Audit, u.Events
+		return nil
+	})
 }
 
-// CommitCancel atomically cancels a queued or running turn, clearing its claim
-// fence immediately so any in-flight worker loses completion/proxy authority.
-func (t *Turns) CommitCancel(ctx context.Context, unit turn.CancelUnit) error {
-	locks, err := authorityLocks(ctx, t.executor, t.scanner, unit.Authority, authorityContext{})
+// Requeue revokes the old proof too, but does not mark the turn complete.
+func endClaim(state turn.State, at time.Time) map[string]any {
+	values := map[string]any{"state": string(state), "claim_token_hash": nil, "lease_expires_at": nil, "updated_at": at}
+	if state.Terminal() {
+		values["completed_at"] = at
+	}
+	return values
+}
+
+func failureValues(state turn.State, at time.Time, code, reason string) map[string]any {
+	values := endClaim(state, at)
+	values["failure_code"], values["failure_reason"] = nullableText(code), nullableText(reason)
+	return values
+}
+
+func (t *Turns) CommitFail(ctx context.Context, u turn.FailUnit) error {
+	return t.updateClaim(ctx, u.Scope, u.TurnID, u.ExpectedAttempt, u.ExpectedClaimHash, u.ServiceVersion, func(_ turn.Turn, write *store.Write, tx *store.Unit) error {
+		write.Values = failureValues(u.NextState, u.At, u.FailureCode, u.FailureReason)
+		tx.Events = u.Events
+		return nil
+	})
+}
+
+func controlTurn(tx *store.Unit, cur turn.Turn, authority []store.Lock, values map[string]any) {
+	expect := map[string]any{"state": string(cur.State), "thread_id": string(cur.ThreadID)}
+	key := string(cur.ID)
+	tx.Locks = append(slices.Clip(authority), store.Lock{Table: store.TurnsTable, IDs: []string{key}, ExpectVersion: cur.Version, Expect: expect})
+	tx.Writes = []store.Write{{Table: store.TurnsTable, ID: key, ExpectVersion: cur.Version, Expect: expect, Values: values}}
+}
+
+func (t *Turns) CommitCancel(ctx context.Context, u turn.CancelUnit) error {
+	locks, err := authorityLocks(ctx, t.executor, t.scanner, u.Authority, authorityContext{})
 	if err != nil {
 		return err
 	}
-	for attempt := 0; attempt < maxTurnVersionRetry; attempt++ {
-		cur, err := t.GetTurn(ctx, unit.Scope, unit.TurnID)
-		if err != nil {
-			return err
+	return t.updateTurn(ctx, u.Scope, u.TurnID, func(cur turn.Turn, tx *store.Unit) error {
+		if cur.State == turn.StateCancelled {
+			return nil
 		}
 		if cur.State.Terminal() {
-			if cur.State == turn.StateCancelled {
-				return nil
-			}
 			return fault.New(fault.VersionConflict, fmt.Sprintf("turn is already in terminal state %q", cur.State))
 		}
-		allLocks := append(append([]store.Lock(nil), locks...), store.Lock{
-			Table:         store.TurnsTable,
-			IDs:           []string{string(unit.TurnID)},
-			ExpectVersion: cur.Version,
-			Expect:        map[string]any{"state": string(cur.State)},
-		})
-		_, err = t.executor.Execute(ctx, unit.Scope, store.Unit{
-			Locks: allLocks,
-			Writes: []store.Write{{
-				Table:         store.TurnsTable,
-				ID:            string(unit.TurnID),
-				ExpectVersion: cur.Version,
-				Expect:        map[string]any{"state": string(cur.State)},
-				Values: map[string]any{
-					"state":            string(turn.StateCancelled),
-					"claim_token_hash": nil,
-					"lease_expires_at": nil,
-					"failure_code":     nullableText(unit.FailureCode),
-					"failure_reason":   nullableText(unit.FailureReason),
-					"updated_at":       unit.At,
-					"completed_at":     unit.At,
-				},
-			}},
-			Audit:  unit.Audit,
-			Events: unit.Events,
-		})
-		if err == nil {
-			return nil
-		}
-		if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
-			continue
-		}
-		return err
-	}
-	return fault.New(fault.VersionConflict, "turn cancel conflict exceeded retry limit")
+		controlTurn(tx, cur, locks, failureValues(turn.StateCancelled, u.At, u.FailureCode, u.FailureReason))
+		tx.Audit, tx.Events = u.Audit, u.Events
+		return nil
+	})
 }
 
-// CommitSteer atomically records a bounded steer directive on a running turn
-// and stages the server-authored system control delivery hint.
-func (t *Turns) CommitSteer(ctx context.Context, unit turn.SteerUnit) error {
-	locks, err := authorityLocks(ctx, t.executor, t.scanner, unit.Authority, authorityContext{})
+func (t *Turns) CommitSteer(ctx context.Context, u turn.SteerUnit) error {
+	locks, err := authorityLocks(ctx, t.executor, t.scanner, u.Authority, authorityContext{})
 	if err != nil {
 		return err
 	}
-	dirBytes, err := json.Marshal(unit.Directive)
+	directive, err := json.Marshal(u.Directive)
 	if err != nil {
 		return fault.Wrap(fault.InternalFailure, "failed to encode steer directive", err)
 	}
-	deliveryValues, err := encodeDeliveryValues(unit.Delivery)
-	if err != nil {
-		return err
-	}
-
-	for attempt := 0; attempt < maxTurnVersionRetry; attempt++ {
-		cur, err := t.GetTurn(ctx, unit.Scope, unit.TurnID)
-		if err != nil {
-			return err
-		}
-		if cur.State != turn.StateRunning {
-			return fault.New(fault.VersionConflict, fmt.Sprintf("turn is no longer running (state=%s)", cur.State))
-		}
-		meta, threadRow, err := t.readThreadMetaRow(ctx, unit.Scope, unit.ThreadID)
-		if err != nil {
-			return err
-		}
-		threadExpect := threadAdmissionExpect(threadRow, meta.NextAdmissionSeq, meta.ContentVersion)
-		deliveryValues["admission_order"] = int64(meta.NextAdmissionSeq + 1)
-
-		allLocks := append(append([]store.Lock(nil), locks...),
-			store.Lock{
-				Table:  "threads",
-				IDs:    []string{string(unit.ThreadID)},
-				Expect: threadExpect,
-			},
-			store.Lock{
-				Table:         store.TurnsTable,
-				IDs:           []string{string(unit.TurnID)},
-				ExpectVersion: cur.Version,
-				Expect:        map[string]any{"state": string(turn.StateRunning)},
-			},
-		)
-		_, err = t.executor.Execute(ctx, unit.Scope, store.Unit{
-			Locks: allLocks,
-			Writes: []store.Write{
-				{
-					Table:  "threads",
-					ID:     string(unit.ThreadID),
-					Expect: threadExpect,
-					Values: map[string]any{
-						"next_admission_seq": int64(meta.NextAdmissionSeq + 1),
-						"last_activity_at":   unit.At,
-					},
-				},
-				{
-					Table:         store.TurnsTable,
-					ID:            string(unit.TurnID),
-					ExpectVersion: cur.Version,
-					Expect:        map[string]any{"state": string(turn.StateRunning)},
-					Values: map[string]any{
-						"control_directive": dirBytes,
-						"updated_at":        unit.At,
-					},
-				},
-				{
-					Table:  store.ThreadDeliveriesTable,
-					ID:     unit.Delivery.ID,
-					Insert: true,
-					Values: deliveryValues,
-				},
-			},
-			Audit:  unit.Audit,
-			Events: unit.Events,
-		})
-		if err == nil {
-			return nil
-		}
-		if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
-			continue
-		}
-		return err
-	}
-	return fault.New(fault.VersionConflict, "turn steer conflict exceeded retry limit")
+	return t.deliver(ctx, u.Scope, u.ThreadID, u.TurnID, u.At, u.Delivery, func(cur turn.Turn, _ turn.ThreadMeta, _ *store.Write, tx *store.Unit) error {
+		controlTurn(tx, cur, locks, map[string]any{"control_directive": directive, "updated_at": u.At})
+		tx.Audit, tx.Events = u.Audit, u.Events
+		return nil
+	})
 }
 
 // CommitExpire atomically expires a queued or running turn whose deadline or
 // max attempts have elapsed.
 func (t *Turns) CommitExpire(ctx context.Context, unit turn.ExpireUnit) error {
+	column := "deadline"
+	switch unit.FailureCode {
+	case "deadline_expired":
+	case "lease_expired", "max_attempts_exceeded":
+		column = "lease_expires_at"
+	default:
+		return fault.New(fault.InvalidInput, "unknown turn expiry reason")
+	}
+	if unit.ExpectedExpiry.IsZero() || unit.ExpectedState != turn.StateRunning && (unit.ExpectedState != turn.StateQueued || column != "deadline") {
+		return fault.New(fault.InvalidInput, "invalid turn expiry observation")
+	}
+	expect := map[string]any{"state": string(unit.ExpectedState), column: unit.ExpectedExpiry}
 	_, err := t.executor.Execute(ctx, unit.Scope, store.Unit{
+		Locks: []store.Lock{{
+			Table: store.TurnsTable, IDs: []string{string(unit.TurnID)}, ExpectVersion: unit.ExpectedVersion,
+			Expect: expect, Deadline: &store.DeadlineGuard{Column: column, RequireElapsed: true},
+		}},
 		Writes: []store.Write{{
 			Table:         store.TurnsTable,
 			ID:            string(unit.TurnID),
 			ExpectVersion: unit.ExpectedVersion,
-			Expect:        map[string]any{"state": string(unit.ExpectedState)},
-			Values: map[string]any{
-				"state":            string(turn.StateExpired),
-				"claim_token_hash": nil,
-				"lease_expires_at": nil,
-				"failure_code":     nullableText(unit.FailureCode),
-				"failure_reason":   nullableText(unit.FailureReason),
-				"updated_at":       unit.At,
-				"completed_at":     unit.At,
-			},
+			Expect:        expect,
+			Values:        failureValues(turn.StateExpired, unit.At, unit.FailureCode, unit.FailureReason),
 		}},
 		Events: unit.Events,
 	})
@@ -1186,7 +1211,7 @@ func (t *Turns) PurgeThreadTurnsAndDeliveries(ctx context.Context, scope tenancy
 }
 
 func encodeTurnValues(tr turn.Turn) (map[string]any, error) {
-	pinnedBytes, err := json.Marshal(tr.PinnedContext)
+	pinnedBytes, err := json.Marshal(turn.PinView(tr.PinnedContext))
 	if err != nil {
 		return nil, fault.Wrap(fault.InternalFailure, "failed to encode turn pinned context", err)
 	}
@@ -1302,9 +1327,10 @@ func decodeTurnRow(scope tenancy.Scope, row store.Row) (turn.Turn, error) {
 	}
 	inputConfirmed, _ := row.Values["input_confirmed"].(bool)
 
-	var pinned turn.PinnedContext
-	if rawPinned, ok := row.Values["pinned_context"].([]byte); ok && len(rawPinned) > 0 {
-		_ = json.Unmarshal(rawPinned, &pinned)
+	rawPinned, _ := row.Values["pinned_context"].([]byte)
+	pinned, err := turn.DecodePin(turn.TurnID(idStr), id.ThreadID(threadIDStr), rawPinned)
+	if err != nil {
+		return turn.Turn{}, err
 	}
 	var directive *turn.ControlDirective
 	if rawDir, ok := row.Values["control_directive"].([]byte); ok && len(rawDir) > 0 {

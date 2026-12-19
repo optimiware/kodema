@@ -9,8 +9,9 @@ import (
 
 // Command is one native Git command. It never carries a credential.
 type Command struct {
-	Name string   `json:"name"`
-	Args []string `json:"args,omitempty"`
+	Name  string   `json:"name"`
+	Args  []string `json:"args,omitempty"`
+	Stdin string   `json:"-"` // internally constructed object probes or ref transaction
 }
 
 // CommandResult is one native command outcome.
@@ -66,6 +67,12 @@ type JournalStore interface {
 type VerificationClient interface {
 	Verify(ctx context.Context, request api.VerifyRequest) (api.VerifyResponse, error)
 	Report(ctx context.Context, request api.ReportRequest) (api.ReportResponse, error)
+}
+
+// WorkRepositoryReader reads the immutable parent pin, not a clone path
+// selected by the pusher or the repository's mutable policy.
+type WorkRepositoryReader interface {
+	WorkRepository(ctx context.Context, executionID string) (api.CodingPin, error)
 }
 
 // RetentionQuery discovers commits referenced by retained executions through an

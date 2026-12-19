@@ -15,23 +15,28 @@ import (
 // inspection helpers so both full server responses and concise test fixtures
 // decode cleanly.
 type inspectedAction struct {
-	ActionID    string                     `json:"action_id"`
-	Index       int                        `json:"index"`
-	Name        string                     `json:"name"`
-	Kind        string                     `json:"kind"`
-	State       string                     `json:"state"`
-	Status      string                     `json:"status"`
-	Version     uint64                     `json:"version"`
-	ActivatedAt *time.Time                 `json:"activated_at,omitempty"`
-	Outputs     map[string]string          `json:"outputs,omitempty"`
-	Subject     *api.Subject               `json:"subject,omitempty"`
-	Assignment  string                     `json:"assignment,omitempty"`
-	Stop        *api.ExecutionStopEvidence `json:"stop,omitempty"`
-	Decision    string                     `json:"decision,omitempty"`
-	DecisionID  string                     `json:"decision_id,omitempty"`
-	Actor       string                     `json:"actor,omitempty"`
-	AnsweredAt  *time.Time                 `json:"answered_at,omitempty"`
-	Note        string                     `json:"note,omitempty"`
+	PublishesRevision *api.RevisionMapping       `json:"publishes_revision,omitempty"`
+	ChecksRevision    *api.RevisionCheck         `json:"checks_revision,omitempty"`
+	Stale             bool                       `json:"stale"`
+	StaleReason       string                     `json:"stale_reason"`
+	CurrentRefCommit  string                     `json:"current_ref_commit"`
+	ActionID          string                     `json:"action_id"`
+	Index             int                        `json:"index"`
+	Name              string                     `json:"name"`
+	Kind              string                     `json:"kind"`
+	State             string                     `json:"state"`
+	Status            string                     `json:"status"`
+	Version           uint64                     `json:"version"`
+	ActivatedAt       *time.Time                 `json:"activated_at,omitempty"`
+	Outputs           map[string]string          `json:"outputs,omitempty"`
+	Subject           *api.Subject               `json:"subject,omitempty"`
+	Assignment        string                     `json:"assignment,omitempty"`
+	Stop              *api.ExecutionStopEvidence `json:"stop,omitempty"`
+	Decision          string                     `json:"decision,omitempty"`
+	DecisionID        string                     `json:"decision_id,omitempty"`
+	Actor             string                     `json:"actor,omitempty"`
+	AnsweredAt        *time.Time                 `json:"answered_at,omitempty"`
+	Note              string                     `json:"note,omitempty"`
 }
 
 func (action inspectedAction) effectiveState() string {
@@ -43,6 +48,7 @@ func (action inspectedAction) effectiveState() string {
 
 // inspectedExecution is a lenient projection of api.ExecutionInspectResult.
 type inspectedExecution struct {
+	WorkOrder     *api.ExecutionWorkOrder  `json:"work_order,omitempty"`
 	ExecutionID   string                   `json:"execution_id"`
 	ThreadID      string                   `json:"thread_id,omitempty"`
 	PipelineID    string                   `json:"pipeline_id,omitempty"`

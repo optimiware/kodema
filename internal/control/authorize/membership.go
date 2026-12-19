@@ -3,41 +3,14 @@ package authorize
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
 
-// Membership-union authority facts.
-//
-// A project-scoped membership authority decision observes TWO rows: the
-// tenant-wide row of the caller's tenant and the row of the exact project. The
-// effective grant is their union (tenancy.EffectiveRoles for a human,
-// tenancy.EffectiveServiceRoles for a service), so a project row can only add
-// roles and never shadows a tenant-wide grant. A tenant-scoped decision reads
-// only the tenant-wide row; a project-only membership therefore grants no
-// tenant-scoped right.
-//
-// The capability-side fact captures the observed pins of both rows through the
-// declared MembershipTargets builder: the exact-project target first and the
-// tenant-wide target second, each present at the observed memberships.id
-// identity AND version, or explicitly absent. A tenant-scoped fact pins only
-// the tenant-wide row. The pins travel on AuthorityRead.Targets; the atomic
-// commit boundary compares the freshly observed pins with the fact's pins and
-// refuses version_conflict on ANY difference of identity, version or absence,
-// then re-evaluates the current union and refuses forbidden when it no longer
-// grants the operation's required role. Matching pins are never durable
-// permission.
-
-// MembershipRow is one membership row exactly as a scoped read observed it.
-//
-// A nil Membership means the row is absent and carries no identity. A present
-// row MUST carry its observed memberships.id identity in RowID together with
-// its current Version: a revoked row is deleted and a re-grant creates a NEW
-// identity, so a version alone is not row identity. A present applicable row
-// with an empty RowID is an invalid observation and is refused rather than
-// pinned as a wildcard.
+// MembershipRow couples a grant to its durable row identity. Nil means absent.
 type MembershipRow struct {
 	RowID      string
 	Membership *tenancy.Membership
@@ -52,17 +25,8 @@ type MembershipRows struct {
 	Project    MembershipRow
 }
 
-// MembershipReader is the consumer-owned, side-effect-free reader a capability
-// uses to observe BOTH membership rows before it builds a membership authority
-// fact. The identity store adapter implements it over committed state: for a
-// project-scoped read it returns the exact-project row and the tenant-wide row,
-// each with its memberships.id identity and version, or a nil Membership when
-// the row is absent. It never returns a row outside the supplied scope or for
-// another principal. A tenant-scoped read returns only the tenant-wide row.
-//
-// Reading is not authority. The commit unit must re-read both rows, compare the
-// confirmed pins with the fact's pins and re-evaluate the union inside the
-// atomic unit.
+// MembershipReader observes the applicable rows without granting authority.
+// Commit must obtain a fresh observation and compare the original targets.
 type MembershipReader interface {
 	ReadMembership(context.Context, tenancy.Scope, id.PrincipalID) (MembershipRows, error)
 }
@@ -105,16 +69,14 @@ func (fact MembershipFact) PinnedRead() AuthorityRead {
 // union grants nothing (neither row applies, or the effective roles do not
 // include a required role) is a forbidden refusal: the fact is returned for
 // diagnostics with Allowed false, and the error class is fault.Forbidden. A
-// service never gains Admin, even from a corrupt row.
+// service never gains Admin, even from a corrupt row. If this is a re-read,
+// compare the original targets before accepting or refusing the current grant.
 func EvaluateMembership(read AuthorityRead, service bool, rows MembershipRows) (MembershipFact, error) {
-	fact, err := evaluateMembership(read, service, rows)
+	current, err := rows.Resolve(read.Scope, read.PrincipalID, service)
 	if err != nil {
-		return fact, err
+		return MembershipFact{}, err
 	}
-	if !fact.Allowed {
-		return fact, fault.New(fault.Forbidden, fact.Detail)
-	}
-	return fact, nil
+	return current.Evaluate(read)
 }
 
 // MembershipRead normalizes one membership-family authority read to the
@@ -151,115 +113,90 @@ func MembershipRead(read AuthorityRead) AuthorityRead {
 	return evaluated
 }
 
-// ConfirmMembership is the atomic-boundary half of the membership fact. It
-// re-reads the confirmed rows the store returned inside the commit unit,
-// derives their pins through MembershipTargets, and compares them with the pins
-// the read captured at confirmation. Any difference of row identity, version
-// or absence is a version_conflict, including a row deleted and re-created at
-// the same version. Only an unchanged pin set reaches the union re-evaluation
-// against the read's required roles, which refuses forbidden when the current
-// rows no longer grant it. A membership read without observed pins is
-// invalid_input and is never accepted on a version alone.
+// ConfirmMembership requires earlier pins and checks them against fresh rows.
 func ConfirmMembership(read AuthorityRead, service bool, confirmed MembershipRows) error {
 	if len(read.Targets) == 0 {
 		return fault.New(fault.InvalidInput, "a membership authority read carries no observed row targets")
 	}
-	current, err := evaluateMembership(read, service, confirmed)
-	if err != nil {
-		return err
-	}
-	if err := compareMembershipTargets(read.Targets, current.Targets); err != nil {
-		return err
-	}
-	if !current.Allowed {
-		return fault.New(fault.Forbidden, current.Detail)
-	}
-	return nil
+	_, err := EvaluateMembership(read, service, confirmed)
+	return err
 }
 
-// evaluateMembership builds the fact without translating a refusal into an
-// error, so Confirm can distinguish a pin change (version_conflict) from a
-// current union that no longer grants the role (forbidden).
-func evaluateMembership(read AuthorityRead, service bool, rows MembershipRows) (MembershipFact, error) {
-	if read.Check != CheckMembership {
-		return MembershipFact{}, fault.New(fault.InvalidInput, fmt.Sprintf("authority check %q is not a membership check", read.Check))
-	}
-	if err := read.Scope.Validate(); err != nil {
-		return MembershipFact{}, err
-	}
-	if _, err := id.ParsePrincipalID(string(read.PrincipalID)); err != nil {
-		return MembershipFact{}, fault.Wrap(fault.InvalidInput, "membership authority principal id is invalid", err)
-	}
+// EffectiveMembership is one scoped observation, not durable permission.
+// Roles and targets are derived together and never alias the reader's rows.
+type EffectiveMembership struct {
+	scope            tenancy.Scope
+	principal        id.PrincipalID
+	service, present bool
+	roles            []tenancy.Role
+	targets          []AuthorityTarget
+}
 
-	tenantRow, err := observedMembershipRow(read.Scope, read.PrincipalID, rows.TenantWide, true)
-	if err != nil {
-		return MembershipFact{}, err
+func (rows MembershipRows) Resolve(scope tenancy.Scope, principal id.PrincipalID, service bool) (EffectiveMembership, error) {
+	if err := scope.Validate(); err != nil {
+		return EffectiveMembership{}, err
 	}
-	projectRow := MembershipRow{}
-	if read.Scope.ProjectScoped() {
-		projectRow, err = observedMembershipRow(read.Scope, read.PrincipalID, rows.Project, false)
-		if err != nil {
+	if _, err := id.ParsePrincipalID(string(principal)); err != nil {
+		return EffectiveMembership{}, fault.Wrap(fault.InvalidInput, "membership authority principal id is invalid", err)
+	}
+	// Scope applicability is shared by the tenancy union and target builder.
+	for _, row := range []*MembershipRow{&rows.TenantWide, &rows.Project} {
+		if row.Membership != nil && row.Membership.PrincipalID != principal {
+			*row = MembershipRow{}
+		}
+	}
+	tenant, project := rows.TenantWide.Membership, rows.Project.Membership
+	m := EffectiveMembership{scope: scope, principal: principal, service: service,
+		targets: MembershipTargets(scope, tenant, project, rows.TenantWide.RowID, rows.Project.RowID)}
+	for _, target := range m.targets {
+		if !target.Absent && target.RowID == "" {
+			return EffectiveMembership{}, fault.New(fault.InternalFailure, "an applicable membership row carries no observed identity")
+		}
+	}
+	union := tenancy.EffectiveRoles
+	if service {
+		union = tenancy.EffectiveServiceRoles
+	}
+	m.roles, m.present = union(scope, tenant, project)
+	return m, nil
+}
+
+func (m EffectiveMembership) Roles() []tenancy.Role      { return slices.Clone(m.roles) }
+func (m EffectiveMembership) Targets() []AuthorityTarget { return slices.Clone(m.targets) }
+
+// Version is diagnostic only. The full target set guards a commit.
+func (m EffectiveMembership) Version() uint64 {
+	for _, target := range m.targets {
+		if !target.Absent {
+			return target.ExpectedVersion
+		}
+	}
+	return 0
+}
+
+// Evaluate checks a grant against this observation, comparing any earlier
+// pins before deciding whether the current roles suffice.
+func (m EffectiveMembership) Evaluate(read AuthorityRead) (MembershipFact, error) {
+	if read.Check != CheckMembership || read.Scope != m.scope || read.PrincipalID != m.principal || len(m.targets) == 0 {
+		return MembershipFact{}, fault.New(fault.InvalidInput, "membership check does not match its observation")
+	}
+	if len(read.Targets) != 0 {
+		if err := compareMembershipTargets(read.Targets, m.targets); err != nil {
 			return MembershipFact{}, err
 		}
 	}
-
-	tenantWide := tenantRow.Membership
-	project := projectRow.Membership
-
-	var roles []tenancy.Role
-	var ok bool
-	if service {
-		roles, ok = tenancy.EffectiveServiceRoles(read.Scope, tenantWide, project)
-	} else {
-		roles, ok = tenancy.EffectiveRoles(read.Scope, tenantWide, project)
-	}
-
-	fact := MembershipFact{
-		Check:       CheckMembership,
-		Scope:       read.Scope,
-		PrincipalID: read.PrincipalID,
-		TargetID:    read.TargetID,
-		Required:    read.Required,
-		Service:     service,
-		Targets:     MembershipTargets(read.Scope, tenantWide, project, tenantRow.RowID, projectRow.RowID),
-		read:        read,
-	}
+	fact := MembershipFact{Check: CheckMembership, Scope: m.scope, PrincipalID: m.principal,
+		TargetID: read.TargetID, Required: read.Required, Service: m.service, Targets: m.Targets(), read: read}
 	switch {
-	case !ok:
+	case !m.present:
 		fact.Detail = "no applicable membership row exists in scope"
-	case !read.Required.AllowsRoles(service, roles):
+	case !read.Required.AllowsRoles(m.service, m.roles):
 		fact.Detail = "the effective membership does not grant the required role"
 	default:
 		fact.Allowed = true
+		return fact, nil
 	}
-	return fact, nil
-}
-
-// observedMembershipRow applies the union's applicability rule to one observed
-// row. A row for another principal, another tenant or another project is not a
-// contribution and is not pinned: it is treated as absent. An applicable
-// present row without its observed identity is an invalid observation that must
-// never be pinned as a wildcard.
-func observedMembershipRow(scope tenancy.Scope, principal id.PrincipalID, row MembershipRow, tenantWide bool) (MembershipRow, error) {
-	if row.Membership == nil {
-		return MembershipRow{}, nil
-	}
-	if row.Membership.PrincipalID != principal {
-		return MembershipRow{}, nil
-	}
-	applies := false
-	if tenantWide {
-		applies = row.Membership.Scope.TenantScoped() && row.Membership.Scope.TenantID == scope.TenantID
-	} else {
-		applies = scope.ProjectScoped() && row.Membership.Scope == scope
-	}
-	if !applies {
-		return MembershipRow{}, nil
-	}
-	if row.RowID == "" {
-		return MembershipRow{}, fault.New(fault.InternalFailure, "an applicable membership row carries no observed identity")
-	}
-	return row, nil
+	return fact, fault.New(fault.Forbidden, fact.Detail)
 }
 
 // compareMembershipTargets refuses any difference between the pins a fact

@@ -8,7 +8,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/pipeline"
 )
 
-func TestSettlementOverrideAndHistoricalDecode(t *testing.T) {
+func TestSettlementOverride(t *testing.T) {
 	admission := newAdmission(t, &fakeResolver{}, nil)
 	for _, override := range []bool{false, true} {
 		declared := !override
@@ -20,14 +20,8 @@ func TestSettlementOverrideAndHistoricalDecode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.Snapshot.SettlesThread != nil || res.Snapshot.CompletesThreadOnSuccess() != override {
+		if res.Snapshot.CompletesThreadOnSuccess() != override {
 			t.Fatalf("expected a single resolved policy %t", override)
-		}
-		for _, resolved := range []*bool{nil, &override} {
-			s, err := pipeline.NewSnapshot(pipeline.SnapshotInput{YAML: yaml, CompletesThread: resolved, SettlesThread: &declared})
-			if err != nil || s.CompletesThreadOnSuccess() != (resolved != nil && override || resolved == nil && declared) {
-				t.Fatalf("wrong historical policy for declared=%v resolved=%v: %v", declared, resolved, err)
-			}
 		}
 	}
 }

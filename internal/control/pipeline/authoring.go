@@ -10,6 +10,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/receipt"
@@ -116,13 +117,12 @@ func Decode(data []byte, limits Limits) (definition.Pipeline, error) {
 // admission-only declaration detail (typed input specifications, optional
 // top-level repository resource id, optional push trigger, and completes_thread).
 type parsedDocument struct {
-	pipeline        definition.Pipeline
-	inputs          []InputSpec
-	repository      resource.ResourceID
-	push            *PushTrigger
-	completesThread *bool
-	settlesThread   *bool
-	writesWorkRef   *bool
+	pipeline   definition.Pipeline
+	inputs     []InputSpec
+	revisions  []RevisionDeclarations
+	policy     CodingPolicy
+	repository resource.ResourceID
+	push       *PushTrigger
 }
 
 func invalidInputf(format string, args ...any) error {
@@ -292,7 +292,9 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 	if err != nil {
 		return parsedDocument{}, err
 	}
-	var inputsNode, envNode, scriptsNode, actionsNode, onNode, repositoryNode, serviceNode, budgetNode, completesThreadNode, settlesThreadNode, writesWorkRefNode *yaml.Node
+	var inputsNode, envNode, scriptsNode, actionsNode, onNode, repositoryNode, serviceNode, budgetNode *yaml.Node
+	policy := CodingPolicy{CompletesThread: true, WritesWorkRef: true}
+	var completionSet, coerced bool
 	for _, entry := range entries {
 		switch entry.key {
 		case "inputs":
@@ -309,12 +311,20 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 			serviceNode = entry.value
 		case "on":
 			onNode = entry.value
-		case "completes_thread":
-			completesThreadNode = entry.value
-		case "settles_thread":
-			settlesThreadNode = entry.value
-		case "writes_work_ref":
-			writesWorkRefNode = entry.value
+		case "completes_thread", "settles_thread", "writes_work_ref":
+			value, err := boolValue(entry.value, entry.key)
+			if err != nil {
+				return parsedDocument{}, err
+			}
+			coerced = coerced || entry.value.Tag != "!!bool"
+			if entry.key == "writes_work_ref" {
+				policy.WritesWorkRef = value
+			} else {
+				if completionSet && policy.CompletesThread != value {
+					return parsedDocument{}, invalidInputf("pipeline declares contradictory completes_thread and settles_thread")
+				}
+				policy.CompletesThread, completionSet = value, true
+			}
 		case "budget":
 			budgetNode = entry.value
 		default:
@@ -347,7 +357,7 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 			return parsedDocument{}, err
 		}
 	}
-	actions, err := parseActions(actionsNode)
+	actions, revisions, err := parseActions(actionsNode)
 	if err != nil {
 		return parsedDocument{}, err
 	}
@@ -399,34 +409,6 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 		}
 	}
 
-	var completesThread *bool
-	if completesThreadNode != nil {
-		value, err := boolValue(completesThreadNode, "completes_thread")
-		if err != nil {
-			return parsedDocument{}, err
-		}
-		completesThread = &value
-	}
-	var settlesThread *bool
-	if settlesThreadNode != nil {
-		value, err := boolValue(settlesThreadNode, "settles_thread")
-		if err != nil {
-			return parsedDocument{}, err
-		}
-		settlesThread = &value
-	}
-	if completesThread != nil && settlesThread != nil && *completesThread != *settlesThread {
-		return parsedDocument{}, invalidInputf("pipeline declares contradictory completes_thread (%v) and settles_thread (%v)", *completesThread, *settlesThread)
-	}
-	var writesWorkRef *bool
-	if writesWorkRefNode != nil {
-		value, err := boolValue(writesWorkRefNode, "writes_work_ref")
-		if err != nil {
-			return parsedDocument{}, err
-		}
-		writesWorkRef = &value
-	}
-
 	parsed := parsedDocument{
 		pipeline: definition.Pipeline{
 			Inputs:     inputs,
@@ -436,15 +418,23 @@ func parsePipeline(root *yaml.Node) (parsedDocument, error) {
 			Budget:     budget,
 			Actions:    actions,
 		},
-		inputs:          specs,
-		repository:      repositoryID,
-		push:            push,
-		completesThread: completesThread,
-		settlesThread:   settlesThread,
-		writesWorkRef:   writesWorkRef,
+		inputs:     specs,
+		revisions:  revisions,
+		repository: repositoryID,
+		push:       push,
+		policy:     policy,
 	}
 	if err := validateDefinition(parsed.pipeline); err != nil {
 		return parsedDocument{}, err
+	}
+	parsed.policy, err = parsed.codingPolicy()
+	if err != nil {
+		return parsedDocument{}, err
+	}
+	// yaml.v3's bool decoder also accepts YAML 1.1 strings like "yes" and
+	// "off". Keep that legacy behavior out of coding authority decisions.
+	if parsed.policy.Coding && coerced {
+		return parsedDocument{}, invalidInputf("coding pipeline writer and completion flags must be booleans")
 	}
 	return parsed, nil
 }
@@ -518,6 +508,7 @@ func parseInputs(node *yaml.Node) ([]id.InputKey, []InputSpec, []definition.Inpu
 				keyNode     *yaml.Node
 				nameNode    *yaml.Node
 				defaultNode *yaml.Node
+				flagNode    *yaml.Node
 				hasRequired bool
 				hasOptional bool
 			)
@@ -528,6 +519,15 @@ func parseInputs(node *yaml.Node) ([]id.InputKey, []InputSpec, []definition.Inpu
 					keyNode = entry.value
 				case "name":
 					nameNode = entry.value
+				case "from":
+					source, err := scalarValue(entry.value, "input from")
+					if err != nil {
+						return nil, nil, nil, err
+					}
+					if !api.ValidThreadSource(source) {
+						return nil, nil, nil, invalidInputf("input %d has unsupported source %q", index, source)
+					}
+					spec.From = source
 				case "kind":
 					value, err := scalarValue(entry.value, "input kind")
 					if err != nil {
@@ -543,6 +543,7 @@ func parseInputs(node *yaml.Node) ([]id.InputKey, []InputSpec, []definition.Inpu
 						return nil, nil, nil, err
 					}
 					hasRequired = true
+					flagNode = entry.value
 					spec.Required = value
 				case "optional":
 					value, err := boolValue(entry.value, "input optional")
@@ -550,6 +551,7 @@ func parseInputs(node *yaml.Node) ([]id.InputKey, []InputSpec, []definition.Inpu
 						return nil, nil, nil, err
 					}
 					hasOptional = true
+					flagNode = entry.value
 					spec.Required = !value
 				case "default":
 					defaultNode = entry.value
@@ -579,6 +581,12 @@ func parseInputs(node *yaml.Node) ([]id.InputKey, []InputSpec, []definition.Inpu
 				return nil, nil, nil, invalidInputWrap(fmt.Sprintf("input %d key is invalid", index), err)
 			}
 			spec.Key = key
+			if spec.From != "" && (spec.Kind != InputString || defaultNode != nil) {
+				return nil, nil, nil, invalidInputf("bound input %q must be a string without a default", key)
+			}
+			if spec.From != "" && flagNode != nil && flagNode.Tag != "!!bool" {
+				return nil, nil, nil, invalidInputf("bound input %q requiredness must be a boolean", key)
+			}
 			if defaultNode != nil {
 				defaultVal, err := parseInputDefault(defaultNode, spec, fmt.Sprintf("input %q default", spec.Key))
 				if err != nil {
@@ -675,26 +683,27 @@ func parseEnv(node *yaml.Node, label string) ([]definition.EnvVar, error) {
 	return env, nil
 }
 
-func parseActions(node *yaml.Node) ([]definition.Action, error) {
+func parseActions(node *yaml.Node) ([]definition.Action, []RevisionDeclarations, error) {
 	items, err := sequenceNodes(node, "actions")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(items) == 0 {
-		return nil, invalidInputf("pipeline declares no actions")
+		return nil, nil, invalidInputf("pipeline declares no actions")
 	}
 	actions := make([]definition.Action, 0, len(items))
+	revisions := make([]RevisionDeclarations, len(items))
 	for index, item := range items {
-		action, err := parseAction(index, item)
+		action, err := parseAction(index, item, &revisions[index])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		actions = append(actions, action)
 	}
-	return actions, nil
+	return actions, revisions, nil
 }
 
-func parseAction(index int, node *yaml.Node) (definition.Action, error) {
+func parseAction(index int, node *yaml.Node, revisions *RevisionDeclarations) (definition.Action, error) {
 	label := fmt.Sprintf("action %d", index)
 	entries, err := mappingEntries(node, label)
 	if err != nil {
@@ -721,6 +730,10 @@ func parseAction(index int, node *yaml.Node) (definition.Action, error) {
 			timeoutNode = entry.value
 		case "outputs":
 			outputsNode = entry.value
+		case "publishes_revision", "checks_revision":
+			if err := revisions.parse(entry, label); err != nil {
+				return definition.Action{}, err
+			}
 		case "resources":
 			resourcesNode = entry.value
 		case "caches":
@@ -943,79 +956,29 @@ func parseCaches(node *yaml.Node, label string) ([]string, error) {
 }
 
 func parseScripts(node *yaml.Node, label string) ([]definition.ScriptMount, error) {
+	return scriptMounts(node, label, nil)
+}
+
+// Plain definitions default to main. Templates must pin external sources;
+// only their own Git repository can inherit the fetched template commit.
+func scriptMounts(node *yaml.Node, label string, origin *templateOrigin) ([]definition.ScriptMount, error) {
 	items, err := sequenceNodes(node, label+" scripts")
 	if err != nil {
 		return nil, err
 	}
-	mounts := make([]definition.ScriptMount, 0, len(items))
-	for index, item := range items {
-		itemLabel := fmt.Sprintf("%s script %d", label, index)
-		var mount definition.ScriptMount
-		switch item.Kind {
-		case yaml.ScalarNode:
-			text, err := scalarValue(item, itemLabel)
-			if err != nil {
-				return nil, err
-			}
-			mount, err = parseScriptShorthand(text, itemLabel)
-			if err != nil {
-				return nil, err
-			}
-		case yaml.MappingNode:
-			entries, err := mappingEntries(item, itemLabel)
-			if err != nil {
-				return nil, err
-			}
-			var repoNode, refNode, pathNode *yaml.Node
-			for _, entry := range entries {
-				switch entry.key {
-				case "repository":
-					repoNode = entry.value
-				case "ref":
-					refNode = entry.value
-				case "path":
-					pathNode = entry.value
-				default:
-					return nil, invalidInputf("%s has unknown field %q", itemLabel, entry.key)
-				}
-			}
-			if repoNode == nil {
-				return nil, invalidInputf("%s has no repository", itemLabel)
-			}
-			repo, err := scalarValue(repoNode, itemLabel+" repository")
-			if err != nil {
-				return nil, err
-			}
-			ref := definition.DefaultScriptRef
-			if refNode != nil {
-				rawRef, err := scalarValue(refNode, itemLabel+" ref")
-				if err != nil {
-					return nil, err
-				}
-				ref, err = normalizeScriptRef(rawRef, itemLabel)
-				if err != nil {
-					return nil, err
-				}
-			}
-			var path string
-			if pathNode != nil {
-				path, err = scalarValue(pathNode, itemLabel+" path")
-				if err != nil {
-					return nil, err
-				}
-			}
-			mount = definition.ScriptMount{
-				Repository: repo,
-				Ref:        ref,
-				Path:       path,
-			}
-		default:
-			return nil, invalidInputf("%s must be a string or a mapping", itemLabel)
+	var mounts []definition.ScriptMount
+	for i, item := range items {
+		mount, err := scriptMount(item, fmt.Sprintf("%s script %d", label, i), origin)
+		if err != nil {
+			return nil, err
 		}
 		if err := definition.ValidateScriptMount(mount); err != nil {
 			return nil, err
 		}
 		mounts = append(mounts, mount)
+	}
+	if origin != nil {
+		mounts = definition.MergeScriptMounts(mounts, nil)
 	}
 	if err := definition.ValidateScriptMounts(mounts); err != nil {
 		return nil, err
@@ -1023,30 +986,73 @@ func parseScripts(node *yaml.Node, label string) ([]definition.ScriptMount, erro
 	return mounts, nil
 }
 
-func parseScriptShorthand(text, label string) (definition.ScriptMount, error) {
-	if text == "" {
-		return definition.ScriptMount{}, invalidInputf("%s is empty", label)
-	}
-	if strings.Count(text, "@") > 1 {
-		return definition.ScriptMount{}, invalidInputf("%s %q must contain at most one '@'", label, text)
-	}
-	repo := text
-	ref := definition.DefaultScriptRef
-	if before, after, ok := strings.Cut(text, "@"); ok {
-		if before == "" || after == "" {
-			return definition.ScriptMount{}, invalidInputf("%s %q must specify both repository and ref around '@'", label, text)
-		}
-		repo = before
-		var err error
-		ref, err = normalizeScriptRef(after, label)
+func scriptMount(item *yaml.Node, label string, origin *templateOrigin) (definition.ScriptMount, error) {
+	var mount definition.ScriptMount
+	var explicit bool
+	switch item.Kind {
+	case yaml.ScalarNode:
+		text, err := scalarValue(item, label)
 		if err != nil {
-			return definition.ScriptMount{}, err
+			return mount, err
 		}
+		if text == "" {
+			return mount, invalidInputf("%s is empty", label)
+		}
+		mount.Repository, mount.Ref, explicit = strings.Cut(text, "@")
+		if strings.Contains(mount.Ref, "@") {
+			return mount, invalidInputf("%s %q must contain at most one '@'", label, text)
+		}
+		if explicit && (mount.Repository == "" || mount.Ref == "") {
+			return mount, invalidInputf("%s %q must specify both repository and ref around '@'", label, text)
+		}
+	case yaml.MappingNode:
+		fields, err := mappingEntries(item, label)
+		if err != nil {
+			return mount, err
+		}
+		if origin != nil {
+			mount.Repository = origin.gitRepo
+		}
+		for _, field := range fields {
+			value, err := scalarValue(field.value, label+" "+field.key)
+			if err != nil {
+				return mount, err
+			}
+			switch field.key {
+			case "repository":
+				if value == "" {
+					return mount, invalidInputf("%s repository is empty", label)
+				}
+				mount.Repository = value
+			case "ref":
+				mount.Ref, explicit = value, true
+			case "path":
+				mount.Path = value
+			default:
+				return mount, invalidInputf("%s has unknown field %q", label, field.key)
+			}
+		}
+		if mount.Repository == "" {
+			return mount, invalidInputf("%s has no repository", label)
+		}
+	default:
+		return mount, invalidInputf("%s must be a string or a mapping", label)
 	}
-	return definition.ScriptMount{
-		Repository: repo,
-		Ref:        ref,
-	}, nil
+	switch {
+	case explicit:
+		ref, err := normalizeScriptRef(mount.Ref, label)
+		if err != nil {
+			return mount, err
+		}
+		mount.Ref = ref
+	case origin == nil:
+		mount.Ref = definition.DefaultScriptRef
+	case origin.gitRepo != "" && origin.gitRepo == mount.Repository:
+		mount.Ref = origin.gitSHA
+	default:
+		return mount, invalidInputf("%s for repository %q requires an explicit ref", label, mount.Repository)
+	}
+	return mount, nil
 }
 
 func normalizeScriptRef(raw, label string) (string, error) {

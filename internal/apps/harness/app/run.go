@@ -211,34 +211,34 @@ func Run(ctx context.Context, config Config) error {
 			}
 			sandboxes = built
 		}
-	} else {
-		worktrees = config.Worktrees
-		if worktrees == nil && strings.TrimSpace(config.GitURL) != "" {
-			executor := config.Executor
-			if executor == nil {
-				built, err := servicekit.NewOSGitExecutor(servicekit.OSGitExecutorConfig{GitPath: config.GitPath})
-				if err != nil {
-					return err
-				}
-				executor = built
-			}
-			built, err := harness.NewGitWorktreeManager(harness.GitWorktreeConfig{
-				RemoteBaseURL:    config.GitURL,
-				StateDirectory:   stateDir,
-				CredentialFile:   config.CredentialFile,
-				CredentialHelper: config.CredentialHelper,
-				CAFile:           config.CAFile,
-				AuthorName:       fmt.Sprintf("Kodema %s Service", config.Kind),
-				AuthorEmail:      fmt.Sprintf("%s@kodema.invalid", config.Kind),
-				Executor:         executor,
-			})
+	}
+	// Confined readers use local detached checkouts even when writers
+	// run in an inline sandbox.
+	worktrees = config.Worktrees
+	if worktrees == nil && strings.TrimSpace(config.GitURL) != "" {
+		executor := config.Executor
+		if executor == nil {
+			built, err := servicekit.NewOSGitExecutor(servicekit.OSGitExecutorConfig{GitPath: config.GitPath})
 			if err != nil {
 				return err
 			}
-			worktrees = built
+			executor = built
 		}
+		built, err := harness.NewGitWorktreeManager(harness.GitWorktreeConfig{
+			RemoteBaseURL:    config.GitURL,
+			StateDirectory:   stateDir,
+			CredentialFile:   config.CredentialFile,
+			CredentialHelper: config.CredentialHelper,
+			CAFile:           config.CAFile,
+			AuthorName:       fmt.Sprintf("Kodema %s Service", config.Kind),
+			AuthorEmail:      fmt.Sprintf("%s@kodema.invalid", config.Kind),
+			Executor:         executor,
+		})
+		if err != nil {
+			return err
+		}
+		worktrees = built
 	}
-
 	effectiveMaxConc := config.MaxConcurrentTurns
 	if config.Kind == servicekit.KindOpenCode && execMode == harness.ExecutionModeSandbox && config.Driver == nil {
 		if effectiveMaxConc > 1 {

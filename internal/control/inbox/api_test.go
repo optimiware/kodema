@@ -896,7 +896,10 @@ func TestNoClaimAcknowledgeOrMutationSeam(t *testing.T) {
 	assertFieldNames(t, reflect.TypeOf(inbox.QueryCommand{}), []string{"Actor", "Scope", "Kinds", "Cursor", "Limit"})
 	assertFieldNames(t, reflect.TypeOf(inbox.Query{}), []string{"Scope", "Principal", "Kinds", "Cursor", "Limit"})
 	assertFieldNames(t, reflect.TypeOf(inbox.Page{}), []string{"Items", "NextCursor"})
-	assertFieldNames(t, reflect.TypeOf(inbox.Item{}), []string{"Kind", "ThreadID", "ExecutionID", "ActionID", "Assignment", "Subject", "Outputs", "Stale", "CurrentRefCommit", "StaleReason", "QuestionID", "Question", "References", "TurnID", "TurnMode", "TurnAttempt", "TurnLeaseExpired", "Version", "LifecycleVersion", "At"})
+	assertFieldNames(t, reflect.TypeOf(inbox.Item{}), []string{"Kind", "ThreadID", "ExecutionID", "ActionID", "Assignment", "Subject", "Outputs", "ReviewPin", "Stale", "CurrentRefCommit", "StaleReason", "QuestionID", "Question", "References", "TurnID", "TurnMode", "TurnAttempt", "TurnLeaseExpired", "Version", "LifecycleVersion", "At"})
+	if field, ok := reflect.TypeOf(inbox.Item{}).FieldByName("ReviewPin"); !ok || field.Tag.Get("json") != "-" {
+		t.Fatal("the internal review pin must not be exposed on inbox items")
+	}
 
 	markers := []string{"claim", "ack", "state", "status", "seen", "persist", "save", "update", "delete", "resolve", "mutate"}
 	types := []reflect.Type{

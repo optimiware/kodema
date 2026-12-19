@@ -188,6 +188,20 @@ Cost budgets (`max_cost_usd`) look up per-million-token rates from `budgets.pric
 - **Local development (`kodema up` and `deploy/k3s/values.yaml`):** seeds conservative wildcard estimate rates (`$3.00` input / `$15.00` output per 1M tokens for `openai/*`, `anthropic/*`, `opencode/*`, and `*`) when generating the default `models.json`, so shipped pipelines declaring `max_cost_usd` enforce a real spend guardrail out of the box. Passing an explicit `--models-file` to `kodema up` preserves that file verbatim without injecting default pricing.
 - **Production (`kodema serve --profile production` and `deploy/charts/kodema/values.yaml`):** emits zero implicit pricing and fails closed with HTTP `501` (`unsupported_capability`) whenever `max_cost_usd` is active for a model with no matching `budgets.pricing` entry.
 
+## Switching producers on a coding thread
+
+Use a [managed Build](../../examples/sdlc/README.md) for a governed change.
+`kodema thread build "$T" 'Address review' --pipeline "$SERVICE_BUILD"`
+selects the pipeline's fixed service for this run. `--agent-service-id`
+asserts that assignment; it cannot substitute an arbitrary service. Verify
+the agent capability, project scope and Git grants. WorkOrder v2 supplies
+the detached checkout, instruction, plan, summary and matching revision
+feedback. Fetch required KV content under current authority. Use fresh
+execution or service credentials and a clean checkout; a cached session is
+never a recovery source. Only the declared producer can publish after a
+[guarded push](managed-receive.md). A read-only Turn or advisory review
+cannot authorize a protected update.
+
 ## Minimal coding-harness base image
 
 With `kodema harness exec` injected automatically via `/kodema/bin/kodema`, a coding-harness container image needs **no custom proxy shell wrapper**:
@@ -301,7 +315,7 @@ Configure `$XDG_CONFIG_HOME/opencode/opencode.json` with the OpenCode v2 schema 
 How Option 1 works:
 
 - **Minimal service-account role & zero-config Git access:** Option 1 worktree mode requires **no `engineer` role** (`roles: []` can read project state/KV, write KV objects via `kv.put`, publish `#140` `agent` thread frames, call the attributed LLM proxy, and settle `service/<id>` requests). Provisioned repositories (`kodema init` / `kodema repo create`) automatically grant project-scoped `@service` principals `RW+` on `refs/heads/work/`, so no manual `admin/conf/git.conf` edit is needed. Use `kodema repo grant <repo> --service <id> --refs <ref-or-prefix> --perm <R|RW|RW+>` only when a service needs access to custom refs outside `refs/heads/work/`.
-- **Durable task-to-session mapping:** Persists `thread_id -> opencode_session_id` and per-action checkpoints under `--state-dir` so `plan`, `implement`, `fix`, `revise`, and `ai_review` turns share session continuity across retries and stages without double-pushing.
+- **Local session state:** Legacy session mappings and per-action checkpoints under `--state-dir` are local optimizations. Coding runs restore the published pin; never retry an ambiguous receive by pushing again.
 - **Hardened per-task Git worktrees:** Prepares an isolated worktree per task checked out on `refs/heads/work/<task-id>` from `base_ref` (default `refs/heads/main`), commits changes, pushes to Git, stores long outputs in KV (`summary_key`, `plan_key`, `review_key`), and settles the request action with declared outputs (`branch`, `candidate`, `summary_key`, `plan_key`, `review_key`, `session_id`).
 - **Live SSE cancellation:** Subscribes to the project event stream and invokes OpenCode `AbortSession` immediately when an execution is cancelled.
 - **Concurrent turns (`--per-turn-proxy-routing`):** Against stock `opencode serve` with `--llm-proxy-listen`, keep `--max-concurrency 1` (without `--per-turn-proxy-routing`) because stock OpenCode sends all LLM calls to the provider's static `settings.baseURL` and the proxy fails closed with HTTP `409 Conflict` when multiple turns overlap without explicit attribution. To enable `--per-turn-proxy-routing --max-concurrency 4`, add a ~10-line OpenCode v2 plugin (for example `$XDG_CONFIG_HOME/opencode/plugins/kodema-session-header/index.ts`) that stamps every outbound provider request with `X-OpenCode-Session` (registering an `http.request` hook also keeps provider traffic on HTTP):

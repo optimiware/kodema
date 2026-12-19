@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/request"
@@ -51,6 +52,8 @@ type Config struct {
 // identity: it is the action-deadline authority-read target and the recorded
 // verification action, never an approval-matching key.
 type Attempt struct {
+	WorkRepository        string
+	WorkAttempt           *api.WorkAttempt
 	Scope                 tenancy.Scope
 	Service               identity.Principal
 	Credential            string
@@ -69,14 +72,7 @@ type Attempt struct {
 // state and every retry authenticates, reads the binding and matches evidence
 // afresh.
 type Verifier struct {
-	principals authorize.CurrentPrincipal
-	bindings   BindingReader
-	evidence   EvidenceReader
-	decisions  DecisionReader
-	membership authorize.MembershipReader
-	records    RecordPort
-	clock      Clock
-	newID      func() (VerificationID, error)
+	config Config
 }
 
 // New validates the composition and returns a verifier.
@@ -95,16 +91,7 @@ func New(config Config) (*Verifier, error) {
 	case config.NewID == nil:
 		return nil, fault.New(fault.InvalidInput, "verifier requires a verification identity generator")
 	}
-	return &Verifier{
-		principals: config.Principals,
-		bindings:   config.Bindings,
-		evidence:   config.Evidence,
-		decisions:  config.Decisions,
-		membership: config.Membership,
-		records:    config.Records,
-		clock:      config.Clock,
-		newID:      config.NewID,
-	}, nil
+	return &Verifier{config: config}, nil
 }
 
 // Verify authenticates the calling service and the actor independently, checks
@@ -120,7 +107,7 @@ func (verifier *Verifier) Verify(ctx context.Context, input Attempt) (Record, er
 		return Record{}, err
 	}
 
-	actor, err := verifier.principals.Resolve(ctx, input.Credential)
+	actor, err := verifier.config.Principals.Resolve(ctx, input.Credential)
 	if err != nil {
 		return Record{}, err
 	}
@@ -128,7 +115,7 @@ func (verifier *Verifier) Verify(ctx context.Context, input Attempt) (Record, er
 		return Record{}, fault.Wrap(fault.Unauthenticated, "resolved actor principal is invalid", err)
 	}
 
-	binding, err := verifier.bindings.ReadBinding(ctx, BindingQuery{
+	binding, err := verifier.config.Bindings.ReadBinding(ctx, BindingQuery{
 		Scope:      input.Scope,
 		ResourceID: input.ResourceID,
 		ServiceID:  service.ServiceID(input.Service.ID),
@@ -140,7 +127,7 @@ func (verifier *Verifier) Verify(ctx context.Context, input Attempt) (Record, er
 		return Record{}, err
 	}
 
-	now := verifier.clock.Now()
+	now := verifier.config.Clock.Now()
 	var refusal error
 	var membershipTargets []authorize.AuthorityTarget
 	var decisionVersion uint64
@@ -148,7 +135,7 @@ func (verifier *Verifier) Verify(ctx context.Context, input Attempt) (Record, er
 	approved := false
 	if err := authorizeActor(input, actor); err != nil {
 		refusal = err
-	} else if verifier.membership != nil && actor.Kind == identity.KindHuman {
+	} else if verifier.config.Membership != nil && actor.Kind == identity.KindHuman {
 		roles, targets, err := verifier.scopedRoles(ctx, input.Scope, actor.ID)
 		if err != nil {
 			return Record{}, err
@@ -157,11 +144,11 @@ func (verifier *Verifier) Verify(ctx context.Context, input Attempt) (Record, er
 		membershipTargets = targets
 	} else if input.Approval != (request.Assignment{}) {
 		if input.DecisionID != "" {
-			if verifier.decisions == nil {
+			if verifier.config.Decisions == nil {
 				approved = false
 				refusal = fault.New(fault.Forbidden, "no matching approval evidence")
 			} else {
-				decisionCtx, err := verifier.decisions.ReadDecision(ctx, DecisionQuery{
+				decisionCtx, err := verifier.config.Decisions.ReadDecision(ctx, DecisionQuery{
 					Scope:      input.Scope,
 					DecisionID: input.DecisionID,
 					Actor:      actor,
@@ -182,7 +169,7 @@ func (verifier *Verifier) Verify(ctx context.Context, input Attempt) (Record, er
 			// adapter's authority read. It is not an approval-matching key:
 			// S05 §4 approval evidence is an earlier succeeded request in the
 			// same execution, so it normally carries a different action id.
-			evidence, err := verifier.evidence.ReadEvidence(ctx, EvidenceQuery{
+			evidence, err := verifier.config.Evidence.ReadEvidence(ctx, EvidenceQuery{
 				Scope:       input.Scope,
 				ExecutionID: actor.ExecutionID,
 				ActionID:    input.ActionID,
@@ -206,7 +193,7 @@ func (verifier *Verifier) Verify(ctx context.Context, input Attempt) (Record, er
 		}
 	}
 
-	verificationID, err := verifier.newID()
+	verificationID, err := verifier.config.NewID()
 	if err != nil {
 		return Record{}, err
 	}
@@ -237,12 +224,14 @@ func (verifier *Verifier) Verify(ctx context.Context, input Attempt) (Record, er
 		At:                now,
 	}
 	unit := RecordUnit{
+		WorkRepository:  input.WorkRepository,
+		WorkAttempt:     input.WorkAttempt,
 		Owner:           input.Scope,
 		Record:          record,
 		DecisionVersion: decisionVersion,
 		Authority:       authorityReads(input, actor, binding, membershipTargets),
 	}
-	committed, err := verifier.records.Record(ctx, unit)
+	committed, err := verifier.config.Records.Record(ctx, unit)
 	if err != nil {
 		return Record{}, err
 	}
@@ -250,8 +239,13 @@ func (verifier *Verifier) Verify(ctx context.Context, input Attempt) (Record, er
 		return Record{}, fault.New(fault.InternalFailure, "verification record port returned no valid committed id")
 	}
 	record.ID = committed.ID
+	record.WorkPush = committed.WorkPush
 	if refusal != nil {
 		return record, refusal
+	}
+	if input.WorkAttempt != nil && (record.WorkPush == nil || record.WorkPush.Validate() != nil ||
+		record.WorkPush.WorkAttempt != *input.WorkAttempt || record.WorkPush.RepositoryBindingVersion != binding.Version) {
+		return Record{}, fault.New(fault.Forbidden, "managed work authorization unavailable")
 	}
 	return record, nil
 }
@@ -275,6 +269,16 @@ func validateAttempt(input Attempt) error {
 	}
 	if _, err := resource.ParseOperation(string(input.Operation)); err != nil {
 		return err
+	}
+	if input.WorkAttempt != nil {
+		req := api.VerifyRequest{ActorCredential: input.Credential, ResourceID: string(input.ResourceID),
+			Operation: string(input.Operation), WorkAttempt: input.WorkAttempt}
+		for _, field := range input.Subject.Fields {
+			req.Subject.Fields = append(req.Subject.Fields, api.SubjectField{Name: field.Name, Kind: string(field.Kind), Value: field.Value})
+		}
+		if req.Validate() != nil || input.Approval != (request.Assignment{}) || input.DecisionID != "" {
+			return fault.New(fault.InvalidInput, "invalid managed update")
+		}
 	}
 	if input.Operation == resource.OperationGitRead {
 		// A repository read is repository-level verification only: it carries
@@ -388,18 +392,19 @@ func authorizeActor(input Attempt, actor identity.Principal) error {
 // record unit carries them so the commit boundary re-reads and confirms the
 // exact rows before persisting the fact.
 func (verifier *Verifier) scopedRoles(ctx context.Context, scope tenancy.Scope, principal id.PrincipalID) ([]tenancy.Role, []authorize.AuthorityTarget, error) {
-	rows, err := verifier.membership.ReadMembership(ctx, scope, principal)
+	rows, err := verifier.config.Membership.ReadMembership(ctx, scope, principal)
 	if err != nil {
 		return nil, nil, err
 	}
-	tenantWide := rows.TenantWide.Membership
-	project := rows.Project.Membership
-	roles, applicable := tenancy.EffectiveRoles(scope, tenantWide, project)
-	if !applicable || len(roles) == 0 {
+	current, err := rows.Resolve(scope, principal, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	roles := current.Roles()
+	if len(roles) == 0 {
 		return nil, nil, fault.New(fault.Forbidden, "actor has no current membership roles in the verification scope")
 	}
-	targets := authorize.MembershipTargets(scope, tenantWide, project, rows.TenantWide.RowID, rows.Project.RowID)
-	return roles, targets, nil
+	return roles, current.Targets(), nil
 }
 
 // matchesApproval reports whether any durable prior request fact is the exact

@@ -5,16 +5,22 @@ package postgrescomponent
 import (
 	"context"
 	"fmt"
+	"os"
 	"sync"
 	"testing"
+	"time"
 
 	storepg "github.com/optimiware/kodema/internal/adapter/store/postgres"
 	identityunits "github.com/optimiware/kodema/internal/adapter/store/units/identity"
+	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
 	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/coding/observation"
+	"github.com/optimiware/kodema/internal/control/coding/selection"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/service"
+	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
@@ -124,6 +130,118 @@ func newResourceEnv(t *testing.T) *resourceEnv {
 		t.Fatalf("resource.NewService: %v", err)
 	}
 	return &resourceEnv{shard: shard, runtime: runtime, service: service}
+}
+
+// Pause a real registration after the new resource took KEY SHARE on the
+// project, before its binding takes KEY SHARE on the existing Git service.
+// Selection must let registration finish, then refuse its stale sole binding.
+func TestCodingDefaultsSharedEnforcerRacePostgreSQL(t *testing.T) {
+	t.Run("selection", func(t *testing.T) { testSharedEnforcerRace(t, false) })
+	t.Run("selection-with-git", func(t *testing.T) { testSharedEnforcerRace(t, true) })
+}
+
+func testSharedEnforcerRace(t *testing.T, withGit bool) {
+	env := newResourceEnv(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pgtest.RequireNonOwnerSession(t, ctx, env.runtime, "kodema_runtime")
+	scope := pgtest.Scope("tenant-1", "project-1")
+	env.shard.SeedMembership(ctx, scope, "member-other", "other-admin", 1, "admin")
+	raw, err := os.ReadFile("../../../docs/specs/fixtures/thread-continuity/container.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.shard.SeedPipeline(ctx, scope, "container", "container", raw, 1, "")
+	register := func(name string) error {
+		cmd := registerCommand(scope, "other-admin", "binding-"+name, "git-"+name, "register-"+name)
+		cmd.Operations = []resource.Operation{resource.OperationGitRead, resource.OperationGitRefUpdate}
+		cmd.Metadata = map[string]string{"repository": "shop/" + name, "default_branch": "main"}
+		_, err := env.service.RegisterBinding(ctx, cmd)
+		return err
+	}
+	if err := register("cart"); err != nil {
+		t.Fatal(err)
+	}
+	db := storepg.New(env.runtime)
+	adapter, err := identityunits.New(identityunits.Config{Executor: db, Scanner: db, Clock: integrationClock{now: pgtest.FixtureTime}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := (selection.Resolver{Reader: adapter}).Resolve(ctx, humanAdmin(scope, "principal-1"), scope,
+		selection.Request{PipelineID: "container"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unit store.Unit
+	if err := result.Guard(&unit); err != nil {
+		t.Fatal(err)
+	}
+	pause, err := env.shard.RawSession(ctx, "postgres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pause.Close(context.WithoutCancel(ctx))
+	// SHARE blocks INSERT but permits the selector's ROW SHARE.
+	if _, err := pause.Exec(ctx, `BEGIN; LOCK TABLE resource_bindings IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(pattern string, done <-chan error) {
+		t.Helper()
+		for {
+			waiters, err := pgtest.ScalarInt(ctx, env.shard.Admin(), `SELECT count(*) FROM pg_stat_activity
+				WHERE datname=current_database() AND state='active' AND wait_event_type='Lock' AND query LIKE $1`, pattern)
+			if err != nil {
+				t.Fatalf("waiting for %s: %v", pattern, err)
+			}
+			if waiters == 1 {
+				return
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("expected %s to be blocked: %v", pattern, err)
+			default:
+			}
+		}
+	}
+	registered := make(chan error, 1)
+	go func() { registered <- register("web") }()
+	wait("INSERT INTO resource_bindings %", registered)
+	selected := make(chan error, 1)
+	go func() {
+		if withGit {
+			// Exercise the combined lock set. Taking a stronger worker lock
+			// here would deadlock the same registration as a stale selection.
+			live := &observedGit{db: db, scope: scope, serviceID: serviceForScope(scope)}
+			reader := readers.CodingGit{DB: db, Scanner: db, Live: live, Now: live.Now}
+			selected <- reader.WithObservation(ctx, observation.Request{
+				Scope: scope, ThreadID: "new-thread", Actor: humanAdmin(scope, "principal-1"),
+				First: &observation.FirstBinding{Binding: result.Binding, TargetRef: result.TargetRef},
+			}, func(o observation.GitObservation) (observation.Outcome, error) {
+				if err := o.GuardAuthority(&unit); err != nil {
+					return observation.RolledBack, err
+				}
+				if _, err := db.Execute(ctx, scope, unit); err != nil {
+					return observation.RolledBack, err
+				}
+				return observation.Committed, nil
+			})
+			return
+		}
+		_, err := db.Execute(ctx, scope, unit)
+		selected <- err
+	}()
+	wait("SELECT id FROM projects % FOR UPDATE", selected)
+	if _, err := pause.Exec(ctx, `COMMIT`); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-registered; err != nil {
+		t.Fatalf("registration with the same Git service: %v", err)
+	}
+	if err := <-selected; err == nil {
+		t.Fatal("sole binding selection ignored concurrent registration")
+	} else if class, _ := fault.ClassOf(err); class != fault.VersionConflict {
+		t.Fatalf("stale selection: got %v, want version conflict", err)
+	}
 }
 
 // TestResourceRegisterCreateIfAbsentOnPostgreSQL proves the register rule on

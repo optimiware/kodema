@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"time"
 
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
@@ -50,61 +49,7 @@ func NewService(config Config) (*Service, error) {
 	case config.Starts == nil:
 		return nil, fault.New(fault.InternalFailure, "execution service requires a start port")
 	}
-	return &Service{
-		clock:       config.Clock,
-		ids:         config.IDs,
-		authorizer:  config.Authorizer,
-		authority:   config.Authority,
-		reader:      config.Reader,
-		state:       config.State,
-		transitions: config.Transitions,
-		starts:      config.Starts,
-	}, nil
-}
-
-// checkActor verifies that the presented principal is structurally usable. A
-// missing principal is unauthenticated; any other malformed principal is an
-// invalid input.
-func checkActor(actor authorize.Principal) error {
-	if actor.ID == "" {
-		return fault.New(fault.Unauthenticated, "execution operation requires a verified principal")
-	}
-	if err := actor.Validate(); err != nil {
-		return fault.Wrap(fault.InvalidInput, "execution operation principal is invalid", err)
-	}
-	return nil
-}
-
-// requireProjectScope validates a project-scoped operation target.
-func requireProjectScope(scope tenancy.Scope) error {
-	if err := scope.Validate(); err != nil {
-		return err
-	}
-	if !scope.ProjectScoped() {
-		return fault.New(fault.InvalidInput, "execution operations are project-scoped")
-	}
-	return nil
-}
-
-// authorizeOperation asks the shared authorizer for the operation grant and
-// refuses a deny. A previously calculated allow is never durable permission;
-// the commit unit still carries the registry authority reads.
-func (s *Service) authorizeOperation(ctx context.Context, actor authorize.Principal, operation authorize.OperationName, scope tenancy.Scope) (authorize.Operation, error) {
-	registered, ok := authorize.LookupOperation(operation)
-	if !ok {
-		return authorize.Operation{}, fault.New(fault.InternalFailure, fmt.Sprintf("execution operation %q is not registered", operation))
-	}
-	decision, err := s.authorizer.Authorize(ctx, actor, operation, scope)
-	if err != nil {
-		if _, ok := fault.ClassOf(err); ok {
-			return authorize.Operation{}, err
-		}
-		return authorize.Operation{}, fault.Wrap(fault.InternalFailure, "execution operation authorization failed", err)
-	}
-	if decision != authorize.DecisionAllow {
-		return authorize.Operation{}, fault.New(fault.Forbidden, fmt.Sprintf("principal %q may not perform %q", actor.ID, operation))
-	}
-	return registered, nil
+	return &Service{config: config}, nil
 }
 
 // authorizeOutputs applies the execution-only own-outputs grant. A running
@@ -123,7 +68,7 @@ func (s *Service) authorizeOutputs(
 		return authorize.Operation{}, fault.New(fault.InternalFailure, fmt.Sprintf("execution operation %q is not registered", operation))
 	}
 	if actor.Kind != identity.KindExecution {
-		return s.authorizeOperation(ctx, actor, operation, scope)
+		return authorize.CheckOperation(ctx, s.config.Authorizer, actor, operation, scope)
 	}
 	if actor.ExecutionID != executionID {
 		return authorize.Operation{}, fault.New(fault.Forbidden, "execution principal does not own this execution")
@@ -163,7 +108,7 @@ func (s *Service) authorizeInspect(
 		return authorize.Operation{}, fault.New(fault.InternalFailure, fmt.Sprintf("execution operation %q is not registered", operation))
 	}
 	if actor.Kind != identity.KindExecution {
-		return s.authorizeOperation(ctx, actor, operation, scope)
+		return authorize.CheckOperation(ctx, s.config.Authorizer, actor, operation, scope)
 	}
 	if actor.ExecutionID != executionID {
 		return authorize.Operation{}, fault.New(fault.Forbidden, "execution principal does not own this execution")
@@ -197,16 +142,10 @@ func authorityReads(
 	actionTarget string,
 	expectedExecutionVersion uint64,
 ) []authorize.AuthorityRead {
-	reads := make([]authorize.AuthorityRead, 0, len(op.Authority))
-	for _, check := range op.Authority {
-		read := authorize.AuthorityRead{
-			Operation:   op.Name,
-			Required:    op.Requires,
-			Check:       check,
-			Scope:       scope,
-			PrincipalID: principal,
-		}
-		switch check {
+	reads := op.Reads(scope, principal)
+	for i := range reads {
+		read := &reads[i]
+		switch read.Check {
 		case authorize.CheckExecutionVersion, authorize.CheckPipelineVersion:
 			read.TargetID = executionTarget
 			read.ExpectedVersion = expectedExecutionVersion
@@ -215,7 +154,6 @@ func authorityReads(
 		case authorize.CheckActionDeadline:
 			read.TargetID = actionTarget
 		}
-		reads = append(reads, read)
 	}
 	return reads
 }
@@ -239,90 +177,7 @@ func withoutAuthorityCheck(reads []authorize.AuthorityRead, check authorize.Auth
 // cannot authorize an inspection or listing after membership revocation.
 func (s *Service) confirmAuthority(ctx context.Context, op authorize.Operation, scope tenancy.Scope, principal id.PrincipalID) error {
 	reads := authorityReads(op, scope, principal, "", "", 0)
-	facts, err := s.authority.Read(ctx, reads)
-	if err != nil {
-		return err
-	}
-	return authorize.Confirm(reads, facts)
-}
-
-// buildReceipt builds the scoped idempotency receipt for one operation.
-func (s *Service) buildReceipt(
-	scope tenancy.Scope,
-	principal id.PrincipalID,
-	operation, callerKey string,
-	content receipt.Content,
-	at time.Time,
-	executionID id.ExecutionID,
-	snapshotHash *[32]byte,
-) (receipt.Record, error) {
-	key := receipt.Key{
-		TenantID:    scope.TenantID,
-		ProjectID:   scope.ProjectID,
-		PrincipalID: principal,
-		Operation:   operation,
-		CallerKey:   callerKey,
-	}
-	if err := key.Validate(); err != nil {
-		return receipt.Record{}, err
-	}
-	fingerprint, err := receipt.Fingerprint(content)
-	if err != nil {
-		return receipt.Record{}, err
-	}
-	receiptID, err := s.ids.NewReceiptID()
-	if err != nil {
-		return receipt.Record{}, err
-	}
-	return receipt.Record{
-		ID:           receiptID,
-		Key:          key,
-		ContentHash:  fingerprint,
-		ExecutionID:  executionID,
-		SnapshotHash: snapshotHash,
-		At:           at,
-	}, nil
-}
-
-// buildAudit builds the single immutable audit row committed with the change.
-func (s *Service) buildAudit(scope tenancy.Scope, actor id.PrincipalID, operation string, at time.Time) (event.Audit, error) {
-	eventID, err := s.ids.NewEventID()
-	if err != nil {
-		return event.Audit{}, err
-	}
-	return event.Audit{ID: eventID, Scope: scope, Actor: actor, Operation: operation, At: at}, nil
-}
-
-// buildEvent builds one event publication intent.
-func (s *Service) buildEvent(
-	eventType event.Type,
-	scope tenancy.Scope,
-	subject string,
-	subjectVersion uint64,
-	actor id.PrincipalID,
-	at time.Time,
-) (event.Envelope, error) {
-	eventID, err := s.ids.NewEventID()
-	if err != nil {
-		return event.Envelope{}, err
-	}
-	envelope := event.Envelope{
-		ID:             eventID,
-		Type:           eventType,
-		Source:         event.Source{Kind: event.SourceShell, PrincipalID: actor},
-		At:             at,
-		Scope:          scope,
-		SubjectID:      subject,
-		SubjectVersion: subjectVersion,
-	}
-	if err := envelope.Validate(); err != nil {
-		return event.Envelope{}, err
-	}
-	return envelope, nil
-}
-
-func publishEffect() event.PostCommitEffect {
-	return event.PostCommitEffect{Kind: event.PostPublishEvent}
+	return authorize.ConfirmCurrent(ctx, s.config.Authority, reads)
 }
 
 // startPipelineVersion resolves the pipeline revision one start commits. A
@@ -378,16 +233,13 @@ func validateAdmission(admission pipeline.AdmissionResult) error {
 // Start commits one authorized thread-free pipeline start. It never carries a
 // task id or task version and never re-derives admission from YAML.
 func (s *Service) Start(ctx context.Context, command StartCommand) (StartResult, error) {
-	if err := checkActor(command.Actor); err != nil {
-		return StartResult{}, err
-	}
-	if err := requireProjectScope(command.Scope); err != nil {
+	if err := authorize.CheckProjectActor(command.Actor, command.Scope); err != nil {
 		return StartResult{}, err
 	}
 	if !command.Actor.Scope.Contains(command.Scope) {
 		return StartResult{}, fault.New(fault.Forbidden, "execution start scope is outside the actor scope")
 	}
-	op, err := s.authorizeOperation(ctx, command.Actor, operationPipelineStart, command.Scope)
+	op, err := authorize.CheckOperation(ctx, s.config.Authorizer, command.Actor, operationPipelineStart, command.Scope)
 	if err != nil {
 		return StartResult{}, err
 	}
@@ -398,24 +250,20 @@ func (s *Service) Start(ctx context.Context, command StartCommand) (StartResult,
 	if err != nil {
 		return StartResult{}, err
 	}
-	at := s.clock.Now()
-	executionID, err := s.ids.NewExecutionID()
+	at := s.config.Clock.Now()
+	executionID, err := s.config.IDs.NewExecutionID()
 	if err != nil {
 		return StartResult{}, err
 	}
 	snapshotHash := command.Admission.Snapshot.YAMLSHA256
-	record, err := s.buildReceipt(
+	record, audit, err := event.CommandRecords(s.config.IDs,
 		command.Scope, command.Actor.ID, string(op.Name), command.CallerKey,
-		command.Content, at, executionID, &snapshotHash,
-	)
+		command.Content, at, nil)
 	if err != nil {
 		return StartResult{}, err
 	}
-	audit, err := s.buildAudit(command.Scope, command.Actor.ID, string(op.Name), at)
-	if err != nil {
-		return StartResult{}, err
-	}
-	envelope, err := s.buildEvent(event.TypeExecutionQueued, command.Scope, string(executionID), 1, command.Actor.ID, at)
+	record.ExecutionID, record.SnapshotHash = executionID, &snapshotHash
+	envelope, err := event.ShellEvent(s.config.IDs, event.TypeExecutionQueued, command.Scope, string(executionID), 1, command.Actor.ID, at)
 	if err != nil {
 		return StartResult{}, err
 	}
@@ -429,7 +277,12 @@ func (s *Service) Start(ctx context.Context, command StartCommand) (StartResult,
 		// operation, principal and scope checks stay in force.
 		authority = withoutAuthorityCheck(authority, authorize.CheckPipelineVersion)
 	}
+	if command.WorkAttempt != nil && (command.Admission.PipelineID != "" || command.Actor.Kind != "service" ||
+		command.Actor.Scope != command.Scope || command.Actor.ID != command.Initiator || !command.Actor.Enabled) {
+		return StartResult{}, fault.New(fault.Forbidden, "sandbox requires an assigned project service")
+	}
 	unit := StartUnit{
+		WorkAttempt:             command.WorkAttempt,
 		Owner:                   command.Scope,
 		PipelineID:              command.Admission.PipelineID,
 		ExpectedPipelineVersion: pipelineVersion,
@@ -444,20 +297,20 @@ func (s *Service) Start(ctx context.Context, command StartCommand) (StartResult,
 		Events:                  []event.Envelope{envelope},
 		Authority:               authority,
 		PostCommit: []event.PostCommitEffect{
-			publishEffect(),
+			event.PublishEffect(),
 			{Kind: event.PostDispatch},
 		},
 	}
-	return s.starts.Start(ctx, unit)
+	if command.WorkAttempt != nil {
+		unit.SandboxActor = command.Actor
+	}
+	return s.config.Starts.Start(ctx, unit)
 }
 
 // Inspect reads one scoped execution view. It never returns an execution owned
 // by another tenant/project.
 func (s *Service) Inspect(ctx context.Context, command InspectCommand) (View, error) {
-	if err := checkActor(command.Actor); err != nil {
-		return View{}, err
-	}
-	if err := requireProjectScope(command.Scope); err != nil {
+	if err := authorize.CheckProjectActor(command.Actor, command.Scope); err != nil {
 		return View{}, err
 	}
 	if !command.Actor.Scope.Contains(command.Scope) {
@@ -470,7 +323,7 @@ func (s *Service) Inspect(ctx context.Context, command InspectCommand) (View, er
 	if err := s.confirmAuthority(ctx, op, command.Scope, command.Actor.ID); err != nil {
 		return View{}, err
 	}
-	view, err := s.reader.Inspect(ctx, command.Scope, command.ExecutionID)
+	view, err := s.config.Reader.Inspect(ctx, command.Scope, command.ExecutionID)
 	if err != nil {
 		return View{}, err
 	}
@@ -486,23 +339,20 @@ func (s *Service) Inspect(ctx context.Context, command InspectCommand) (View, er
 // List reads one scoped execution page and refuses any row that escapes the
 // caller's verified scope.
 func (s *Service) List(ctx context.Context, command ListCommand) (Page, error) {
-	if err := checkActor(command.Actor); err != nil {
-		return Page{}, err
-	}
-	if err := requireProjectScope(command.Scope); err != nil {
+	if err := authorize.CheckProjectActor(command.Actor, command.Scope); err != nil {
 		return Page{}, err
 	}
 	if !command.Actor.Scope.Contains(command.Scope) {
 		return Page{}, fault.New(fault.Forbidden, "execution list scope is outside the actor scope")
 	}
-	op, err := s.authorizeOperation(ctx, command.Actor, operationList, command.Scope)
+	op, err := authorize.CheckOperation(ctx, s.config.Authorizer, command.Actor, operationList, command.Scope)
 	if err != nil {
 		return Page{}, err
 	}
 	if err := s.confirmAuthority(ctx, op, command.Scope, command.Actor.ID); err != nil {
 		return Page{}, err
 	}
-	page, err := s.reader.List(ctx, command.Scope, command.Filter)
+	page, err := s.config.Reader.List(ctx, command.Scope, command.Filter)
 	if err != nil {
 		return Page{}, err
 	}
@@ -532,24 +382,21 @@ func convergedTransition(current engine.Execution, actionID id.ActionID) Transit
 // Cancel commits one explicit cancellation. It never fabricates stop evidence:
 // the reducer requests the stop and records cleanup progress.
 func (s *Service) Cancel(ctx context.Context, command CancelCommand) (TransitionResult, error) {
-	if err := checkActor(command.Actor); err != nil {
-		return TransitionResult{}, err
-	}
-	if err := requireProjectScope(command.Scope); err != nil {
+	if err := authorize.CheckProjectActor(command.Actor, command.Scope); err != nil {
 		return TransitionResult{}, err
 	}
 	if !command.Actor.Scope.Contains(command.Scope) {
 		return TransitionResult{}, fault.New(fault.Forbidden, "execution cancel scope is outside the actor scope")
 	}
-	op, err := s.authorizeOperation(ctx, command.Actor, operationCancel, command.Scope)
+	op, err := authorize.CheckOperation(ctx, s.config.Authorizer, command.Actor, operationCancel, command.Scope)
 	if err != nil {
 		return TransitionResult{}, err
 	}
-	current, err := s.state.Load(ctx, command.Scope, command.ExecutionID)
+	current, err := s.config.State.Load(ctx, command.Scope, command.ExecutionID)
 	if err != nil {
 		return TransitionResult{}, err
 	}
-	at := s.clock.Now()
+	at := s.config.Clock.Now()
 	_, commit, err := flow.Reduce(current, flow.CancelFact{
 		ExecutionID: command.ExecutionID,
 		Reason:      flow.CancelRequested,
@@ -569,18 +416,14 @@ func (s *Service) Cancel(ctx context.Context, command CancelCommand) (Transition
 			fmt.Sprintf("execution %q is at version %d, expected %d", command.ExecutionID, current.Version, command.ExpectedExecutionVersion),
 		)
 	}
-	record, err := s.buildReceipt(
+	record, audit, err := event.CommandRecords(s.config.IDs,
 		command.Scope, command.Actor.ID, string(op.Name), command.CallerKey,
-		command.Content, at, command.ExecutionID, nil,
-	)
+		command.Content, at, nil)
 	if err != nil {
 		return TransitionResult{}, err
 	}
-	audit, err := s.buildAudit(command.Scope, command.Actor.ID, string(op.Name), at)
-	if err != nil {
-		return TransitionResult{}, err
-	}
-	envelope, err := s.buildEvent(
+	record.ExecutionID = command.ExecutionID
+	envelope, err := event.ShellEvent(s.config.IDs,
 		event.TypeExecutionCancelled, command.Scope, string(command.ExecutionID),
 		current.Version+1, command.Actor.ID, at,
 	)
@@ -610,18 +453,15 @@ func (s *Service) Cancel(ctx context.Context, command CancelCommand) (Transition
 		Authority: authorityReads(
 			op, command.Scope, command.Actor.ID, string(command.ExecutionID), "", current.Version,
 		),
-		PostCommit: []event.PostCommitEffect{publishEffect()},
+		PostCommit: []event.PostCommitEffect{event.PublishEffect()},
 	}
-	return s.transitions.Transition(ctx, unit)
+	return s.config.Transitions.Transition(ctx, unit)
 }
 
 // StageOutputs stages container output values for the exact current action.
 // Staging never promotes values; only a runtime-confirmed settlement does.
 func (s *Service) StageOutputs(ctx context.Context, command OutputsCommand) (TransitionResult, error) {
-	if err := checkActor(command.Actor); err != nil {
-		return TransitionResult{}, err
-	}
-	if err := requireProjectScope(command.Scope); err != nil {
+	if err := authorize.CheckProjectActor(command.Actor, command.Scope); err != nil {
 		return TransitionResult{}, err
 	}
 	if !command.Actor.Scope.Contains(command.Scope) {
@@ -634,14 +474,14 @@ func (s *Service) StageOutputs(ctx context.Context, command OutputsCommand) (Tra
 	if err != nil {
 		return TransitionResult{}, err
 	}
-	current, err := s.state.Load(ctx, command.Scope, command.ExecutionID)
+	current, err := s.config.State.Load(ctx, command.Scope, command.ExecutionID)
 	if err != nil {
 		return TransitionResult{}, err
 	}
 	if current.ActionIndex(command.ActionID) < 0 {
 		return TransitionResult{}, fault.New(fault.InvalidInput, fmt.Sprintf("action %q is not part of the execution", command.ActionID))
 	}
-	at := s.clock.Now()
+	at := s.config.Clock.Now()
 	_, commit, err := flow.Reduce(current, flow.OutputFact{
 		ExecutionID: command.ExecutionID,
 		ActionID:    command.ActionID,
@@ -670,18 +510,14 @@ func (s *Service) StageOutputs(ctx context.Context, command OutputsCommand) (Tra
 		}
 		content = receipt.Content{MediaType: "application/json", Bytes: encoded}
 	}
-	record, err := s.buildReceipt(
+	record, audit, err := event.CommandRecords(s.config.IDs,
 		command.Scope, command.Actor.ID, string(op.Name), command.CallerKey,
-		content, at, command.ExecutionID, nil,
-	)
+		content, at, nil)
 	if err != nil {
 		return TransitionResult{}, err
 	}
-	audit, err := s.buildAudit(command.Scope, command.Actor.ID, string(op.Name), at)
-	if err != nil {
-		return TransitionResult{}, err
-	}
-	envelope, err := s.buildEvent(
+	record.ExecutionID = command.ExecutionID
+	envelope, err := event.ShellEvent(s.config.IDs,
 		event.TypeActionTransition, command.Scope, string(command.ExecutionID),
 		current.Version+1, command.Actor.ID, at,
 	)
@@ -714,7 +550,7 @@ func (s *Service) StageOutputs(ctx context.Context, command OutputsCommand) (Tra
 			op, command.Scope, command.Actor.ID,
 			string(command.ExecutionID), string(command.ActionID), current.Version,
 		),
-		PostCommit: []event.PostCommitEffect{publishEffect()},
+		PostCommit: []event.PostCommitEffect{event.PublishEffect()},
 	}
-	return s.transitions.Transition(ctx, unit)
+	return s.config.Transitions.Transition(ctx, unit)
 }

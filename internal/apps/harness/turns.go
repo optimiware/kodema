@@ -158,6 +158,9 @@ func BuildDisposableTurnPrompt(
 			if p.WorkCommit != "" {
 				b.WriteString("- Pinned Commit: " + p.WorkCommit + "\n")
 			}
+			if pin := p.Pin(); pin != nil {
+				b.WriteString("- Detached checkout: " + pin.CheckoutCommit + "\n")
+			}
 			if p.PlanRef != "" {
 				b.WriteString(fmt.Sprintf("- Plan Ref: %s (revision %d)\n", p.PlanRef, p.PlanRevision))
 			}
@@ -355,11 +358,6 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 		return unsupportedErr
 	}
 
-	// 2. On first claim (attempt 0), resolve & pin WorkCommit from the turn's
-	// repository/work_ref before calling turn.claim so reclaims observe the
-	// exact same immutable commit SHA.
-	claimPinned := a.resolvePinnedContextForFirstClaim(turnCtx, scanned.TurnID)
-
 	// 3. Claim the turn with a worker-generated 32-byte claim_nonce and a
 	// deterministic idempotency key derived from it so a lost HTTP response can
 	// safely retry turn.claim without fencing or incrementing attempt.
@@ -367,7 +365,7 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 	if err != nil {
 		return err
 	}
-	claimed, err := a.claimDisposableTurnWithRetry(turnCtx, scanned.TurnID, claimNonce, claimPinned)
+	claimed, err := a.claimDisposableTurnWithRetry(turnCtx, scanned.TurnID, claimNonce)
 	if err != nil {
 		if isTurnFencedError(err) {
 			return nil
@@ -375,6 +373,13 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 		return err
 	}
 	turnView := claimed.Turn
+	if turnView.TurnID != scanned.TurnID || turnView.ThreadID != scanned.ThreadID || turnView.ServiceID != string(a.serviceID) || turnView.State != api.TurnStateRunning {
+		return errors.New("turn claim identity mismatch")
+	}
+	var pin *api.CodingPin
+	if turnView.PinnedContext != nil {
+		pin = turnView.PinnedContext.Pin()
+	}
 	claimToken := claimed.ClaimToken
 	attempt := turnView.Attempt
 
@@ -459,6 +464,13 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 	// at pinned WorkCommit when a repository is attached, or repository-free
 	// empty workspace for plain chat) and clean up ephemeral dirs on finish.
 	roWS, roWorkdir, cleanupRO, roErr := a.prepareDisposableReadOnlyWorkspace(runCtx, turnView)
+	var restored string
+	if roErr == nil && pin != nil {
+		restored, roErr = a.codingContext(runCtx, pin, nil, nil)
+		if roErr != nil {
+			cleanupRO()
+		}
+	}
 	if roErr != nil {
 		if runCtx.Err() != nil {
 			return nil
@@ -503,23 +515,29 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 		}
 	}
 
-	// 7. Read thread metadata and bounded room frames strictly up to turn.FrameID.
+	// Bound turns restore the initiating prompt and its admission, never
+	// mutable room content which might have changed while queued.
 	var threadTitle, threadDesc string
-	if taskInfo, readErr := a.readTask(runCtx, turnView.ThreadID); readErr == nil {
-		threadTitle = taskInfo.Title
-		threadDesc = taskInfo.Description
-	}
 	var roomFrames []api.ThreadFrame
-	if a.thread != nil {
-		roomFrames = a.readThreadFramesSnapshot(runCtx, turnView.ThreadID)
+	if pin == nil {
+		if taskInfo, readErr := a.readTask(runCtx, turnView.ThreadID); readErr == nil {
+			threadTitle = taskInfo.Title
+			threadDesc = taskInfo.Description
+		}
+		if a.thread != nil {
+			roomFrames = a.readThreadFramesSnapshot(runCtx, turnView.ThreadID)
+		}
 	}
 	prompt := BuildDisposableTurnPrompt(turnView, threadTitle, threadDesc, roomFrames)
+	if pin != nil {
+		prompt = RedactSecrets(prompt + restored)
+	}
 
 	// 8. Isolated read-only session namespace (never shares writable execution
 	// session or another service's session; fresh policy or attempt > 1 forces fresh!).
 	sessionStoreKey := readOnlySessionKey(string(a.serviceID), turnView.ThreadID)
 	var sessionID string
-	freshSession := turnView.SessionPolicy == "fresh" || attempt > 1
+	freshSession := pin != nil || turnView.SessionPolicy == "fresh" || attempt > 1
 	if !freshSession && a.store != nil {
 		if st, found, stErr := a.store.LoadTask(runCtx, a.tenant, a.project, sessionStoreKey); stErr == nil && found && !st.NeedsFreshSession && strings.TrimSpace(st.SessionID) != "" {
 			sessionID = strings.TrimSpace(st.SessionID)
@@ -642,6 +660,7 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 		roSessionTitle = fmt.Sprintf("kodema:ro:%s %s", turnView.ThreadID, strings.TrimSpace(threadTitle))
 	}
 	turnReq := TurnRequest{
+		CheckoutCommit:      roWS.PinnedCommit(),
 		ThreadID:            turnView.ThreadID,
 		Mode:                turnMode,
 		ReadOnly:            true,
@@ -727,7 +746,7 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 			failCode = "budget_exceeded"
 			retryable = false
 			failReason = "LLM budget exceeded for this turn or thread"
-			if finalSessionID != "" && a.store != nil {
+			if pin == nil && finalSessionID != "" && a.store != nil {
 				_ = a.store.SaveTask(context.WithoutCancel(turnCtx), ThreadState{
 					TenantID:          a.tenant,
 					ProjectID:         a.project,
@@ -756,7 +775,7 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 	}
 
 	// Save isolated read-only session ID for future reuse turns.
-	if finalSessionID != "" && a.store != nil {
+	if pin == nil && finalSessionID != "" && a.store != nil {
 		if saveErr := a.store.SaveTask(context.WithoutCancel(turnCtx), ThreadState{
 			TenantID:  a.tenant,
 			ProjectID: a.project,
@@ -780,19 +799,32 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 	if replyBody == "" {
 		replyBody = "(no response text)"
 	}
-	replyBody = truncateUTF8(replyBody, api.ThreadMaxBodyBytes)
-
-	_, compErr := servicekit.InvokePublicOperation(context.WithoutCancel(turnCtx), a.handler, OperationTurnComplete, api.TurnCompleteRequest{
+	complete := api.TurnCompleteRequest{
 		TurnID:        turnView.TurnID,
 		Attempt:       attempt,
 		ClaimToken:    claimToken,
-		Body:          replyBody,
+		Body:          truncateUTF8(replyBody, api.ThreadMaxBodyBytes),
 		ToolSummaries: summaries,
 		SessionID:     finalSessionID,
 		DurationMS:    metrics.DurationMs,
 		ToolCount:     metrics.ToolCount,
 		CommandCount:  metrics.CommandCount,
-	}, nil, "")
+	}
+	if pin != nil && turnView.Mode == "plan" && strings.TrimSpace(resp.Text) != "" {
+		proposal, err := a.kvPut(runCtx, []byte(boundedCodingText(replyBody, maxCodingDocumentBytes)), "text/markdown; charset=utf-8")
+		if err != nil {
+			if runCtx.Err() != nil {
+				return nil
+			}
+			_, failErr := servicekit.InvokePublicOperation(runCtx, a.handler, OperationTurnFail, api.TurnFailRequest{
+				TurnID: turnView.TurnID, Attempt: attempt, ClaimToken: claimToken, Code: "plan_error", Reason: "could not store plan proposal", Retryable: false,
+			}, nil, "")
+			return failErr
+		}
+		complete.PlanRef = proposal.Key
+		complete.ExpectedPlanRevision = &pin.PlanRevision
+	}
+	_, compErr := servicekit.InvokePublicOperation(runCtx, a.handler, OperationTurnComplete, complete, nil, "")
 	if compErr != nil {
 		if isTurnFencedError(compErr) {
 			// Fenced by cancel/reclaim/deadline: discard late output cleanly.
@@ -806,12 +838,10 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 func (a *Adapter) claimDisposableTurnWithRetry(
 	ctx context.Context,
 	turnID, claimNonce string,
-	pinned *api.TurnPinnedContext,
 ) (api.TurnClaimResult, error) {
 	req := api.TurnClaimRequest{
-		TurnID:        turnID,
-		ClaimNonce:    claimNonce,
-		PinnedContext: pinned,
+		TurnID:     turnID,
+		ClaimNonce: claimNonce,
 	}
 	idemKey := claimIdempotencyKey(turnID, claimNonce)
 	var lastErr error
@@ -841,51 +871,6 @@ func (a *Adapter) claimDisposableTurnWithRetry(
 	return api.TurnClaimResult{}, lastErr
 }
 
-func (a *Adapter) resolvePinnedContextForFirstClaim(ctx context.Context, turnID string) *api.TurnPinnedContext {
-	roMgr, ok := a.worktrees.(ReadOnlyWorktreeManager)
-	if !ok || roMgr == nil {
-		return nil
-	}
-	raw, err := servicekit.InvokePublicOperation(ctx, a.handler, OperationTurnRead, api.TurnReadRequest{
-		TurnID: turnID,
-	}, nil, "")
-	if err != nil {
-		return nil
-	}
-	readRes, ok := raw.(api.TurnReadResult)
-	if !ok || readRes.Turn.Attempt != 0 || readRes.Turn.PinnedContext == nil {
-		return nil
-	}
-	pinned := *readRes.Turn.PinnedContext
-	repo := strings.TrimSpace(pinned.Repository)
-	if repo == "" || strings.TrimSpace(pinned.WorkCommit) != "" {
-		return nil
-	}
-	sha, err := resolveReadOnlyWorkCommit(ctx, roMgr, repo, pinned.WorkRef)
-	if err != nil || sha == "" {
-		return nil
-	}
-	pinned.WorkCommit = sha
-	return &pinned
-}
-
-func resolveReadOnlyWorkCommit(ctx context.Context, roMgr ReadOnlyWorktreeManager, repo, workRef string) (string, error) {
-	ref := strings.TrimSpace(workRef)
-	if ref == "" {
-		ref = DefaultBaseRef
-	}
-	sha, err := roMgr.ResolveRef(ctx, repo, ref)
-	if err == nil && sha != "" {
-		return sha, nil
-	}
-	if ref != DefaultBaseRef && errors.Is(err, ErrBaseRefUnborn) {
-		if fallbackSHA, fbErr := roMgr.ResolveRef(ctx, repo, DefaultBaseRef); fbErr == nil && fallbackSHA != "" {
-			return fallbackSHA, nil
-		}
-	}
-	return "", err
-}
-
 func (a *Adapter) prepareDisposableReadOnlyWorkspace(
 	ctx context.Context,
 	turnView api.TurnView,
@@ -897,28 +882,46 @@ func (a *Adapter) prepareDisposableReadOnlyWorkspace(
 		}
 	}
 
-	var repo, workRef, pinnedCommit string
+	var repo, pinnedCommit string
 	if turnView.PinnedContext != nil {
+		if pin := turnView.PinnedContext.Pin(); pin != nil {
+			if DriverReadOnlyPolicy(a.driver.Name()) != ReadOnlyPolicyConfinedTools {
+				return nil, "", cleanup, fmt.Errorf("%w: repository tools unavailable", ErrNonTransientTurn)
+			}
+			origins, err := a.codingOrigins(ctx, pin)
+			if err != nil {
+				return nil, "", cleanup, err
+			}
+			manager, err := a.pinnedManager(origins, pin.Repository)
+			if err != nil {
+				return nil, "", cleanup, err
+			}
+			checkout, err := manager.PrepareReadOnly(ctx, pin.Repository, pin.CheckoutCommit, turnView.TurnID)
+			if err != nil {
+				return nil, "", cleanup, err
+			}
+			cleanups = append(cleanups, func() { _ = checkout.Cleanup() })
+			ws, err := NewReadOnlyWorkspace(checkout.Dir, pin.CheckoutCommit)
+			if err != nil {
+				cleanup()
+				return nil, "", cleanup, err
+			}
+			return ws, ws.Dir(), cleanup, nil
+		}
 		repo = strings.TrimSpace(turnView.PinnedContext.Repository)
-		workRef = strings.TrimSpace(turnView.PinnedContext.WorkRef)
 		pinnedCommit = strings.TrimSpace(turnView.PinnedContext.WorkCommit)
 	}
 
 	var roWS *ReadOnlyWorkspace
 	var roWorkdir string
 	if repo != "" {
+		if !isValidCommitSHA(pinnedCommit) {
+			return nil, "", cleanup, fmt.Errorf("%w: missing admitted checkout; resubmit the turn", ErrNonTransientTurn)
+		}
 		if roMgr, ok := a.worktrees.(ReadOnlyWorktreeManager); ok && roMgr != nil {
-			commitToPin := pinnedCommit
-			if commitToPin == "" {
-				resolved, err := resolveReadOnlyWorkCommit(ctx, roMgr, repo, workRef)
-				if err != nil {
-					return nil, "", cleanup, fmt.Errorf("resolve read-only commit for %s: %w", repo, err)
-				}
-				commitToPin = resolved
-			}
-			checkout, err := roMgr.PrepareReadOnly(ctx, repo, commitToPin, turnView.TurnID)
+			checkout, err := roMgr.PrepareReadOnly(ctx, repo, pinnedCommit, turnView.TurnID)
 			if err != nil {
-				return nil, "", cleanup, fmt.Errorf("prepare pinned read-only checkout for %s@%s: %w", repo, commitToPin, err)
+				return nil, "", cleanup, fmt.Errorf("prepare pinned read-only checkout for %s@%s: %w", repo, pinnedCommit, err)
 			}
 			if checkout.Cleanup != nil {
 				cleanups = append(cleanups, func() { _ = checkout.Cleanup() })

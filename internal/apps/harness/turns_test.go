@@ -335,21 +335,6 @@ func (h *turnTestHandler) Invoke(_ context.Context, inv api.Invocation) (api.Res
 		if !ok {
 			return api.Result{}, &api.Error{Code: api.CodeNotFound, Message: "turn not found"}
 		}
-		if tv.Attempt == 0 && req.PinnedContext != nil {
-			merged := *req.PinnedContext
-			if tv.PinnedContext != nil {
-				if tv.PinnedContext.Repository != "" {
-					merged.Repository = tv.PinnedContext.Repository
-				}
-				if tv.PinnedContext.WorkRef != "" {
-					merged.WorkRef = tv.PinnedContext.WorkRef
-				}
-				if tv.PinnedContext.WorkCommit != "" {
-					merged.WorkCommit = tv.PinnedContext.WorkCommit
-				}
-			}
-			tv.PinnedContext = &merged
-		}
 		tv.Attempt++
 		tv.State = api.TurnStateRunning
 		h.turns[req.TurnID] = tv
@@ -651,7 +636,7 @@ func TestDisposableTurnPinnedReadOnlyWorkspaceAndMCPConcurrentWriterAdvance(t *t
 		PinnedContext: &api.TurnPinnedContext{
 			Repository: "acme/app",
 			WorkRef:    "refs/heads/work/thr-pin-1",
-			// Intentionally empty WorkCommit so first claim resolves & pins commit1SHA!
+			WorkCommit: commit1SHA, // frozen before the worker claims the turn
 		},
 		State:     api.TurnStateQueued,
 		Version:   1,
@@ -784,15 +769,12 @@ func TestDisposableTurnPinnedReadOnlyWorkspaceAndMCPConcurrentWriterAdvance(t *t
 		t.Fatalf("RunOnce: %v", err)
 	}
 
-	// Verify first claim resolved & pinned WorkCommit and supplied deterministic IdempotencyKey!
+	// The claim carries only the turn identity and retry nonce.
 	h.mu.Lock()
 	if len(h.claimCalls) != 1 {
 		t.Fatalf("claimCalls = %d; want 1", len(h.claimCalls))
 	}
 	cc := h.claimCalls[0]
-	if cc.Req.PinnedContext == nil || cc.Req.PinnedContext.WorkCommit != commit1SHA {
-		t.Fatalf("claim PinnedContext = %+v; want WorkCommit=%s", cc.Req.PinnedContext, commit1SHA)
-	}
 	if cc.IdemKey != claimIdempotencyKey("turn-pin-1", cc.Req.ClaimNonce) {
 		t.Fatalf("claim IdemKey = %q; want deterministic key from nonce", cc.IdemKey)
 	}
@@ -807,6 +789,88 @@ func TestDisposableTurnPinnedReadOnlyWorkspaceAndMCPConcurrentWriterAdvance(t *t
 	}
 	if _, err := os.Stat(observedRODir); !os.IsNotExist(err) {
 		t.Fatalf("ephemeral read-only checkout %q was not cleaned up (stat err=%v)", observedRODir, err)
+	}
+}
+
+func TestCodingExploreClaimReclaimAndPlanCAS(t *testing.T) {
+	f := newCodingFixture(t)
+	h := newTurnTestHandler()
+	f.turns = h
+	now := time.Now().UTC()
+	w := f.w
+	h.turns["turn1"] = api.TurnView{
+		TurnID: "turn1", ThreadID: "t1", ServiceID: "coder", InvokedBy: "alice", FrameID: "frame1",
+		Mode: "plan", SessionPolicy: "reuse", Prompt: "Plan the change", State: api.TurnStateQueued, Version: 1, CreatedAt: now, UpdatedAt: now, Deadline: now.Add(time.Minute),
+		PinnedContext: &api.TurnPinnedContext{CodingRevision: w.CodingRevision, Repository: w.Repository, RepositoryResourceID: w.RepositoryResourceID, WorkRef: w.WorkRef},
+	}
+	h.inbox = []api.InboxItem{{Kind: TurnInboxKind, TurnID: "turn1", ThreadID: "t1", Assignment: "service/coder", Version: 1, At: now.Add(time.Minute)}}
+	// The writer advances before the first claim. The admitted ref was unborn.
+	gitTest(t, f.seed, "push", "origin", "HEAD:"+w.WorkRef)
+	tip := gitTest(t, f.remote, "rev-parse", w.WorkRef)
+	var dirs []string
+	drv := &fakeDriver{name: "claude", fn: func(ctx context.Context, r TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+		if !r.ReadOnly || !r.FreshSession || r.SessionID != "" || r.ReadOnlyWorkspace.PinnedCommit() != w.BaseCommit || gitTest(t, r.Workdir, "rev-parse", "HEAD") != w.BaseCommit || len(r.MCPServers) != 1 || !r.MCPServers[ReadOnlyMCPServerName].Enabled {
+			t.Fatal("wrong Explore workspace or permissions")
+		}
+		dirs = append(dirs, r.Workdir)
+		return TurnResult{SessionID: "readonly", Text: "proposed plan"}, nil
+	}}
+	a := f.adapter(t, drv)
+	a.executionMode = ExecutionModeSandbox
+	for i := 0; i < 2; i++ {
+		if err := a.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if len(h.completeCalls) != i+1 {
+			t.Fatalf("claim or completion %+v failures %+v", h.claimCalls, h.failCalls)
+		}
+		c := h.completeCalls[i]
+		if c.Attempt != i+1 || c.ExpectedPlanRevision == nil || *c.ExpectedPlanRevision != 0 || string(f.kvStore[c.PlanRef]) != "proposed plan" {
+			t.Fatalf("bad CAS %+v", c)
+		}
+		if _, err := os.Stat(dirs[i]); !os.IsNotExist(err) {
+			t.Fatal("checkout leaked")
+		}
+		tv := h.turns["turn1"]
+		tv.State = api.TurnStateRunning
+		h.turns["turn1"] = tv
+	}
+	if len(h.threadReadCalls) != 0 || dirs[0] == dirs[1] || gitTest(t, f.remote, "rev-parse", w.WorkRef) != tip {
+		t.Fatal("checkout shared or branch mutated")
+	}
+	// Lose the claim while the driver is running. Even a late successful
+	// response cannot select a plan or keep its checkout.
+	a.turnHeartbeatInterval = time.Millisecond
+	entered := make(chan struct{})
+	h.onHeartbeat = func(req api.TurnHeartbeatRequest) (api.TurnHeartbeatResult, error) {
+		select {
+		case <-entered:
+			return api.TurnHeartbeatResult{}, &api.Error{Code: api.CodeVersionConflict, Message: "reclaimed"}
+		default:
+			return api.TurnHeartbeatResult{Turn: h.turns["turn1"]}, nil
+		}
+	}
+	var cancelledDir string
+	drv.fn = func(ctx context.Context, r TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+		cancelledDir = r.Workdir
+		close(entered)
+		<-ctx.Done()
+		return TurnResult{Text: "late proposal"}, nil
+	}
+	if err := a.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cancelledDir); cancelledDir == "" || !os.IsNotExist(err) || len(h.completeCalls) != 2 || len(f.kvPuts) != 2 {
+		t.Fatal("fenced claim leaked workspace or selected a plan")
+	}
+	h.onHeartbeat = nil
+	a.turnHeartbeatInterval = defaultTurnHeartbeatInterval
+	a.worktrees = nil
+	if err := a.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.failCalls) != 1 || h.failCalls[0].Retryable || len(dirs) != 2 {
+		t.Fatal("missing pinned capability did not fail closed")
 	}
 }
 

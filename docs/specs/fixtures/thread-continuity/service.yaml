@@ -1,0 +1,30 @@
+writes_work_ref: true
+settles_thread: false
+inputs:
+  - {key: repo, from: thread.repository, required: true}
+  - {key: resource_id, from: thread.repository_resource_id, required: true}
+  - {key: checkout, from: thread.checkout_commit, required: true}
+  - {key: previous, from: thread.work_commit}
+  - {key: branch, from: thread.work_ref, required: true}
+  - {key: revision, from: thread.work_revision, required: true}
+  - {key: unborn, from: thread.work_ref_unborn, required: true}
+actions:
+  - name: implement
+    request: service/agent-a
+    timeout: 30m
+    subject:
+      mode: implement
+      repository: {from: inputs.repo}
+      resource: {from: inputs.resource_id}
+      checkout_commit: {from: inputs.checkout}
+      work_commit: {from: inputs.previous}
+      work_ref: {from: inputs.branch}
+      work_revision: {from: inputs.revision}
+      work_ref_unborn: {from: inputs.unborn}
+    outputs: [candidate, summary_key]
+    publishes_revision: {commit: candidate, summary: summary_key}
+  - name: test
+    checks_revision: {from: implement.outputs.candidate}
+    image: registry.example.com/check:1
+    commands:
+      - test-exact "$(cat /kodema/outputs/implement/candidate)"

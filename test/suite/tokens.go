@@ -114,11 +114,12 @@ type StageTokens struct {
 var stagePersonaFiles = map[string]string{
 	"admin":    "Q01_ADMIN_TOKEN_FILE",
 	"engineer": "Q01_ENGINEER_TOKEN_FILE",
+	"bob":      "Q01_BOB_TOKEN_FILE",
 	"reviewer": "Q01_REVIEWER_TOKEN_FILE",
 	"operator": "Q01_OPERATOR_TOKEN_FILE",
 }
 
-// OpenStageTokens prepares the token files of a stage run. The four persona
+// OpenStageTokens prepares the token files of a stage run. The five persona
 // files come from the environment (the stage runner acquired them). When
 // Q02_SECOND_ADMIN_PERSONA names the second tenant's administrator and no
 // token value was exported for it, its token is acquired now into a private

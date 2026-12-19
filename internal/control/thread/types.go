@@ -12,8 +12,11 @@ package thread
 import (
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/event"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/request"
@@ -85,8 +88,19 @@ type Continuation struct {
 	PipelineID      pipeline.PipelineID    `json:"pipeline_id"`
 	Hash            [32]byte               `json:"yaml_sha256"`
 	Initiator       id.PrincipalID         `json:"initiator"`
+	InitiatorKind   identity.PrincipalKind `json:"initiator_kind,omitempty"`
 	Inputs          map[id.InputKey]string `json:"inputs"`
 	CompletesThread *bool                  `json:"completes_thread,omitempty"`
+	Intent          string                 `json:"intent,omitempty"`
+	AgentServiceID  string                 `json:"agent_service_id,omitempty"`
+	Instruction     string                 `json:"instruction,omitempty"`
+	References      []string               `json:"references,omitempty"`
+	InputBindings   map[id.InputKey]string `json:"input_bindings,omitempty"`
+	Pin             *api.CodingPin         `json:"pin,omitempty"`
+}
+
+func (c Continuation) hasStarter() bool {
+	return id.Valid(string(c.Initiator)) && (c.InitiatorKind == identity.KindHuman || c.InitiatorKind == identity.KindService)
 }
 
 // AdmittedAction is one resolved action row admitted with an execution. It is
@@ -105,36 +119,36 @@ type ThreadArchiveStage struct {
 
 // Thread is one conversation and its lifecycle state.
 type Thread struct {
-	ID                   id.ThreadID            `json:"id"`
-	ParentID             id.ThreadID            `json:"parent_id,omitempty"`
-	Scope                tenancy.Scope          `json:"scope"`
-	Title                string                 `json:"title"`
-	Description          string                 `json:"description,omitempty"`
-	Metadata             map[string]string      `json:"metadata,omitempty"`
-	Messages             []Message              `json:"messages,omitempty"`
-	ThreadArchiveRefs    []ThreadArchiveStage   `json:"thread_archive_refs,omitempty"`
-	ContentVersion       uint64                 `json:"content_version"`
-	LifecycleVersion     uint64                 `json:"lifecycle_version"`
-	State                State                  `json:"state"`
-	SelectedPipeline     pipeline.PipelineID    `json:"selected_pipeline,omitempty"`
-	Inputs               map[id.InputKey]string `json:"inputs,omitempty"`
-	Initiator            id.PrincipalID         `json:"initiator"`
-	ExecutionHistory     []id.ExecutionID       `json:"execution_history,omitempty"`
-	CurrentExecution     id.ExecutionID         `json:"current_execution,omitempty"`
-	WriterExecutionID    id.ExecutionID         `json:"writer_execution_id,omitempty"`
-	SettledAt            *time.Time             `json:"settled_at,omitempty"`
-	SettledReason        string                 `json:"settled_reason,omitempty"`
-	LastActivityAt       *time.Time             `json:"last_activity_at,omitempty"`
-	PurgedAt             *time.Time             `json:"purged_at,omitempty"`
-	TopicKind            string                 `json:"topic_kind,omitempty"`
-	TopicKey             string                 `json:"topic_key,omitempty"`
-	RepositoryResourceID string                 `json:"repository_resource_id,omitempty"`
-	WorkRef              string                 `json:"work_ref,omitempty"`
-	PlanRef              string                 `json:"plan_ref,omitempty"`
-	PlanRevision         uint64                 `json:"plan_revision,omitempty"`
-	SummaryRef           string                 `json:"summary_ref,omitempty"`
-	Question             *Question              `json:"question,omitempty"`
+	evidence          Evidence               // populated only on authorized reads; never persisted
+	ID                id.ThreadID            `json:"id"`
+	ParentID          id.ThreadID            `json:"parent_id,omitempty"`
+	Scope             tenancy.Scope          `json:"scope"`
+	Title             string                 `json:"title"`
+	Description       string                 `json:"description,omitempty"`
+	Metadata          map[string]string      `json:"metadata,omitempty"`
+	Messages          []Message              `json:"messages,omitempty"`
+	ThreadArchiveRefs []ThreadArchiveStage   `json:"thread_archive_refs,omitempty"`
+	ContentVersion    uint64                 `json:"content_version"`
+	LifecycleVersion  uint64                 `json:"lifecycle_version"`
+	State             State                  `json:"state"`
+	SelectedPipeline  pipeline.PipelineID    `json:"selected_pipeline,omitempty"`
+	Inputs            map[id.InputKey]string `json:"inputs,omitempty"`
+	Initiator         id.PrincipalID         `json:"initiator"`
+	ExecutionHistory  []id.ExecutionID       `json:"execution_history,omitempty"`
+	CurrentExecution  id.ExecutionID         `json:"current_execution,omitempty"`
+	WriterExecutionID id.ExecutionID         `json:"writer_execution_id,omitempty"`
+	SettledAt         *time.Time             `json:"settled_at,omitempty"`
+	SettledReason     string                 `json:"settled_reason,omitempty"`
+	LastActivityAt    *time.Time             `json:"last_activity_at,omitempty"`
+	PurgedAt          *time.Time             `json:"purged_at,omitempty"`
+	TopicKind         string                 `json:"topic_kind,omitempty"`
+	TopicKey          string                 `json:"topic_key,omitempty"`
+	coding.Pin
+	Question *Question `json:"question,omitempty"`
 }
+
+// ReadEvidence returns the derived projection, separate from thread state.
+func (t Thread) ReadEvidence() Evidence { return t.evidence }
 
 // StartUnit is the complete atomic start/admission commit unit. It carries the
 // task and pipeline versions, the admitted snapshot, the resolved pipeline and
@@ -148,6 +162,8 @@ type Thread struct {
 // to supersede a nonterminal predecessor execution atomically with queuing the
 // replacement execution.
 type StartUnit struct {
+	InitiatorKind            identity.PrincipalKind    `json:"initiator_kind,omitempty"`
+	Guard                    AdmissionGuard            `json:"-"`
 	ObservedCurrent          id.ExecutionID            `json:"observed_current,omitempty"`
 	ObservedState            engine.ExecutionState     `json:"observed_state,omitempty"`
 	Owner                    tenancy.Scope             `json:"owner"`
@@ -184,13 +200,8 @@ type StartResult struct {
 	Replayed            bool           `json:"replayed"`
 }
 
-// RestartResult is the committed restart result.
-type RestartResult struct {
-	ExecutionID         id.ExecutionID `json:"execution_id"`
-	SupersededExecution id.ExecutionID `json:"superseded_execution,omitempty"`
-	LifecycleVersion    uint64         `json:"lifecycle_version"`
-	Replayed            bool           `json:"replayed"`
-}
+// Restart uses the same receipt as start, including any superseded writer.
+type RestartResult = StartResult
 
 // AskUnit is the complete atomic conversation-handoff commit unit. It appends
 // the question, marks the task waiting, cancels the nonterminal execution,
@@ -201,6 +212,7 @@ type RestartResult struct {
 // its current execution is already terminal: a terminal predecessor row is
 // preserved, never rewritten.
 type AskUnit struct {
+	Guard                    AdmissionGuard            `json:"-"`
 	Selection                *Continuation             `json:"selection,omitempty"`
 	DefinitionVersion        uint64                    `json:"definition_version,omitempty"`
 	SourceExecution          id.ExecutionID            `json:"source_execution,omitempty"`
@@ -234,6 +246,10 @@ type AskResult struct {
 // conversation snapshot and resolved action rows, after rechecking the
 // initiator's current start authority.
 type ReplyUnit struct {
+	InitiatorKind            identity.PrincipalKind    `json:"initiator_kind,omitempty"`
+	RespondentVersion        uint64                    `json:"-"`
+	RespondentScope          tenancy.Scope             `json:"-"`
+	Guard                    AdmissionGuard            `json:"-"`
 	Owner                    tenancy.Scope             `json:"owner"`
 	ThreadID                 id.ThreadID               `json:"thread_id"`
 	PipelineID               pipeline.PipelineID       `json:"pipeline_id"`

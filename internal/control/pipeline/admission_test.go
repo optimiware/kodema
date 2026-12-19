@@ -212,6 +212,37 @@ func TestAdmissionInlineTaskFree(t *testing.T) {
 	}
 }
 
+func TestGenericWorkOrderDoesNotPromoteOrdinaryInputs(t *testing.T) {
+	admission := newAdmission(t, &fakeResolver{}, nil)
+	req := pipeline.AdmitRequest{
+		Scope: projectScope("tenant-a", "project-a"), DefaultTimeout: time.Minute,
+		Definition: pipeline.Definition{Name: "generic", YAML: []byte(`inputs: [instruction, work_commit]
+actions:
+  - {name: check, image: tool, commands: [check]}
+`)},
+		Inputs: map[id.InputKey]string{"instruction": "ordinary value", "work_commit": "not a pin"},
+		Thread: pipeline.ThreadContext{
+			ThreadID: "t1", Description: "description", Metadata: []byte(`{"work_ref":"ordinary metadata"}`),
+			References: []string{"kv://sha256:" + strings.Repeat("b", 64)},
+		},
+	}
+	for _, tc := range []struct{ explicit, answer, want string }{
+		{"", "", "description"}, {"", "answer", "answer"}, {"explicit", "answer", "explicit"},
+	} {
+		req.Thread.Instruction, req.Thread.HandoffAnswer = tc.explicit, tc.answer
+		got, err := admission.Admit(t.Context(), req)
+		requireNoError(t, err, "generic admission")
+		s := got.Snapshot
+		w := s.WorkOrder
+		if w == nil || w.Version != 1 || w.ThreadID != "t1" || w.Pin() != nil || w.WorkRef != "" || w.WorkCommit != "" || w.Instruction != tc.want ||
+			len(w.References) != 1 || w.References[0] != "kv:sha256:"+strings.Repeat("b", 64) || !strings.HasPrefix(req.Thread.References[0], "kv://") ||
+			s.ExplicitInstruction != tc.explicit || w.Metadata["work_ref"] != "ordinary metadata" ||
+			s.Inputs["instruction"] != "ordinary value" || s.Inputs["work_commit"] != "not a pin" {
+			t.Fatalf("incorrect generic work order: %+v, inputs: %v", w, s.Inputs)
+		}
+	}
+}
+
 func TestAdmissionThreadContextBounds(t *testing.T) {
 	admission := newAdmission(t, &fakeResolver{}, nil)
 	base := pipeline.AdmitRequest{

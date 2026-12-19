@@ -48,7 +48,7 @@ The repository mirrors the hexagonal Control Plane and `apps/` boundary directly
 |---|---|---|
 | Neutral & contract | `api`, `client`, `internal/id`, `internal/fault`, `internal/docs` | Public DTOs/schemas, Go client, typed IDs, error taxonomy, embedded docs |
 | Engine | `internal/engine`, `internal/engine/{definition,flow,script,reconcile,testkit}` | Root execution types, pure definition validation, ordered reducer, fail-fast script rendering, deterministic reconciler, fakes |
-| Control | `internal/control/{tenancy,resource,identity,token,service,authorize,verify,pipeline,execution,request,thread,turn,inbox,kv,event,receipt,trigger,secret,workspace,log,store,gateway,mcpproxy}` | Pure domain capabilities, authorization/verification, disposable turn lifecycle, store/secret/workspace contracts, optional in-process gateways |
+| Control | `internal/control/{tenancy,resource,identity,token,service,authorize,verify,pipeline,execution,request,thread,turn,coding,inbox,kv,event,receipt,trigger,secret,workspace,log,store,gateway,mcpproxy}` | Pure domain capabilities, authorization/verification, disposable turn lifecycle, store/secret/workspace contracts, optional in-process gateways |
 | Adapter | `internal/adapter/store/{memory,postgres,storetest,units/*}`, `internal/adapter/runtime/{container,containertest,process,podman,kube}`, `internal/adapter/integration/{keys,nats,oidc,platform,registry}` | Concrete persistence and store fixtures, process/Podman/Kubernetes runtimes, infrastructure integrations |
 | Transport | `internal/transport/{ops,httpapi,mcp}` | Single operation router and thin REST, SSE, and MCP edges |
 | Server | `internal/server` (`bridges`, `drivers`, `migrate`, `ops`) | Control Plane composition root, bridges, driver wiring, migrations, operation registration |
@@ -80,6 +80,8 @@ Engine state ports must support load, compare-and-commit transitions/intents, an
 Control Plane transaction ports express **complete commit units**, such as `Ask`, `Reply`, or `ResolveRequest`—never independently committing `SaveThread` and `CancelExecution` calls. Capability transitions run with authoritative locked/versioned state and an explicit current time. The persistence adapter stores facts; it is not a second state machine.
 
 External calls occur outside database transactions. Read/resolve external input first, then validate relevant versions and authority when committing. Persist external-effect intent before starting it; retry through observation, not guessed success.
+
+For [coding threads](thread-continuity.md#decision), Control consumes live Git observations and applied reports through scoped ports. The Git app retains protocol, policy and object ownership. Keep [publication](thread-continuity.md#tc-03) at the transaction boundary; the Engine still sees opaque files and generic action transitions.
 
 ## 5. Errors and determinism
 

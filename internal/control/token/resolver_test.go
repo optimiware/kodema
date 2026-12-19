@@ -227,6 +227,7 @@ func humanIdentity(scope tenancy.Scope, version uint64, roles ...tenancy.Role) i
 func TestResolverExecutionTokenUsesCandidateScopeAndCurrentState(t *testing.T) {
 	env := newResolverEnv(t)
 	env.principals.principal.Version = 9
+	env.creds.fact.Version = 9
 	presented := executionToken(t, env.testEnv)
 
 	principal, err := env.resolver.Resolve(context.Background(), presented)
@@ -278,6 +279,7 @@ func TestResolverServiceTokenUsesCandidateScopeAndCurrentRoles(t *testing.T) {
 	env.services.service.State = service.StateEnabled
 	env.services.service.Roles = []tenancy.Role{tenancy.RoleViewer, tenancy.RoleOperator}
 	env.services.service.Version = 6
+	env.creds.fact.Version = 6
 	presented := serviceToken(t, env.testEnv)
 
 	principal, err := env.resolver.Resolve(context.Background(), presented)

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/optimiware/kodema/internal/apps/git"
@@ -119,17 +120,30 @@ func (backend *HTTPBackend) Serve(ctx context.Context, request git.GitBackendReq
 		return fmt.Errorf("%w: repository path %q is not absolute", ErrMalformedBackendResponse, request.Path)
 	}
 
+	runCtx := ctx
+	var cancel context.CancelFunc
+	if backend.timeout > 0 {
+		runCtx, cancel = context.WithTimeout(ctx, backend.timeout)
+		defer cancel()
+	}
 	method := http.MethodGet
 	pathInfo := "/" + filepath.Base(request.Path) + "/info/refs"
 	query := "service=" + request.Service
 	var stdin io.Reader
 	var contentLength int64
 	if body != nil {
+		if closer, ok := body.(io.ReadCloser); ok {
+			stop := context.AfterFunc(runCtx, func() { _ = closer.Close() })
+			defer stop()
+		}
 		var cleanup func()
 		var err error
 		stdin, contentLength, cleanup, err = spoolBackendBody(body, backend.maxBody)
 		if cleanup != nil {
 			defer cleanup()
+		}
+		if ctxErr := runCtx.Err(); ctxErr != nil {
+			return ctxErr
 		}
 		if err != nil {
 			return err
@@ -143,6 +157,10 @@ func (backend *HTTPBackend) Serve(ctx context.Context, request git.GitBackendReq
 	environment = append(environment, request.Environment...)
 	if request.Service == "git-receive-pack" {
 		environment = appendGitConfigEnv(environment, "receive.advertisePushOptions", "true")
+	} else if request.Service == "git-upload-pack" {
+		// Keep refs stay hidden. After smart HTTP verifies repository R, an
+		// exact want may name their tip, never an arbitrary dangling object.
+		environment = appendGitConfigEnv(environment, "uploadpack.allowTipSHA1InWant", "true")
 	}
 	environment = append(environment,
 		"GIT_PROJECT_ROOT="+filepath.Dir(request.Path),
@@ -164,16 +182,16 @@ func (backend *HTTPBackend) Serve(ctx context.Context, request git.GitBackendReq
 		}
 	}
 
-	runCtx := ctx
-	var cancel context.CancelFunc
-	if backend.timeout > 0 {
-		runCtx, cancel = context.WithTimeout(ctx, backend.timeout)
-		defer cancel()
-	}
 	cmdCtx, cmdCancel := context.WithCancel(runCtx)
 	defer cmdCancel()
 
 	child := backend.command(cmdCtx, backend.path, "http-backend")
+	if request.NativeRunning != nil {
+		child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
+	// A descendant can keep CGI pipes open after the worker kills the
+	// immediate child. Do not wait forever or treat cancellation as a stop.
+	child.WaitDelay = time.Second
 	child.Env = environment
 	child.Stdin = stdin
 	stdoutPipe, err := child.StdoutPipe()
@@ -192,10 +210,26 @@ func (backend *HTTPBackend) Serve(ctx context.Context, request git.GitBackendReq
 		}
 		return err
 	}
+	if request.NativeRunning != nil {
+		request.NativeRunning(true)
+	}
+	stopRead := context.AfterFunc(cmdCtx, func() { _ = stdoutPipe.Close() })
+	defer stopRead()
+	wait := func() error {
+		err := child.Wait()
+		// A malformed pack can produce a perfectly ordinary nonzero exit.
+		// Confirm the process group is empty as well as reaping its leader;
+		// cancellation, a signal or a surviving descendant is ambiguous.
+		if request.NativeRunning != nil && cmdCtx.Err() == nil && child.ProcessState != nil &&
+			child.ProcessState.Exited() && errors.Is(syscall.Kill(-child.Process.Pid, 0), syscall.ESRCH) {
+			request.NativeRunning(false)
+		}
+		return err
+	}
 	abortChild := func() {
 		cmdCancel()
 		_ = stdoutPipe.Close()
-		_ = child.Wait()
+		_ = wait()
 	}
 
 	preBufferLimit := backendMemoryThreshold
@@ -227,7 +261,7 @@ func (backend *HTTPBackend) Serve(ctx context.Context, request git.GitBackendReq
 	// When the entire CGI output fit within preBufferLimit, stdout has already
 	// reached EOF, so we can reap the child before committing response headers.
 	if int64(len(initial)) < preBufferLimit {
-		waitErr := child.Wait()
+		waitErr := wait()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
@@ -315,7 +349,7 @@ func (backend *HTTPBackend) Serve(ctx context.Context, request git.GitBackendReq
 		}
 	}
 
-	waitErr := child.Wait()
+	waitErr := wait()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}

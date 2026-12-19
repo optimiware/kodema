@@ -38,10 +38,13 @@ import (
 // requiredAgenticSDLCPipelines is the exact manifest of pipeline YAMLs shipped
 // under examples/agentic-sdlc/ (excluding the Helm values snippet).
 var requiredAgenticSDLCPipelines = []string{
+	"coding-service.yaml",
 	"pattern-a-implement.yaml",
 	"pattern-a-verify-review.yaml",
 	"pattern-a-merge.yaml",
 	"pattern-b-worktree-sdlc.yaml",
+	"pattern-c-backend.yaml",
+	"pattern-c-frontend.yaml",
 	"pattern-c-sandbox-polyglot.yaml",
 }
 
@@ -93,6 +96,18 @@ func TestAgenticSDLCExamplePipelinesValidate(t *testing.T) {
 		})
 	}
 
+	t.Run("coding service", func(t *testing.T) {
+		const rel = "agentic-sdlc/coding-service.yaml"
+		doc := decodeExample(t, rel)
+		policy, err := pipeline.InspectCoding(readExample(t, rel))
+		if err != nil || !policy.BuildEligible || policy.ProducerServiceID != "opencode-shop" {
+			t.Fatalf("service policy: %+v %v", policy, err)
+		}
+		for _, a := range doc.Actions {
+			validateOpenCodeActionContract(t, rel, a)
+		}
+		outputReference(t, rel, doc.Actions[1], "candidate", "implement", "candidate")
+	})
 	t.Run("pattern-a contracts", func(t *testing.T) {
 		impl := decodeExample(t, "agentic-sdlc/pattern-a-implement.yaml")
 		if impl.Budget == nil || impl.Budget.MaxTokens <= 0 || impl.Budget.MaxCostUSD <= 0 {
@@ -156,6 +171,23 @@ func TestAgenticSDLCExamplePipelinesValidate(t *testing.T) {
 		}
 	})
 
+	for phase, image := range map[string]string{"backend": "docker.io/library/golang:1.24", "frontend": "docker.io/library/node:22"} {
+		t.Run("managed pattern-c "+phase, func(t *testing.T) {
+			rel := "agentic-sdlc/pattern-c-" + phase + ".yaml"
+			doc := decodeExample(t, rel)
+			policy, err := pipeline.InspectCoding(readExample(t, rel))
+			if err != nil || !policy.BuildEligible || policy.ProducerAction != "implement-"+phase || policy.ProducerServiceID != "opencode-shop" {
+				t.Fatalf("%s: %+v %v", rel, policy, err)
+			}
+			producer := validateOpenCodeActionContract(t, rel, doc.Actions[0])
+			check := validateOpenCodeActionContract(t, rel, doc.Actions[1])
+			if producer.SandboxImage != image || check.Mode != harness.ModeAIReview {
+				t.Fatal("invalid managed sandbox or reviewer")
+			}
+			outputReference(t, rel, doc.Actions[1], "candidate", policy.ProducerAction, "candidate")
+		})
+	}
+
 	t.Run("pattern-c sandbox polyglot opencode contracts", func(t *testing.T) {
 		decoded := decodeExample(t, "agentic-sdlc/pattern-c-sandbox-polyglot.yaml")
 		assertKinds(t, "agentic-sdlc/pattern-c-sandbox-polyglot.yaml", decoded, "request", "request", "request", "request", "request")
@@ -170,6 +202,10 @@ func TestAgenticSDLCExamplePipelinesValidate(t *testing.T) {
 			t.Fatalf("backend sandbox subject = %+v; want golang:1.24 with 2 caches", goSubj)
 		}
 
+		const rel = "agentic-sdlc/pattern-c-sandbox-polyglot.yaml"
+		outputReference(t, rel, decoded.Actions[2], "base_ref", "implement-backend", "candidate")
+		outputReference(t, rel, decoded.Actions[3], "base_ref", "implement-frontend", "candidate")
+		outputReference(t, rel, decoded.Actions[4], "candidate", "implement-frontend", "candidate")
 		nodeSubj := validateOpenCodeActionContract(t, "agentic-sdlc/pattern-c-sandbox-polyglot.yaml", decoded.Actions[2])
 		if nodeSubj.SandboxImage != "docker.io/library/node:22" || len(nodeSubj.SandboxCaches) != 1 || nodeSubj.SandboxCaches[0] != "npm" {
 			t.Fatalf("frontend sandbox subject = %+v; want node:22 with [npm] cache", nodeSubj)

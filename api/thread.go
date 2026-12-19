@@ -9,7 +9,8 @@ import (
 
 // Thread room bounds and protocol limits.
 const (
-	// ThreadMaxBodyBytes bounds one thread frame or live frame body (48 KiB).
+	// ThreadMaxBodyBytes bounds a frame body, run instruction or WorkOrder
+	// text field independently (48 KiB UTF-8, never truncated).
 	ThreadMaxBodyBytes = 48 << 10
 	// ThreadMaxFrameBytes bounds one serialized durable thread frame (64 KiB).
 	ThreadMaxFrameBytes = 64 << 10

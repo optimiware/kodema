@@ -15,26 +15,7 @@ import (
 
 // ValidIdentity reports whether value is a bounded ASCII identity payload, the
 // same rule the neutral id package applies to every typed identity.
-func ValidIdentity(value string) bool {
-	if value == "" || len(value) > id.MaxIDLength {
-		return false
-	}
-	if value == "." || value == ".." {
-		return false
-	}
-	for position := 0; position < len(value); position++ {
-		character := value[position]
-		switch {
-		case character >= 'a' && character <= 'z':
-		case character >= 'A' && character <= 'Z':
-		case character >= '0' && character <= '9':
-		case character == '-', character == '_':
-		default:
-			return false
-		}
-	}
-	return true
-}
+func ValidIdentity(value string) bool { return id.Valid(value) }
 
 // WriteRanks orders the tables a commit unit writes. Tables named by the
 // declared lock order keep that order. A remaining schema table is placed

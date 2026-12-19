@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/optimiware/kodema/internal/adapter/store/units/authrow"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/pipeline"
@@ -471,12 +472,12 @@ func TestAppendAuthorityLockNeverDropsDifferingGuards(t *testing.T) {
 		secondExpect := map[string]any{"state": "open", "lifecycle_version": uint64(2)}
 		index := make(map[string][]int)
 		var locks []store.Lock
-		locks = appendAuthorityLock(locks, index, store.Lock{
+		locks = authrow.AppendLock(locks, index, store.Lock{
 			Table:  "threads",
 			IDs:    []string{"task-1"},
 			Expect: firstExpect,
 		})
-		locks = appendAuthorityLock(locks, index, store.Lock{
+		locks = authrow.AppendLock(locks, index, store.Lock{
 			Table:  "threads",
 			IDs:    []string{"task-1"},
 			Expect: secondExpect,
@@ -495,12 +496,12 @@ func TestAppendAuthorityLockNeverDropsDifferingGuards(t *testing.T) {
 	t.Run("keeps conflicting Expect predicates separate", func(t *testing.T) {
 		index := make(map[string][]int)
 		var locks []store.Lock
-		locks = appendAuthorityLock(locks, index, store.Lock{
+		locks = authrow.AppendLock(locks, index, store.Lock{
 			Table:  "threads",
 			IDs:    []string{"task-1"},
 			Expect: map[string]any{"lifecycle_version": uint64(1)},
 		})
-		locks = appendAuthorityLock(locks, index, store.Lock{
+		locks = authrow.AppendLock(locks, index, store.Lock{
 			Table:  "threads",
 			IDs:    []string{"task-1"},
 			Expect: map[string]any{"lifecycle_version": uint64(2)},
@@ -513,12 +514,12 @@ func TestAppendAuthorityLockNeverDropsDifferingGuards(t *testing.T) {
 	t.Run("keeps differing ExpectVersion separate", func(t *testing.T) {
 		index := make(map[string][]int)
 		var locks []store.Lock
-		locks = appendAuthorityLock(locks, index, store.Lock{
+		locks = authrow.AppendLock(locks, index, store.Lock{
 			Table:         "executions",
 			IDs:           []string{"exec-1"},
 			ExpectVersion: 1,
 		})
-		locks = appendAuthorityLock(locks, index, store.Lock{
+		locks = authrow.AppendLock(locks, index, store.Lock{
 			Table:         "executions",
 			IDs:           []string{"exec-1"},
 			ExpectVersion: 2,
@@ -531,13 +532,13 @@ func TestAppendAuthorityLockNeverDropsDifferingGuards(t *testing.T) {
 	t.Run("keeps differing TenantWide flags separate", func(t *testing.T) {
 		index := make(map[string][]int)
 		var locks []store.Lock
-		locks = appendAuthorityLock(locks, index, store.Lock{
+		locks = authrow.AppendLock(locks, index, store.Lock{
 			Table:         "services",
 			IDs:           []string{"svc-1"},
 			ExpectVersion: 1,
 			TenantWide:    false,
 		})
-		locks = appendAuthorityLock(locks, index, store.Lock{
+		locks = authrow.AppendLock(locks, index, store.Lock{
 			Table:         "services",
 			IDs:           []string{"svc-1"},
 			ExpectVersion: 1,

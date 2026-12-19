@@ -157,6 +157,11 @@ func (question ThreadQuestion) Validate() error {
 // content: messages, inputs, metadata, initiator, current execution, execution
 // history and the outstanding question, so thread.reply needs no second read.
 type ThreadReadResult struct {
+	*CodingRevision
+	Repository           string            `json:"repository,omitempty" schema:"repository"`
+	WorkCommit           string            `json:"work_commit,omitempty" schema:"oid"`
+	Checks               []CandidateCheck  `json:"checks,omitempty" schema:"history"`
+	Revisions            []RevisionChange  `json:"revisions,omitempty" schema:"history"`
 	ThreadID             string            `json:"thread_id"`
 	ParentID             string            `json:"parent_id,omitempty" schema:"id"`
 	Title                string            `json:"title"`
@@ -225,6 +230,9 @@ func (result ThreadReadResult) Validate() error {
 	}
 	if result.CurrentExecution != "" && !validID(result.CurrentExecution) {
 		return invalid("current_execution is invalid")
+	}
+	if err := result.validateContinuity(); err != nil {
+		return err
 	}
 	if result.Question != nil {
 		return result.Question.Validate()
@@ -342,9 +350,10 @@ func (result ThreadSelectPipelineResult) Validate() error {
 // transaction. Optional completes_thread overrides whether execution success
 // marks the task done (defaulting to the pipeline definition or true).
 type ThreadStartRequest struct {
+	ThreadRunOptions
 	ThreadID        string            `json:"thread_id,omitempty" schema:"id"`
 	PipelineID      string            `json:"pipeline_id,omitempty" schema:"id"`
-	Inputs          map[string]string `json:"inputs,omitempty"`
+	Inputs          map[string]string `json:"inputs,omitzero"`
 	CompletesThread *bool             `json:"completes_thread,omitempty"`
 }
 
@@ -357,7 +366,7 @@ func (request ThreadStartRequest) Validate() error {
 	if request.PipelineID != "" && !validID(request.PipelineID) {
 		return invalid("pipeline_id is invalid")
 	}
-	return validateInputs(request.Inputs)
+	return request.ThreadRunOptions.validate(request.PipelineID, request.Inputs, request.CompletesThread)
 }
 
 // ThreadStartResult is the thread.start result.
@@ -384,29 +393,31 @@ func (result ThreadStartResult) Validate() error {
 // execution. Optional completes_thread overrides whether execution success marks
 // the task done.
 type ThreadRestartRequest struct {
+	ThreadRunOptions
 	ThreadID        string            `json:"thread_id,omitempty" schema:"id"`
 	Reason          string            `json:"reason,omitempty"`
 	PipelineID      string            `json:"pipeline_id,omitempty" schema:"id"`
-	Inputs          map[string]string `json:"inputs,omitempty"`
+	Inputs          map[string]string `json:"inputs,omitzero"`
 	CompletesThread *bool             `json:"completes_thread,omitempty"`
 }
 
-// Validate checks the optional task identity, optional bounded UTF-8 reason,
-// optional pipeline identity and optional inputs.
-func (request ThreadRestartRequest) Validate() error {
-	if request.ThreadID != "" && !validID(request.ThreadID) {
-		return invalid("thread_id is invalid")
+// StartRequest projects the shared selection without the cancellation reason.
+// Receipt identity still uses the original restart request.
+func (request ThreadRestartRequest) StartRequest() ThreadStartRequest {
+	return ThreadStartRequest{
+		ThreadRunOptions: request.ThreadRunOptions, ThreadID: request.ThreadID,
+		PipelineID: request.PipelineID, Inputs: request.Inputs, CompletesThread: request.CompletesThread,
 	}
-	if !utf8.ValidString(request.Reason) {
-		return invalid("restart reason is not valid UTF-8")
+}
+
+func (request ThreadRestartRequest) Validate() error {
+	if !validThreadText(request.Reason) {
+		return invalid("invalid restart reason")
 	}
 	if len(request.Reason) > MaxSubjectValueBytes {
 		return invalid("restart reason is %d bytes; at most %d are allowed", len(request.Reason), MaxSubjectValueBytes)
 	}
-	if request.PipelineID != "" && !validID(request.PipelineID) {
-		return invalid("pipeline_id is invalid")
-	}
-	return validateInputs(request.Inputs)
+	return request.StartRequest().Validate()
 }
 
 // ThreadRestartResult is the thread.restart result. SupersededExecution is set
@@ -420,35 +431,38 @@ type ThreadRestartResult struct {
 // Validate checks the admitted execution identity, optional superseded
 // execution identity and committed lifecycle version.
 func (result ThreadRestartResult) Validate() error {
-	if !validID(result.ExecutionID) {
-		return invalid("execution_id is invalid")
-	}
 	if result.SupersededExecution != "" && !validID(result.SupersededExecution) {
 		return invalid("superseded_execution is invalid")
 	}
-	if result.LifecycleVersion == 0 {
-		return invalid("thread lifecycle version must be positive")
-	}
-	return nil
+	return ThreadStartResult{ExecutionID: result.ExecutionID, LifecycleVersion: result.LifecycleVersion}.Validate()
 }
 
 // ThreadCreateAndStartRequest is the thread.create_and_start input. The project is
 // carried explicitly for MCP callers and is optional for REST callers whose
 // route supplies it.
 type ThreadCreateAndStartRequest struct {
+	ThreadRunOptions
 	ProjectID       string            `json:"project_id,omitempty" schema:"id"`
 	ParentID        string            `json:"parent_id,omitempty" schema:"id"`
 	Title           string            `json:"title"`
 	Description     string            `json:"description,omitempty"`
-	PipelineID      string            `json:"pipeline_id" schema:"id"`
-	Inputs          map[string]string `json:"inputs,omitempty"`
-	Metadata        map[string]string `json:"metadata,omitempty"`
+	PipelineID      string            `json:"pipeline_id,omitempty" schema:"id"`
+	Inputs          map[string]string `json:"inputs,omitzero"`
+	Metadata        map[string]string `json:"metadata,omitzero"`
 	CompletesThread *bool             `json:"completes_thread,omitempty"`
 }
 
 // Validate checks the optional project identity, optional parent identity,
 // title, optional description, pipeline identity, inputs and bounded metadata.
 func (request ThreadCreateAndStartRequest) Validate() error {
+	if !validThreadText(request.Title) || !validThreadText(request.Description) {
+		return invalid("invalid thread title or description")
+	}
+	for key, value := range request.Metadata {
+		if !validThreadText(key) || !validThreadText(value) {
+			return invalid("invalid thread metadata")
+		}
+	}
 	if request.ProjectID != "" && !validID(request.ProjectID) {
 		return invalid("project_id is invalid")
 	}
@@ -458,10 +472,23 @@ func (request ThreadCreateAndStartRequest) Validate() error {
 	if request.Title == "" {
 		return invalid("thread title is empty")
 	}
-	if !validID(request.PipelineID) {
+	if request.Intent != "" && request.Intent != IntentBuild {
+		return invalid("create_and_start accepts only build intent")
+	}
+	if request.Intent == IntentBuild {
+		if request.Instruction == "" && strings.TrimSpace(request.Description) == "" {
+			return invalid("build requires an instruction or description")
+		}
+		if len(request.Title) > MaxSubjectValueBytes || len(request.Description) > ThreadMaxBodyBytes {
+			return invalid("invalid build title or description")
+		}
+	} else if request.ExpectedWorkCommit != nil || request.ExpectedWorkRevision != nil {
+		return invalid("candidate guards require a coding thread")
+	}
+	if (request.Intent == "" || request.PipelineID != "") && !validID(request.PipelineID) {
 		return invalid("pipeline_id is invalid")
 	}
-	if err := validateInputs(request.Inputs); err != nil {
+	if err := request.ThreadRunOptions.validate(request.PipelineID, request.Inputs, request.CompletesThread); err != nil {
 		return err
 	}
 	return validateThreadMetadata(request.Metadata)

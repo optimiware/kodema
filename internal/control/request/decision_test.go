@@ -65,6 +65,10 @@ func TestResolveCreatesApprovalDecisionOnlyForHumanRolePass(t *testing.T) {
 		if dec.Operation != "git.ref.update" || dec.ResourceID != "repo-web" {
 			t.Errorf("decision op/resource = (%q, %q); want (git.ref.update, repo-web)", dec.Operation, dec.ResourceID)
 		}
+		got, ok := request.ExtractGitRefUpdateSubject(&dec.Subject)
+		if !ok || got.Candidate != "cand-2222" || got.ExpectedBase != "base-1111" || got.Ref != "refs/heads/main" {
+			t.Fatalf("decision lost the exact subject: %+v", got)
+		}
 		if dec.Approver != actor.ID {
 			t.Errorf("decision approver = %q; want %q", dec.Approver, actor.ID)
 		}

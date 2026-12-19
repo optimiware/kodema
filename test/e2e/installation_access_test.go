@@ -38,7 +38,7 @@ func TestE2E_InstallationAccess(t *testing.T) {
 	// server is project-scoped, so membership.list (tenant-scoped) is not a
 	// usable preflight read; the public role checks below prove the authority.
 	seen := map[string]bool{}
-	for _, persona := range harness.Personas {
+	for persona := range instance.tokens {
 		view := instance.config.Installation.OAuth.Personas[string(persona)]
 		if view.PrincipalID == "" {
 			t.Fatalf("%s persona has no derived principal id in the descriptor", persona)
@@ -56,6 +56,10 @@ func TestE2E_InstallationAccess(t *testing.T) {
 		api.ExecutionListRequest{ProjectID: instance.projectID})
 	instance.requireAllowed(t, harness.PersonaEngineer, api.MethodGet, "execution.list",
 		api.ExecutionListRequest{ProjectID: instance.projectID})
+	if _, declared := instance.tokens[harness.PersonaBob]; declared {
+		instance.requireAllowed(t, harness.PersonaBob, api.MethodGet, "execution.list",
+			api.ExecutionListRequest{ProjectID: instance.projectID})
+	}
 	instance.requireAllowed(t, harness.PersonaReviewer, api.MethodGet, "thread.inbox",
 		api.ThreadInboxRequest{ProjectID: instance.projectID})
 	instance.requireAllowed(t, harness.PersonaReviewer, api.MethodGet, "execution.list",

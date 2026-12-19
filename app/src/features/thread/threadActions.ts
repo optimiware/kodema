@@ -1,4 +1,78 @@
-import type { KodemaClient, components } from "@kodema/sdk";
+import {
+  createAndStartThread,
+  restartThread,
+  startThread,
+  workGuard,
+  type KodemaClient,
+  type components,
+} from "@kodema/sdk";
+
+type Thread = components["schemas"]["ThreadReadResult"];
+export type BuildTarget =
+  | {
+      create: {
+        project_id: string;
+        title: string;
+        description: string;
+        parent_id?: string;
+      };
+    }
+  | { thread: Thread; supersede?: boolean };
+
+export interface BuildDraft {
+  instruction: string;
+  references: string[];
+  pipeline_id?: string;
+  repository_resource_id?: string;
+  target_ref?: string;
+}
+
+// Keep one receipt identity for the exact outstanding command, not the draft
+// text alone. Editing the route, guard or selection creates a new command.
+export class BuildAttempt {
+  private receipt?: { fingerprint: string; key: string };
+
+  reset() {
+    this.receipt = undefined;
+  }
+
+  async submit(client: KodemaClient, target: BuildTarget, draft: BuildDraft) {
+    const thread = "thread" in target ? target.thread : undefined;
+    const restart = "supersede" in target && target.supersede;
+    const input = {
+      ...draft,
+      intent: "build" as const,
+      ...workGuard(thread),
+    };
+    const fingerprint = JSON.stringify([
+      "create" in target ? target.create : thread?.thread_id,
+      restart,
+      thread?.lifecycle_version,
+      input,
+    ]);
+    if (this.receipt?.fingerprint !== fingerprint) {
+      this.receipt = { fingerprint, key: crypto.randomUUID() };
+    }
+    const idempotency_key = this.receipt.key;
+    if ("create" in target) {
+      const result = await createAndStartThread(client, {
+        idempotency_key,
+        input: { ...input, ...target.create },
+      });
+      this.reset();
+      return result.body.thread_id;
+    }
+    const command = {
+      idempotency_key,
+      expected_version: target.thread.lifecycle_version,
+      input: { ...input, thread_id: target.thread.thread_id },
+    };
+    if (restart) await restartThread(client, command);
+    else await startThread(client, command);
+    this.reset();
+    return target.thread.thread_id;
+  }
+}
 
 export type RequestDecision = "pass" | "revise" | "fail";
 export type ExecutionRequestResolveResult =
@@ -38,7 +112,9 @@ export async function resolveRequestAction(
           expected_action_version: params.expectedActionVersion,
           decision: params.decision,
           ...(trimmedNote ? { note: trimmedNote } : {}),
-          ...(params.allowStale ? { allow_stale: true } : {}),
+          ...(params.decision === "pass" && params.allowStale
+            ? { allow_stale: true }
+            : {}),
         },
       },
     },

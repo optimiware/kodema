@@ -22,6 +22,7 @@
 //	  "pipeline_id": "pipe-...",
 //	  "pipeline_version": 3,
 //	  "started_by": "prn-...",
+//	  "started_by_kind": "human",
 //	  "trigger": {
 //	    "event_id": "evt-...",
 //	    "repository": "repo-...",
@@ -31,7 +32,16 @@
 //	  }
 //	}
 //
-// started_by and trigger are optional provenance fields (omitted when absent):
+// Version 2 is reserved for coding admissions. It requires a v2 work_order,
+// a stored pipeline, explicit effective booleans and the exact binding and
+// revision declarations of the flat admitted YAML. Version 1 retains its
+// historic unversioned or absent work_order and decoding policy.
+//
+// New thread admissions pair started_by with started_by_kind (human or
+// service). Both are mandatory for v2. Historical v1 snapshots and idle
+// noncoding selections may only have an ID; their original kind cannot be
+// reconstructed. Their next handoff records the kind available at ask.
+// started_by and trigger are optional v1 provenance fields (omitted when absent):
 // started_by records the initiating principal and trigger records push-trigger
 // metadata (event_id, repository, ref, commit, previous_commit) for
 // automatically started executions.

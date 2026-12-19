@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"reflect"
 	"strconv"
 	"strings"
@@ -371,8 +372,8 @@ func DecodeMCPRequest(data []byte) (MCPRequest, error) {
 		return MCPRequest{}, invalid("MCP request is %d bytes; at most %d are allowed", len(data), MaxRequestBytes)
 	}
 	var request MCPRequest
-	if err := decodeStrict(data, &request); err != nil {
-		return MCPRequest{}, err
+	if err := jsonv2.Unmarshal(data, &request, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return MCPRequest{}, invalid("invalid MCP request")
 	}
 	if err := request.Validate(); err != nil {
 		return MCPRequest{}, err
@@ -391,8 +392,10 @@ func DecodeMCPToolsCall(data []byte) (MCPToolsCallParams, error) {
 		return MCPToolsCallParams{}, invalid("MCP request is %d bytes; at most %d are allowed", len(data), MaxKVRequestBytes)
 	}
 	var request MCPRequest
-	if err := decodeStrict(data, &request); err != nil {
-		return MCPToolsCallParams{}, err
+	// Reject duplicate and case-aliased params/arguments before extracting
+	// the operation. Last-value-wins decoding could erase a caller's guard.
+	if err := jsonv2.Unmarshal(data, &request, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return MCPToolsCallParams{}, invalid("invalid MCP request")
 	}
 	if err := request.Validate(); err != nil {
 		return MCPToolsCallParams{}, err
@@ -401,7 +404,7 @@ func DecodeMCPToolsCall(data []byte) (MCPToolsCallParams, error) {
 		return MCPToolsCallParams{}, invalid("MCP method %q is not %q", request.Method, MCPMethodToolsCall)
 	}
 	var params MCPToolsCallParams
-	if err := decodeStrict(request.Params, &params); err != nil {
+	if err := jsonv2.Unmarshal(request.Params, &params, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return MCPToolsCallParams{}, invalid("tools/call params are invalid")
 	}
 	canonical, ok := MCPToolOperationName(params.Name)
@@ -468,7 +471,7 @@ func (request MCPRequest) Validate() error {
 		return nil
 	case MCPMethodToolsCall:
 		var params MCPToolsCallParams
-		if err := decodeStrict(request.Params, &params); err != nil {
+		if err := jsonv2.Unmarshal(request.Params, &params, jsonv2.RejectUnknownMembers(true)); err != nil {
 			return invalid("tools/call params are invalid")
 		}
 		if !optionalJSONObject(params.Meta) {
@@ -579,7 +582,7 @@ func DecodeMCPOperationArguments(operation string, data []byte) (Request, error)
 		return Request{}, invalid("tools/call arguments must be a JSON object")
 	}
 	var fields map[string]json.RawMessage
-	if err := decodeStrict(trimmed, &fields); err != nil {
+	if err := decodeOperationObject(operation, trimmed, &fields); err != nil {
 		return Request{}, err
 	}
 	if _, wrapped := fields["input"]; wrapped {
@@ -623,6 +626,9 @@ func DecodeMCPOperationArguments(operation string, data []byte) (Request, error)
 	if err := request.Validate(); err != nil {
 		return Request{}, err
 	}
+	if err := validateContinuityEnvelope(operation, request); err != nil {
+		return Request{}, err
+	}
 	return request, nil
 }
 
@@ -638,9 +644,8 @@ func operationInputFieldNames(operation string) map[string]bool {
 		return nil
 	}
 	names := make(map[string]bool, typ.NumField())
-	for index := 0; index < typ.NumField(); index++ {
-		field := typ.Field(index)
-		if !field.IsExported() {
+	for _, field := range reflect.VisibleFields(typ) {
+		if !field.IsExported() || field.Anonymous {
 			continue
 		}
 		if name, _, ok := schemaJSONName(field); ok {
@@ -854,6 +859,7 @@ var mcpErrorCodes = []struct {
 	{CodeForbidden, -32003},
 	{CodeNotFound, -32004},
 	{CodeVersionConflict, -32009},
+	{CodeRevisionDrift, -32016},
 	{CodeChangedIdempotencyContent, -32010},
 	{CodeDeadlineExpired, -32008},
 	{CodeUnsupportedCapability, -32012},
@@ -884,6 +890,7 @@ func IsMCPToolErrorCode(code string) bool {
 		CodeForbidden,
 		CodeNotFound,
 		CodeVersionConflict,
+		CodeRevisionDrift,
 		CodeChangedIdempotencyContent,
 		CodeDeadlineExpired,
 		CodeBudgetExceeded,

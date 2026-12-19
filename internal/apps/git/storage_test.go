@@ -119,16 +119,19 @@ func TestLocalStorageEnumeratesTenantRepositories(t *testing.T) {
 		}
 	}
 	seedBare("shop/web")
+	seedBare("shop/.archive")
 	seedBare("admin")
 	// Not a repository: a directory with no bare layout.
 	if err := os.MkdirAll(filepath.Join(root, string(tenant), "shop", "docs"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	// A hidden provisioning leftover must never be enumerated.
-	seedBareHidden := filepath.Join(root, string(tenant), ".provision-repository-leftover")
-	if err := os.MkdirAll(seedBareHidden, 0o750); err != nil {
-		t.Fatal(err)
-	}
+	seedBare(".provision-repository-@123")
+	seedBare(".provision-admin-@123")
+	seedBare(".seed-initial-@123/.git")
+	seedBare(".provision-repository-123")
+	seedBare(".provision-admin-archive/repo")
+	seedBare(".seed-initial-archive/shop")
 	other := id.TenantID("tenant-b")
 	seedOther := filepath.Join(root, string(other), "shop", "web")
 	for _, name := range []string{"objects", "refs"} {
@@ -146,6 +149,13 @@ func TestLocalStorageEnumeratesTenantRepositories(t *testing.T) {
 	}
 	if got, want := strings.Join(repositories, ","), "admin,shop/web"; got != want {
 		t.Fatalf("Repositories = %q; want %q", got, want)
+	}
+	additive, err := storage.RetentionRepositories(t.Context(), tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(additive, ","), ".provision-admin-archive/repo,.provision-repository-123,.seed-initial-archive/shop,admin,shop/.archive,shop/web"; got != want {
+		t.Fatalf("RetentionRepositories = %q; want %q", got, want)
 	}
 
 	missing, err := storage.Repositories(id.TenantID("tenant-missing"))

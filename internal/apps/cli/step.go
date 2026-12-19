@@ -111,7 +111,7 @@ func isStepValueFlag(subcmd, flagName string) bool {
 	case "capture":
 		return flagName == "--workdir" || flagName == "--content-type" || flagName == "--max-bytes" || flagName == "--project" || flagName == "-p" || flagName == "--root"
 	case "push-work":
-		return flagName == "--repo" || flagName == "--branch" || flagName == "--root"
+		return flagName == "--repo" || flagName == "--branch" || flagName == "--root" || flagName == "--summary-ref"
 	case "merge":
 		return flagName == "--repo" || flagName == "--target-ref" || flagName == "--from" || flagName == "--branch" || flagName == "--commit" || flagName == "--decision-id" || flagName == "--root"
 	default:

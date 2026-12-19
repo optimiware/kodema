@@ -229,6 +229,14 @@ func TestResolveStaleApprovalGuard(t *testing.T) {
 		if heads.calls != 0 {
 			t.Fatalf("RefHeads calls with AllowStale=true = %d; want 0", heads.calls)
 		}
+		decision := ts.resolutions.captured()[0].ApprovalDecision
+		if decision == nil {
+			t.Fatal("missing decision")
+		}
+		subject, ok := request.ExtractGitRefUpdateSubject(&decision.Subject)
+		if !ok || subject.ExpectedBase != shaBase || subject.Candidate != shaCand || subject.Ref != "refs/heads/main" || subject.Resource != "repo-1" {
+			t.Fatalf("allow_stale rewrote approved subject: %+v", subject)
+		}
 	})
 
 	t.Run("stale git.ref.update always allows decision fail without AllowStale", func(t *testing.T) {

@@ -439,6 +439,37 @@ func TestMembershipEvaluationIsDeterministicAndReadOnly(t *testing.T) {
 	}
 }
 
+func TestResolvedMembershipKeepsGrantsAndPinsTogether(t *testing.T) {
+	rows := authorize.MembershipRows{
+		TenantWide: membershipRow(tenantScope(), "tenant", 7, tenancy.RoleEngineer),
+		Project:    membershipRow(projectScope(), "project", 3, tenancy.RoleReviewer),
+	}
+	current, err := rows.Resolve(projectScope(), membershipPrincipal, false)
+	requireNoError(t, err)
+	// Neither a reader reusing its buffer nor a consumer editing a projection
+	// can change the grants used for another check of the same observation.
+	rows.Project.Membership.Version++
+	rows.Project.Membership.Roles[0] = tenancy.RoleViewer
+	current.Roles()[0] = tenancy.RoleAdmin
+	current.Targets()[0].RowID = "replacement"
+	read := humanMembershipRead(projectScope(), tenancy.RoleReviewer)
+	fact, err := current.Evaluate(read)
+	requireNoError(t, err)
+	if current.Version() != 3 || fact.Targets[0].RowID != "project" || fact.Targets[0].ExpectedVersion != 3 {
+		t.Fatalf("observation changed: %+v", fact.Targets)
+	}
+	_, err = current.Evaluate(humanMembershipRead(projectScope(), tenancy.RoleEngineer))
+	requireNoError(t, err)
+	_, err = current.Evaluate(humanMembershipRead(projectScope(), tenancy.RoleAdmin))
+	wantFaultClass(t, err, fault.Forbidden)
+	_, err = current.Evaluate(humanMembershipRead(otherProjectScope(), tenancy.RoleReviewer))
+	wantFaultClass(t, err, fault.InvalidInput)
+	read.PrincipalID = "other"
+	_, err = current.Evaluate(read)
+	wantFaultClass(t, err, fault.InvalidInput)
+	wantFaultClass(t, authorize.ConfirmMembership(fact.PinnedRead(), false, rows), fault.VersionConflict)
+}
+
 // TestMembershipReadPushAdminRequiresOnlyAdmin pins the single definition of
 // the conditional push-service Admin read: it is the membership union with
 // Admin required for a human, Admin (never assignable) for a service, and no

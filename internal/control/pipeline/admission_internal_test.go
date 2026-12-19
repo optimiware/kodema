@@ -26,7 +26,7 @@ func (admissionTestResolver) Resolve(context.Context, ResolveRequest) (ResolvedI
 // so a stored or inline YAML definition cannot reach this state today; the loop
 // must still refuse a request declaration constructed without authoring.
 func TestAdmitActionsRefusesEmptyRequestDeclaration(t *testing.T) {
-	service := &AdmissionService{resolver: admissionTestResolver{}}
+	service := &AdmissionService{config: AdmissionConfig{Resolver: admissionTestResolver{}}}
 	subject := definition.NewSubject(map[string]definition.SubjectValue{
 		"operation": {Kind: definition.SubjectLiteral, Literal: "git.ref.update"},
 	})

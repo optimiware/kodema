@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"time"
 	"unicode/utf8"
 
 	"github.com/optimiware/kodema/internal/control/authorize"
@@ -47,68 +46,13 @@ func NewService(config Config) (*Service, error) {
 	case config.Resolutions == nil:
 		return nil, fault.New(fault.InternalFailure, "request service requires a resolution port")
 	}
-	decisionTTL := config.DecisionTTL
-	if decisionTTL < 0 || decisionTTL > MaxDecisionTTL {
-		return nil, fault.New(fault.InvalidInput, fmt.Sprintf("request decision TTL %v is outside 0..%v", decisionTTL, MaxDecisionTTL))
+	if config.DecisionTTL < 0 || config.DecisionTTL > MaxDecisionTTL {
+		return nil, fault.New(fault.InvalidInput, fmt.Sprintf("request decision TTL %v is outside 0..%v", config.DecisionTTL, MaxDecisionTTL))
 	}
-	if decisionTTL == 0 {
-		decisionTTL = DefaultDecisionTTL
+	if config.DecisionTTL == 0 {
+		config.DecisionTTL = DefaultDecisionTTL
 	}
-	return &Service{
-		clock:       config.Clock,
-		ids:         config.IDs,
-		authorizer:  config.Authorizer,
-		authority:   config.Authority,
-		state:       config.State,
-		activations: config.Activations,
-		resolutions: config.Resolutions,
-		refHeads:    config.RefHeads,
-		decisionTTL: decisionTTL,
-	}, nil
-}
-
-// checkActor verifies that the presented principal is structurally usable. A
-// missing principal is unauthenticated; any other malformed principal is an
-// invalid input.
-func checkActor(actor authorize.Principal) error {
-	if actor.ID == "" {
-		return fault.New(fault.Unauthenticated, "request operation requires a verified principal")
-	}
-	if err := actor.Validate(); err != nil {
-		return fault.Wrap(fault.InvalidInput, "request operation principal is invalid", err)
-	}
-	return nil
-}
-
-// requireProjectScope validates a project-scoped request target.
-func requireProjectScope(scope tenancy.Scope) error {
-	if err := scope.Validate(); err != nil {
-		return err
-	}
-	if !scope.ProjectScoped() {
-		return fault.New(fault.InvalidInput, "request operations are project-scoped")
-	}
-	return nil
-}
-
-// authorizeOperation asks the shared authorizer for the operation grant and
-// refuses a deny.
-func (s *Service) authorizeOperation(ctx context.Context, actor authorize.Principal, operation authorize.OperationName, scope tenancy.Scope) (authorize.Operation, error) {
-	registered, ok := authorize.LookupOperation(operation)
-	if !ok {
-		return authorize.Operation{}, fault.New(fault.InternalFailure, fmt.Sprintf("request operation %q is not registered", operation))
-	}
-	decision, err := s.authorizer.Authorize(ctx, actor, operation, scope)
-	if err != nil {
-		if _, ok := fault.ClassOf(err); ok {
-			return authorize.Operation{}, err
-		}
-		return authorize.Operation{}, fault.Wrap(fault.InternalFailure, "request operation authorization failed", err)
-	}
-	if decision != authorize.DecisionAllow {
-		return authorize.Operation{}, fault.New(fault.Forbidden, fmt.Sprintf("principal %q may not perform %q", actor.ID, operation))
-	}
-	return registered, nil
+	return &Service{config: config}, nil
 }
 
 // requireRequest locates a request action for activation or resolution.
@@ -134,77 +78,6 @@ func declaredAssignment(action engine.Action) (Assignment, error) {
 		return Assignment{}, fault.New(fault.InvalidInput, "admitted request assignment is invalid")
 	}
 	return assignment, nil
-}
-
-// buildReceipt builds the scoped idempotency receipt for one request commit.
-func (s *Service) buildReceipt(
-	scope tenancy.Scope,
-	principal id.PrincipalID,
-	operation, callerKey string,
-	content receipt.Content,
-	at time.Time,
-	executionID id.ExecutionID,
-) (receipt.Record, error) {
-	key := receipt.Key{
-		TenantID:    scope.TenantID,
-		ProjectID:   scope.ProjectID,
-		PrincipalID: principal,
-		Operation:   operation,
-		CallerKey:   callerKey,
-	}
-	if err := key.Validate(); err != nil {
-		return receipt.Record{}, err
-	}
-	fingerprint, err := receipt.Fingerprint(content)
-	if err != nil {
-		return receipt.Record{}, err
-	}
-	receiptID, err := s.ids.NewReceiptID()
-	if err != nil {
-		return receipt.Record{}, err
-	}
-	return receipt.Record{ID: receiptID, Key: key, ContentHash: fingerprint, ExecutionID: executionID, At: at}, nil
-}
-
-// buildAudit builds the single immutable audit row committed with the change.
-func (s *Service) buildAudit(scope tenancy.Scope, actor id.PrincipalID, operation string, at time.Time) (event.Audit, error) {
-	eventID, err := s.ids.NewEventID()
-	if err != nil {
-		return event.Audit{}, err
-	}
-	return event.Audit{ID: eventID, Scope: scope, Actor: actor, Operation: operation, At: at}, nil
-}
-
-// buildEvent builds one event publication intent.
-func (s *Service) buildEvent(
-	eventType event.Type,
-	scope tenancy.Scope,
-	subject string,
-	subjectVersion uint64,
-	actor id.PrincipalID,
-	at time.Time,
-) (event.Envelope, error) {
-	eventID, err := s.ids.NewEventID()
-	if err != nil {
-		return event.Envelope{}, err
-	}
-	envelope := event.Envelope{
-		ID:             eventID,
-		Type:           eventType,
-		Source:         event.Source{Kind: event.SourceShell, PrincipalID: actor},
-		At:             at,
-		Scope:          scope,
-		SubjectID:      subject,
-		SubjectVersion: subjectVersion,
-	}
-	if err := envelope.Validate(); err != nil {
-		return event.Envelope{}, err
-	}
-	return envelope, nil
-}
-
-func publishEffect() event.PostCommitEffect {
-	return event.PostCommitEffect{Kind: event.PostPublishEvent}
 }
 
 // confirmedStopEvidence returns the stop evidence of the latest earlier
@@ -267,10 +140,10 @@ func (s *Service) Activate(ctx context.Context, command ActivateCommand) (Activa
 	if !command.Caller.valid() {
 		return ActivationResult{}, fault.New(fault.Forbidden, "request activation requires the internal engine caller")
 	}
-	if err := requireProjectScope(command.Scope); err != nil {
+	if err := command.Scope.RequireProject(); err != nil {
 		return ActivationResult{}, err
 	}
-	current, err := s.state.Load(ctx, command.Scope, command.ExecutionID)
+	current, err := s.config.State.Load(ctx, command.Scope, command.ExecutionID)
 	if err != nil {
 		return ActivationResult{}, err
 	}
@@ -324,7 +197,7 @@ func (s *Service) Activate(ctx context.Context, command ActivateCommand) (Activa
 	if err != nil {
 		return ActivationResult{}, err
 	}
-	at := s.clock.Now()
+	at := s.config.Clock.Now()
 	_, activation, err := flow.Reduce(current, flow.ActivateFact{
 		ExecutionID: command.ExecutionID,
 		ActionID:    command.ActionID,
@@ -353,18 +226,14 @@ func (s *Service) Activate(ctx context.Context, command ActivateCommand) (Activa
 		)
 	}
 	actor := command.Caller.principal()
-	record, err := s.buildReceipt(
+	record, audit, err := event.CommandRecords(s.config.IDs,
 		command.Scope, actor, string(operationActivate), command.CallerKey,
-		command.Content, at, command.ExecutionID,
-	)
+		command.Content, at, nil)
 	if err != nil {
 		return ActivationResult{}, err
 	}
-	audit, err := s.buildAudit(command.Scope, actor, string(operationActivate), at)
-	if err != nil {
-		return ActivationResult{}, err
-	}
-	envelope, err := s.buildEvent(
+	record.ExecutionID = command.ExecutionID
+	envelope, err := event.ShellEvent(s.config.IDs,
 		event.TypeActionRequested, command.Scope, string(command.ExecutionID),
 		current.Version+1, actor, at,
 	)
@@ -402,9 +271,9 @@ func (s *Service) Activate(ctx context.Context, command ActivateCommand) (Activa
 		Audit:                    []event.Audit{audit},
 		Events:                   events,
 		Authority:                activationAuthority(command),
-		PostCommit:               []event.PostCommitEffect{publishEffect()},
+		PostCommit:               []event.PostCommitEffect{event.PublishEffect()},
 	}
-	return s.activations.Activate(ctx, unit)
+	return s.config.Activations.Activate(ctx, unit)
 }
 
 // resolveReceiptContent is the retry-identity content of one request answer.
@@ -483,44 +352,54 @@ func resolveAuthority(
 }
 
 // requireCurrentAssignmentAuthority verifies the respondent kind and re-reads
-// the exact current assignment fact at the commit boundary.
+// the exact current assignment fact at the commit boundary. The bool marks a
+// raced execution version, distinct from a refusal of assignment authority.
 func (s *Service) requireCurrentAssignmentAuthority(
 	ctx context.Context,
 	command ResolveCommand,
 	assignment Assignment,
 	op authorize.Operation,
 	replay bool,
-) error {
+) (bool, error) {
 	switch assignment.Kind {
 	case AssignmentRole:
 		if command.Actor.Kind != identity.KindHuman {
-			return fault.New(fault.Forbidden, "a role assignment requires a human respondent")
+			return false, fault.New(fault.Forbidden, "a role assignment requires a human respondent")
 		}
 	case AssignmentService:
 		if command.Actor.Kind != identity.KindService {
-			return fault.New(fault.Forbidden, "a service assignment requires a service respondent")
+			return false, fault.New(fault.Forbidden, "a service assignment requires a service respondent")
 		}
 		if string(command.Actor.ID) != string(assignment.ServiceID) {
-			return fault.New(fault.Forbidden, "the respondent is not the assigned service")
+			return false, fault.New(fault.Forbidden, "the respondent is not the assigned service")
 		}
 	default:
-		return fault.New(fault.InvalidInput, "request assignment is invalid")
+		return false, fault.New(fault.InvalidInput, "request assignment is invalid")
 	}
 	reads := resolveAuthority(op, command, assignment, replay)
-	facts, err := s.authority.Read(ctx, reads)
+	facts, err := s.config.Authority.Read(ctx, reads)
 	if err != nil {
-		return err
+		class, _ := fault.ClassOf(err)
+		return class == fault.VersionConflict, err
 	}
-	return authorize.Confirm(reads, facts)
+	err = authorize.Confirm(reads, facts)
+	// The production reader sets Allowed=false for a mismatched version,
+	// so Confirm can report Forbidden rather than VersionConflict.
+	class, _ := fault.ClassOf(err)
+	if (class == fault.Forbidden || class == fault.VersionConflict) && len(facts) == len(reads) {
+		for i, read := range reads {
+			if read.Check == authorize.CheckExecutionVersion && facts[i].Version != read.ExpectedVersion && authorize.Confirm(reads[:i], facts[:i]) == nil {
+				return true, err
+			}
+		}
+	}
+	return false, err
 }
 
 // Resolve builds one authorized request-resolution commit unit. Decision,
 // actor and assignment never come from the workload-controlled response.
 func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveResult, error) {
-	if err := checkActor(command.Actor); err != nil {
-		return ResolveResult{}, err
-	}
-	if err := requireProjectScope(command.Scope); err != nil {
+	if err := authorize.CheckProjectActor(command.Actor, command.Scope); err != nil {
 		return ResolveResult{}, err
 	}
 	if !command.Actor.Scope.Contains(command.Scope) {
@@ -535,14 +414,18 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 	if len(command.Note) > engine.MaxNoteBytes {
 		return ResolveResult{}, fault.New(fault.InvalidInput, fmt.Sprintf("request note is %d bytes; at most %d are allowed", len(command.Note), engine.MaxNoteBytes))
 	}
-	op, err := s.authorizeOperation(ctx, command.Actor, operationResolve, command.Scope)
+	op, err := authorize.CheckOperation(ctx, s.config.Authorizer, command.Actor, operationResolve, command.Scope)
 	if err != nil {
 		return ResolveResult{}, err
 	}
-	current, err := s.state.Load(ctx, command.Scope, command.ExecutionID)
+	current, err := s.config.State.Load(ctx, command.Scope, command.ExecutionID)
 	if err != nil {
 		return ResolveResult{}, err
 	}
+	return s.resolveLoaded(ctx, command, op, current)
+}
+
+func (s *Service) resolveLoaded(ctx context.Context, command ResolveCommand, op authorize.Operation, current engine.Execution) (ResolveResult, error) {
 	index, action, err := requireRequest(current, command.ActionID)
 	if err != nil {
 		return ResolveResult{}, err
@@ -594,24 +477,30 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 	if err := schema.Validate(command.Response); err != nil {
 		return ResolveResult{}, err
 	}
-	at := s.clock.Now()
+	at := s.config.Clock.Now()
 	if !answered && !at.Before(action.Deadline) {
 		return ResolveResult{}, fault.New(fault.DeadlineExpired, fmt.Sprintf("action %q is at or past its deadline", command.ActionID))
 	}
-	if err := s.requireCurrentAssignmentAuthority(ctx, command, assignment, op, answered); err != nil {
+	if raced, err := s.requireCurrentAssignmentAuthority(ctx, command, assignment, op, answered); err != nil {
+		// A concurrent answer can advance the execution between Load and the
+		// version authority read. Only an answered action may enter the replay
+		// path; never refresh a guard for a new decision. This second pass
+		// checks the current assignment again and cannot retry the reload.
+		if !answered && raced {
+			winner, loadErr := s.config.State.Load(ctx, command.Scope, command.ExecutionID)
+			if loadErr == nil {
+				_, settled, readErr := requireRequest(winner, command.ActionID)
+				if readErr == nil && settled.Request.Answer != nil {
+					return s.resolveLoaded(ctx, command, op, winner)
+				}
+			}
+		}
 		return ResolveResult{}, err
 	}
-	if !answered && command.Decision == DecisionPass && !command.AllowStale && s.refHeads != nil {
+	if !answered && command.Decision == DecisionPass && !command.AllowStale && s.config.RefHeads != nil {
 		if target, ok := ExtractGitRefUpdateSubject(action.Request.Subject); ok {
-			head, err := s.refHeads.LatestRefHead(ctx, command.Scope, target.Resource, target.Ref)
-			if err != nil {
+			if err := s.checkLegacyTarget(ctx, command, target); err != nil {
 				return ResolveResult{}, err
-			}
-			if stale, _, reason := EvaluateGitRefStaleness(target, head); stale {
-				return ResolveResult{}, fault.New(
-					fault.VersionConflict,
-					fmt.Sprintf("cannot approve stale git.ref.update request: %s; pass allow_stale=true (or --allow-stale) to override", reason),
-				)
 			}
 		}
 	}
@@ -655,17 +544,13 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 		return ResolveResult{}, fault.Wrap(fault.InternalFailure, "request receipt content could not be encoded", err)
 	}
 	idempotencyKey := fmt.Sprintf("%s/%s", command.ExecutionID, command.ActionID)
-	record, err := s.buildReceipt(
+	record, audit, err := event.CommandRecords(s.config.IDs,
 		command.Scope, command.Actor.ID, string(op.Name), idempotencyKey,
-		receipt.Content{MediaType: "application/json", Bytes: encoded}, at, command.ExecutionID,
-	)
+		receipt.Content{MediaType: "application/json", Bytes: encoded}, at, nil)
 	if err != nil {
 		return ResolveResult{}, err
 	}
-	audit, err := s.buildAudit(command.Scope, command.Actor.ID, string(op.Name), at)
-	if err != nil {
-		return ResolveResult{}, err
-	}
+	record.ExecutionID = command.ExecutionID
 	var approvalDecision *ApprovalDecision
 	if !answered && command.Decision == DecisionPass && assignment.Kind == AssignmentRole {
 		decisionID, err := s.newDecisionID(command.ExecutionID, command.ActionID, record.ID)
@@ -691,10 +576,10 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 			Subject:     *action.Request.Subject,
 			Approver:    command.Actor.ID,
 			ResolvedAt:  at,
-			ExpiresAt:   at.Add(s.decisionTTL),
+			ExpiresAt:   at.Add(s.config.DecisionTTL),
 		}
 	}
-	envelope, err := s.buildEvent(
+	envelope, err := event.ShellEvent(s.config.IDs,
 		event.TypeRequestResolved, command.Scope, string(command.ExecutionID),
 		current.Version+1, command.Actor.ID, at,
 	)
@@ -735,6 +620,8 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 		}
 	}
 	unit := ResolveUnit{
+		Respondent:               command.Actor,
+		AllowStale:               command.AllowStale,
 		Owner:                    command.Scope,
 		ExecutionID:              command.ExecutionID,
 		ActionID:                 command.ActionID,
@@ -754,7 +641,7 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 		Events:                   events,
 		Authority:                resolveAuthority(op, command, assignment, answered),
 		PostCommit: []event.PostCommitEffect{
-			publishEffect(),
+			event.PublishEffect(),
 			{Kind: event.PostRefreshCredential},
 		},
 	}
@@ -765,7 +652,28 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 	} else if err := unit.Validate(); err != nil {
 		return ResolveResult{}, err
 	}
-	return s.resolutions.Resolve(ctx, unit)
+	return s.config.Resolutions.Resolve(ctx, unit)
+}
+
+// Coding settlement checks the candidate first and holds a live Git
+// observation through the commit. Report arrival order is legacy-only.
+func (s *Service) checkLegacyTarget(ctx context.Context, command ResolveCommand, target GitRefUpdateSubject) error {
+	if resolver, ok := s.config.Resolutions.(interface {
+		CodingReview(context.Context, tenancy.Scope, id.ExecutionID) (bool, error)
+	}); ok {
+		coding, err := resolver.CodingReview(ctx, command.Scope, command.ExecutionID)
+		if err != nil || coding {
+			return err
+		}
+	}
+	head, err := s.config.RefHeads.LatestRefHead(ctx, command.Scope, target.Resource, target.Ref)
+	if err != nil {
+		return err
+	}
+	if stale, _, reason := EvaluateGitRefStaleness(target, head); stale {
+		return fault.New(fault.VersionConflict, fmt.Sprintf("cannot approve stale git.ref.update request: %s; pass allow_stale=true (or --allow-stale) to override", reason))
+	}
+	return nil
 }
 
 // requestResolvedEventData is the bounded JSON payload emitted on
@@ -785,7 +693,7 @@ type requestResolvedEventData struct {
 // test harnesses), it delegates directly; otherwise it derives a deterministic
 // dec_<hex> identity from the execution, action and receipt identities.
 func (s *Service) newDecisionID(executionID id.ExecutionID, actionID id.ActionID, receiptID id.ReceiptID) (id.DecisionID, error) {
-	if source, ok := s.ids.(DecisionIDSource); ok {
+	if source, ok := s.config.IDs.(DecisionIDSource); ok {
 		decisionID, err := source.NewDecisionID()
 		if err != nil {
 			return "", err

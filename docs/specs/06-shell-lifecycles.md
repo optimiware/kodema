@@ -35,12 +35,12 @@ Thread content includes title, Markdown description/messages, optional same-proj
 | Select pipeline | Open; selection authority and expected version; no nonterminal current execution | Record selection, inputs and initiating principal together |
 | Start/create-and-start | Open; current authority; operator-only start requires a failed current execution | Queue immutable snapshot, apply [THR-01](#thr-01), append history, receipt/events |
 | Start another stage | Unpurged `done` with a different pipeline, or unpurged `settled`; same start and selection checks | Reopen and clear settlement markers in the start transaction |
-| Restart | Open; start and cancellation authority; optional reason/pipeline/inputs | Cancel current nonterminal execution as `superseded` and queue its replacement atomically |
+| Restart | Open; restart, start, cancellation and applicable selection authority | Use the same admission as start. Supersede the active writer or current execution and queue its replacement atomically. The optional reason is audit text. |
 | Ask | Open; authorized human or current writer; expected thread version | Bind question, assignment and selection; enter `waiting`, cancel current nonterminal execution (`requested`), revoke its credential |
-| Reply | Waiting; matching question/version, assigned respondent; for bound work, initiator still authorized to start | Record answer and reopen; queue exactly one fresh execution for bound work, otherwise return `execution_id: ""` |
+| Reply | Waiting; matching question/version, assigned respondent; for bound work, initiator still authorized to start | Record answer and reopen; queue exactly one fresh execution for bound work, otherwise omit `execution_id` (empty Go value) |
 | Complete | Open; versioned current authority; completion barrier below | Enter `done` with optional reason |
 | Cancel | Open or waiting; versioned current authority | Enter `cancelled`, close any question, revoke decisions, cancel all nonterminal executions and revoke their credentials; clear only the matching writer |
-| Current execution succeeds | Open, current ID matches, [effective policy](03-admission.md#adm-01) true and completion barrier satisfied | Enter `done`; otherwise do not complete |
+| Current execution succeeds | Open, current ID matches, [effective policy](03-admission.md#adm-01) true and completion barrier satisfied; coding work requires [current delivery](thread-continuity.md#tc-05) | Enter `done`; otherwise do not complete |
 | Current execution fails | Open | Remain open; operator follow-up except for `needs_revision` |
 | Idle settlement | Open for 30 days since last substantive activity; no active executions, turns, handoffs or pending deliveries | Enter `settled` |
 | Room purge | Still closed 30 days after `settled_at`; same settlement generation | Mark purged and remove disposable room data per [retention](../../KODEMA.md#thread-rooted-runs-and-disposable-agent-turns); never reopen |
@@ -51,7 +51,7 @@ Thread content includes title, Markdown description/messages, optional same-proj
 
 Disposable conversational **turns** (`queued` -> `running` -> `done | failed | cancelled | expired`) run concurrently alongside governed executions under the [five core primitives](thread-rooted-primitives.md): at most one `running` turn and five `queued` turns per `(thread, service)` lane, claimed in submission order via `turn.claim` with SHA-256 `kodturn.` claim-proof fencing, steered/paused strictly via `turn.control` (`steer`/`pause`), and cancelled individually via `turn.cancel` without affecting sibling turns or executions. A turn never mutates the thread's selected pipeline, inputs, initiator, `current_execution`, `execution_history`, or lifecycle state.
 
-In addition to the caller-supplied lifecycle version, guard ask against the current execution's version, reply against the interrupted execution's version, and cancel against every affected nonterminal execution's version. A competing commit yields `version_conflict` with no partial changes. Re-read the thread before retrying.
+In addition to the caller-supplied lifecycle version, guard ask against the current execution's version, reply against the interrupted execution's version, and cancel against every affected nonterminal execution's version. Cancel and Complete both pin the observed current execution and writer. An operator retry also pins the failed execution's thread owner and the thread's current execution ID. A competing commit yields `version_conflict` with no partial changes. Re-read the thread before retrying.
 
 ### THR-01
 
@@ -66,11 +66,15 @@ In addition to the caller-supplied lifecycle version, guard ask against the curr
 
 Ask cancels the current nonterminal execution, if any, and discards its staged outputs. It creates a conversation message, not a request action and not approval evidence. Before asking, the workload saves context in a durable external store and references it in the question. Disposable paths and process-local IDs cannot be restoration sources.
 
-Apply [CMD-01](04-persistence.md#cmd-01) before fresh-state checks. A new ask requires `open`. Bind the handoff to the interrupted execution's selection (pipeline ID, exact YAML hash, resolved inputs, initiating principal and effective settlement policy). If there is no interrupted execution, bind the explicit thread selection and definition at ask time, or record that no pipeline was selected. Do not infer a selection from the most recent history entry.
+Apply [CMD-01](04-persistence.md#cmd-01) before fresh-state checks. A committed ask can replay while waiting and a committed reply can replay after reopening. On a receipt miss, ask requires `open` and reply requires `waiting` with the exact question and assignment. A wrong-state command cannot reach admission.
+
+Bind the handoff to the interrupted execution's selection (pipeline ID, exact YAML hash, ordinary inputs, binding sources, initiating principal and effective settlement policy). If there is no interrupted execution, bind the explicit thread selection and definition at ask time, or record that no pipeline was selected. Do not infer a selection from the most recent history entry.
 
 Reply checks current assignment; response authority grants no execution permissions or pipeline choice. For a bound pipeline, recheck the initiator's current start authority and run fresh admission with the bound inputs and updated conversation. Pin the checked definition version at commit. A different YAML hash yields `version_conflict`, not silent substitution. On failure leave the question outstanding and commit no answer or execution. Restore the selected definition before retrying, or cancel and start new work. An identical authorized retry of a committed reply returns the same result even after the pipeline changes.
 
-The new execution starts at the first action with new workspace/credential/deadlines and its own decisions. Admitted thread-rooted executions receive an immutable bounded `WorkOrder` (`title`, `description`, `metadata`, `repository_resource_id`, `work_ref`, `work_commit`, `plan_ref`, `plan_revision`, `instruction`, `handoff_answer`, explicit `references`) materialized read-only under `/kodema/thread/` (`title`, `description`, `metadata.json`, `spec.json`) plus bounded handoff messages in `/kodema/thread.json` (≤64 KiB, never an automatic JetStream chat dump). The Userland restoring action loads referenced context; a missing reference fails **that action**, rather than silently starting from incomplete context. Kernel does not understand agent checkpoints.
+The new execution starts at the first action with new workspace/credential/deadlines and its own decisions. [Materialize](07-runtime-secrets.md#1-preparation) thread content, the admitted `work_order.json` when present and bounded handoff messages in `/kodema/thread.json` (≤64 KiB, never an automatic JetStream chat dump). The Userland restoring action loads referenced context; a missing reference fails **that action**, rather than silently starting from incomplete context. Kernel does not understand agent checkpoints.
+
+For coding runs, use [TC-01](thread-continuity.md#tc-01) to bind ordinary inputs separately from server-derived values and recheck the original initiator on reply. [TC-05](thread-continuity.md#tc-05) restricts automatic completion to eligible delivery.
 
 ## 5. Progress and inbox
 

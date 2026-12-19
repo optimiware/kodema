@@ -616,6 +616,7 @@ type actionOverrides struct {
 	budget    *yaml.Node
 	outputs   *yaml.Node
 	subject   *yaml.Node
+	revisions []mappingEntry
 }
 
 func (c *templateCompiler) expandUsesAction(node *yaml.Node, label string, origin templateOrigin, depth int, stack []string) ([]*yaml.Node, error) {
@@ -664,6 +665,8 @@ func (c *templateCompiler) expandUsesAction(node *yaml.Node, label string, origi
 			overrides.outputs = entry.value
 		case "subject":
 			overrides.subject = entry.value
+		case "publishes_revision", "checks_revision":
+			overrides.revisions = append(overrides.revisions, entry)
 		case "image", "commands", "request":
 			return nil, invalidInputf("%s cannot combine uses with %q", label, entry.key)
 		default:
@@ -940,7 +943,7 @@ func prefixAndRewireActions(actions []*yaml.Node, prefix, label string, originDe
 }
 
 // rewriteSiblingReferences rewrites `{from: <sibling>.outputs.<key>}` mappings
-// inside `subject` or `with` when a multi-action template's steps are prefixed.
+// inside `subject`, `checks_revision` or `with` when template steps are prefixed.
 // Any node whose recorded origin depth is < currentDepth was supplied by an
 // enclosing caller via `with:` and is skipped so caller references are never
 // hijacked by an internal step of the same name.
@@ -1862,6 +1865,9 @@ func (c *templateCompiler) substituteStringNode(node *yaml.Node, tpl *parsedTemp
 }
 
 func (c *templateCompiler) applyMultiActionOverrides(actions []*yaml.Node, overrides actionOverrides, label string) error {
+	if len(overrides.revisions) > 0 {
+		return invalidInputf("%s cannot declare revisions on a multi-action template", label)
+	}
 	if overrides.outputs != nil {
 		return invalidInputf("%s cannot override outputs on a multi-action template", label)
 	}
@@ -1912,6 +1918,16 @@ func (c *templateCompiler) applyActionOverrides(actionNode *yaml.Node, overrides
 	deferredUses, err := isDeferredUsesAction(actionNode)
 	if err != nil {
 		return err
+	}
+	for _, entry := range overrides.revisions {
+		if findMappingValue(actionNode, entry.key) != nil {
+			return invalidInputf("%s cannot replace the template's %s declaration", label, entry.key)
+		}
+		value, err := c.cloneNode(entry.value)
+		if err != nil {
+			return err
+		}
+		setMappingNode(actionNode, entry.key, value)
 	}
 	if overrides.timeout != nil {
 		clonedTimeout, err := c.cloneNode(overrides.timeout)
@@ -2041,120 +2057,7 @@ func isDeferredUsesAction(node *yaml.Node) (bool, error) {
 // Inside non-`git://` templates (`kodema/*@v1` or `./`):
 //   - Every entry must specify both an explicit `repository` and an explicit `ref`.
 func resolveTemplateScriptsNode(node *yaml.Node, origin templateOrigin, label string) ([]definition.ScriptMount, error) {
-	items, err := sequenceNodes(node, label+" scripts")
-	if err != nil {
-		return nil, err
-	}
-	if len(items) == 0 {
-		return nil, nil
-	}
-	mounts := make([]definition.ScriptMount, 0, len(items))
-	for index, item := range items {
-		itemLabel := fmt.Sprintf("%s script %d", label, index)
-		var mount definition.ScriptMount
-		switch item.Kind {
-		case yaml.ScalarNode:
-			text, err := scalarValue(item, itemLabel)
-			if err != nil {
-				return nil, err
-			}
-			if text == "" {
-				return nil, invalidInputf("%s is empty", itemLabel)
-			}
-			if strings.Count(text, "@") > 1 {
-				return nil, invalidInputf("%s %q must contain at most one '@'", itemLabel, text)
-			}
-			if before, after, ok := strings.Cut(text, "@"); ok {
-				if before == "" || after == "" {
-					return nil, invalidInputf("%s %q must specify both repository and ref around '@'", itemLabel, text)
-				}
-				ref, err := normalizeScriptRef(after, itemLabel)
-				if err != nil {
-					return nil, err
-				}
-				mount = definition.ScriptMount{Repository: before, Ref: ref}
-			} else {
-				if origin.gitRepo != "" && text == origin.gitRepo {
-					mount = definition.ScriptMount{Repository: origin.gitRepo, Ref: origin.gitSHA}
-				} else {
-					return nil, invalidInputf("%s for repository %q must specify an explicit ref", itemLabel, text)
-				}
-			}
-		case yaml.MappingNode:
-			entries, err := mappingEntries(item, itemLabel)
-			if err != nil {
-				return nil, err
-			}
-			var repoNode, refNode, pathNode *yaml.Node
-			for _, entry := range entries {
-				switch entry.key {
-				case "repository":
-					repoNode = entry.value
-				case "ref":
-					refNode = entry.value
-				case "path":
-					pathNode = entry.value
-				default:
-					return nil, invalidInputf("%s has unknown field %q", itemLabel, entry.key)
-				}
-			}
-			var repo string
-			if repoNode == nil {
-				if origin.gitRepo == "" {
-					return nil, invalidInputf("%s omits repository, which is only allowed inside git:// templates", itemLabel)
-				}
-				repo = origin.gitRepo
-			} else {
-				repo, err = scalarValue(repoNode, itemLabel+" repository")
-				if err != nil {
-					return nil, err
-				}
-				if repo == "" {
-					return nil, invalidInputf("%s repository is empty", itemLabel)
-				}
-			}
-			var ref string
-			if refNode == nil {
-				if origin.gitRepo != "" && repo == origin.gitRepo {
-					ref = origin.gitSHA
-				} else {
-					return nil, invalidInputf("%s for repository %q requires an explicit ref", itemLabel, repo)
-				}
-			} else {
-				rawRef, err := scalarValue(refNode, itemLabel+" ref")
-				if err != nil {
-					return nil, err
-				}
-				ref, err = normalizeScriptRef(rawRef, itemLabel)
-				if err != nil {
-					return nil, err
-				}
-			}
-			var scriptPath string
-			if pathNode != nil {
-				scriptPath, err = scalarValue(pathNode, itemLabel+" path")
-				if err != nil {
-					return nil, err
-				}
-			}
-			mount = definition.ScriptMount{
-				Repository: repo,
-				Ref:        ref,
-				Path:       scriptPath,
-			}
-		default:
-			return nil, invalidInputf("%s must be a string or a mapping", itemLabel)
-		}
-		if err := definition.ValidateScriptMount(mount); err != nil {
-			return nil, err
-		}
-		mounts = append(mounts, mount)
-	}
-	deduped := definition.MergeScriptMounts(mounts, nil)
-	if err := definition.ValidateScriptMounts(deduped); err != nil {
-		return nil, err
-	}
-	return deduped, nil
+	return scriptMounts(node, label, &origin)
 }
 
 func (c *templateCompiler) resolveInlineTemplateActionScripts(actionNode *yaml.Node, origin templateOrigin, label string) error {

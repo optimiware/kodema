@@ -67,10 +67,10 @@ func replayedRevokeResult(record receipt.Record) (RevokeResult, error) {
 // lookupReceipt consults the receipt seam for one request. A request without a
 // receipt identity cannot replay and falls through to the ordinary path.
 func (manager *Manager) lookupReceipt(ctx context.Context, requested receipt.Record) (receipt.Record, bool, error) {
-	if manager.receipts == nil || requested.Key.CallerKey == "" {
+	if manager.config.Receipts == nil || requested.Key.CallerKey == "" {
 		return receipt.Record{}, false, nil
 	}
-	record, found, err := manager.receipts.Lookup(ctx, requested.Key)
+	record, found, err := manager.config.Receipts.Lookup(ctx, requested.Key)
 	if err != nil {
 		return receipt.Record{}, false, publicFault("credential receipt is unavailable", err, fault.DependencyUnavailable)
 	}
@@ -122,7 +122,7 @@ func (manager *Manager) replayRevoke(ctx context.Context, request RevokeRequest,
 		return RevokeResult{Mutation: committed.Mutation, Invalidation: invalidation}, true, err
 	}
 	committed.Invalidation = invalidation
-	if err := manager.invalidations.Invalidate(ctx, invalidation); err != nil {
+	if err := manager.config.Invalidations.Invalidate(ctx, invalidation); err != nil {
 		return committed, true, publicFault("credential invalidation failed", err, fault.UncertainExternalEffect)
 	}
 	committed.Invalidated = true

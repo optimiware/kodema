@@ -121,12 +121,17 @@ func (executor *Executor) Run(ctx context.Context, command git.Command) (git.Com
 	}
 
 	child := executor.command(ctx, executor.path, command.Args...)
+	if lock := native.PolicyUpdateLock(ctx); lock != nil {
+		child.ExtraFiles = append(child.ExtraFiles, lock)
+	}
 	extra := native.CommandEnvironment(ctx)
 	environment := make([]string, 0, len(executor.env)+len(extra))
 	environment = append(environment, executor.env...)
 	environment = append(environment, extra...)
 	child.Env = environment
-	child.Stdin = nil
+	if command.Stdin != "" {
+		child.Stdin = strings.NewReader(command.Stdin)
+	}
 	stdout := newBoundedBuffer(executor.maxOut)
 	stderr := newBoundedBuffer(executor.maxOut)
 	child.Stdout = stdout

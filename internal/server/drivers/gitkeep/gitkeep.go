@@ -13,7 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/apps/git"
 	gitapp "github.com/optimiware/kodema/internal/apps/git/app"
 	"github.com/optimiware/kodema/internal/id"
@@ -37,6 +40,55 @@ type Config struct {
 	// Executor is an optional injected native boundary. A nil value builds the
 	// isolated production executor.
 	Executor git.CommandExecutor
+}
+
+// KeepGit is the mounted-volume fallback for an installation with no live
+// companion (and therefore no continuity pin creators). Never run this
+// alongside a worker's guarded sweep of the same volume.
+func (keeper *Keeper) KeepGit(ctx context.Context, q api.GitKeepRequest) error {
+	if !q.Valid() {
+		return fmt.Errorf("invalid Git retention binding")
+	}
+	if len(keeper.repositories) > 0 && !slices.Contains(keeper.repositories, q.Repository) {
+		return nil
+	}
+	if q.Operation == api.GitBeginScan {
+		return ctx.Err()
+	}
+	if q.Operation != api.GitApplyScan || q.Commits == nil {
+		return fmt.Errorf("incomplete Git retention scan")
+	}
+	if q.AddOnly {
+		return keeper.store.ProtectEvidence(ctx, id.TenantID(q.TenantID), q.Repository, *q.Commits, q.Attempts)
+	}
+	return keeper.store.KeepEvidence(ctx, id.TenantID(q.TenantID), q.Repository, *q.Commits, q.Attempts)
+}
+
+// ProtectLegacy covers pre-metadata bindings on an explicitly mounted tenant.
+// Probe by object identity inside this volume only; never guess a repository
+// from a resource ID, contact a different worker, or delete any existing keep.
+func (keeper *Keeper) ProtectLegacy(ctx context.Context, tenant string, oids []string) error {
+	typed, err := id.ParseTenantID(tenant)
+	if err != nil {
+		return err
+	}
+	names := keeper.repositories
+	if len(names) == 0 {
+		names, err = keeper.storage.RetentionRepositories(ctx, typed)
+		if err != nil {
+			return err
+		}
+	}
+	var failures []error
+	for _, name := range names {
+		if name == "admin" || strings.HasPrefix(name, "admin/") {
+			continue
+		}
+		if err := keeper.store.ProtectEvidence(ctx, typed, name, []string{}, oids); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
 }
 
 // Keeper reconciles managed keep refs for one tenant and its served

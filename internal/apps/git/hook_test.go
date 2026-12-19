@@ -476,6 +476,33 @@ func TestHookPreReceiveStoredIntentObservedCandidateIsAccepted(t *testing.T) {
 	}
 }
 
+func TestManagedIntentCannotRecoverFromObservedCandidate(t *testing.T) {
+	f := newHookFixture(t)
+	f.verifier.script(testCredential, executionScript("exe-1"))
+	line := zeroObjectID + " " + hookA + " refs/heads/work/a\n"
+	if _, err := f.hook.RunPreReceive(t.Context(), strings.NewReader(line)); err != nil {
+		t.Fatal(err)
+	}
+	// Model a durable managed intent after the hook process was interrupted.
+	entry := f.journal.recorded()[0]
+	entry.Managed = true
+	if err := f.journal.Record(t.Context(), entry); err != nil {
+		t.Fatal(err)
+	}
+	f.executor.setRef(entry.Repository, entry.Ref, entry.Candidate)
+	if got, err := f.service.Recover(t.Context(), entry.SourceEventID); err != nil || got.Outcome != git.RecoveryUnknown || len(f.verifier.reportRequests()) != 0 {
+		t.Fatalf("observation attributed another receive: %+v %v", got, err)
+	}
+	for range 2 {
+		if _, err := f.hook.RunPostReceive(t.Context(), strings.NewReader(line)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.verifier.reportRequests()) != 1 || f.executor.updateRefCount() != 0 {
+		t.Fatal("post-receive did not converge")
+	}
+}
+
 func TestHookPreReceiveRejectsMalformedLines(t *testing.T) {
 	f := newHookFixture(t)
 	cases := map[string]string{

@@ -8,7 +8,7 @@
 #     -count=1 -timeout=20m ./test/e2e/...
 #
 # The script opens kubectl port-forwards to svc/kodema and svc/oauthsonas,
-# acquires all four canonical persona tokens from scripts/oauthsonas-token into
+# acquires all five persona tokens from scripts/oauthsonas-token into
 # private 0600 files, hands only those paths to the common run-installation.sh
 # runner, and runs the supplied command. It never enables shell tracing, never
 # dumps the environment, headers, bodies, Secrets or raw subprocess diagnostics,
@@ -96,7 +96,7 @@
 #   Q01_TENANT_ID                 default $Q01_PROJECT_ID
 #   Q01_WORKLOAD_API_URL          default https://<tls name>:8443
 #   Q01_WORKLOAD_CA_FILE          default $Q01_CA_PEM
-#   Q01_SUBJECT_ADMIN/ENGINEER/REVIEWER/OPERATOR  default the persona name
+#   Q01_SUBJECT_ADMIN/ENGINEER/BOB/REVIEWER/OPERATOR  default the persona name
 #
 # The staged descriptor carries no Git block: the stage run is the ten non-Git
 # scenarios. Supplying an existing descriptor is how a Git-enabled run is
@@ -212,7 +212,7 @@ forward_pids=()
 cleanup() {
   local status=$?
   set +e
-  unset Q01_TOKEN Q01_ADMIN_TOKEN_FILE Q01_ENGINEER_TOKEN_FILE Q01_REVIEWER_TOKEN_FILE Q01_OPERATOR_TOKEN_FILE
+  unset Q01_TOKEN Q01_ADMIN_TOKEN_FILE Q01_ENGINEER_TOKEN_FILE Q01_BOB_TOKEN_FILE Q01_REVIEWER_TOKEN_FILE Q01_OPERATOR_TOKEN_FILE
   trap - EXIT INT TERM HUP
   if (( ${#forward_pids[@]} > 0 )); then
     local pid attempt alive
@@ -335,7 +335,7 @@ acquire_token() {
   printf '%s' "$token"
 }
 
-personas=(admin engineer reviewer operator)
+personas=(admin engineer reviewer operator bob)
 declare -A token_files=()
 for persona in "${personas[@]}"; do
   token_file="$work/${persona}-token"
@@ -391,6 +391,7 @@ else
       "${oauth_host}:${oauth_port}:127.0.0.1" "$access_file" \
       "${Q01_SUBJECT_ADMIN:-${KODEMA_STAGE_SUBJECT_ADMIN:-admin}}" "${Q01_SUBJECT_ENGINEER:-${KODEMA_STAGE_SUBJECT_ENGINEER:-engineer}}" \
       "${Q01_SUBJECT_REVIEWER:-${KODEMA_STAGE_SUBJECT_REVIEWER:-reviewer}}" "${Q01_SUBJECT_OPERATOR:-${KODEMA_STAGE_SUBJECT_OPERATOR:-operator}}" \
+      "${Q01_SUBJECT_BOB:-${KODEMA_STAGE_SUBJECT_BOB:-bob}}" \
       "$smoke_git" "$git_url" "$git_workload_url" "$git_service_id" "$git_admin_binding_id" "$git_admin_resource_id" \
       "$smoke_repository" "$smoke_resource_id" "$smoke_binding_id" <<'PY'
 import json
@@ -421,6 +422,7 @@ import sys
     engineer_subject,
     reviewer_subject,
     operator_subject,
+    bob_subject,
     smoke_git,
     git_url,
     git_workload_url,
@@ -430,7 +432,7 @@ import sys
     smoke_repository,
     smoke_resource_id,
     smoke_binding_id,
-) = sys.argv[1:34]
+) = sys.argv[1:]
 document = {
     "schema_version": 1,
     "installation_id": installation_id,
@@ -461,6 +463,7 @@ document = {
             "engineer": {"id": "engineer", "subject": engineer_subject},
             "reviewer": {"id": "reviewer", "subject": reviewer_subject},
             "operator": {"id": "operator", "subject": operator_subject},
+            "bob": {"id": "bob", "subject": bob_subject},
         },
     },
 }
@@ -507,6 +510,7 @@ export Q01_ADMIN_TOKEN_FILE="${token_files[admin]}"
 export Q01_ENGINEER_TOKEN_FILE="${token_files[engineer]}"
 export Q01_REVIEWER_TOKEN_FILE="${token_files[reviewer]}"
 export Q01_OPERATOR_TOKEN_FILE="${token_files[operator]}"
+export Q01_BOB_TOKEN_FILE="${token_files[bob]}"
 if [[ -n "$installation_file" ]]; then
   export Q01_INSTALLATION_FILE="$installation_file"
 fi

@@ -18,6 +18,21 @@ import (
 	"github.com/optimiware/kodema/api"
 )
 
+// CheckApprovalLink checks every identifier against the same freshly
+// resolved request. One matching identifier cannot excuse a conflicting one.
+func CheckApprovalLink(proof api.GitUpdateEvidence, pass api.ExecutionAction) error {
+	if proof.DecisionID == "" && proof.MatchedRequestID == "" {
+		return fmt.Errorf("applied report has no approval link")
+	}
+	if proof.DecisionID != "" && proof.DecisionID != pass.DecisionID {
+		return fmt.Errorf("applied report names another decision")
+	}
+	if proof.MatchedRequestID != "" && proof.MatchedRequestID != pass.ActionID {
+		return fmt.Errorf("applied report names another request")
+	}
+	return nil
+}
+
 // commitPattern accepts the lowercase object identity Git prints for a SHA-1
 // or SHA-256 repository.
 var commitPattern = regexp.MustCompile(`^([a-f0-9]{40}|[a-f0-9]{64})$`)

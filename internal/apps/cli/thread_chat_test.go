@@ -44,80 +44,7 @@ func (s *trackedEventStream) Close() error {
 	return s.chanEventStream.Close()
 }
 
-func TestTaskPromptPipelineStdinNoWatchAndRestartSemantics(t *testing.T) {
-	t.Run("stdin_and_pipeline_uses_thread_restart_when_open_with_current_execution", func(t *testing.T) {
-		var (
-			gotComment api.ThreadCommentRequest
-			gotRestart api.ThreadRestartRequest
-			restartCnt int
-		)
-		transport := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
-			switch inv.Operation {
-			case "thread.read":
-				body, _ := json.Marshal(api.ThreadReadResult{
-					ThreadID:         "task-7",
-					Title:            "Ship v2",
-					State:            "open",
-					ContentVersion:   4,
-					LifecycleVersion: 9,
-					CurrentExecution: "exec-prev",
-					Initiator:        "human-1",
-				})
-				return api.Result{Operation: inv.Operation, Body: body}, nil
-			case "thread.comment":
-				_ = json.Unmarshal(inv.Request.Input, &gotComment)
-				body, _ := json.Marshal(api.ThreadCommentResult{ContentVersion: 5, LifecycleVersion: 9})
-				return api.Result{Operation: inv.Operation, Body: body}, nil
-			case "pipeline.list":
-				body, _ := json.Marshal(api.PipelineListResult{
-					Pipelines: []api.PipelineSummaryView{
-						{PipelineID: "pipe-release", Name: "release-stage", Version: 2},
-					},
-				})
-				return api.Result{Operation: inv.Operation, Body: body}, nil
-			case "thread.restart":
-				restartCnt++
-				_ = json.Unmarshal(inv.Request.Input, &gotRestart)
-				if gotRestart.PipelineID == "release-stage" {
-					return api.Result{}, &api.Error{Code: api.CodeNotFound, Message: "pipeline not found"}
-				}
-				body, _ := json.Marshal(api.ThreadRestartResult{
-					ExecutionID:         "exec-next",
-					SupersededExecution: "exec-prev",
-					LifecycleVersion:    10,
-				})
-				return api.Result{Operation: inv.Operation, Body: body}, nil
-			default:
-				t.Fatalf("unexpected operation %s (must not call service.list or pipeline.apply)", inv.Operation)
-				return api.Result{}, nil
-			}
-		}}
-
-		ports, out, errOut := testPorts(transport)
-		ports.In = strings.NewReader("Run full release checklist\n")
-		cfg := testConfig()
-		cfg.Output = cli.OutputTable
-
-		code := cli.Run(context.Background(), cfg, []string{
-			"thread", "prompt", "task-7",
-			"--stdin",
-			"--pipeline", "release-stage",
-			"--no-watch",
-		}, ports)
-		if code != cli.ExitSuccess {
-			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
-		}
-		if gotComment.Body != "Run full release checklist" {
-			t.Fatalf("comment body = %q", gotComment.Body)
-		}
-		if restartCnt != 2 || gotRestart.PipelineID != "pipe-release" {
-			t.Fatalf("restartCnt=%d req=%+v", restartCnt, gotRestart)
-		}
-		if !strings.Contains(out.String(), "execution_id\texec-next") {
-			t.Fatalf("stdout missing execution_id:\n%s", out.String())
-		}
-	})
-
+func TestTaskPromptInvalidOptions(t *testing.T) {
 	t.Run("usage_errors_rejected_upfront_without_rpc", func(t *testing.T) {
 		cases := []struct {
 			name string
@@ -309,7 +236,7 @@ func TestTaskChatWatchModeAndConcurrentEventsRace(t *testing.T) {
 				_, _ = fmt.Fprintf(pw, "/note user note %d\n", i)
 				_, _ = fmt.Fprintln(pw, "/status")
 			}
-			_, _ = fmt.Fprintln(pw, "/mode implement")
+			_, _ = fmt.Fprintln(pw, "/mode plan")
 			_, _ = fmt.Fprintln(pw, "/quit")
 		}()
 
@@ -321,7 +248,7 @@ func TestTaskChatWatchModeAndConcurrentEventsRace(t *testing.T) {
 		if !stream.closedFlag.Load() {
 			t.Fatal("stream not closed")
 		}
-		if !strings.Contains(out.String(), "mode set to implement") {
+		if !strings.Contains(out.String(), "mode set to plan") {
 			t.Fatalf("stdout missing mode change:\n%s", out.String())
 		}
 	})
@@ -406,12 +333,13 @@ func TestTaskChatContextCancellationLivePipe(t *testing.T) {
 	}
 }
 
-func TestTaskPromptPipelineFlagRejectsTurnFlagsAndOmitsMode(t *testing.T) {
+func TestTaskPromptPipelineFlagMigration(t *testing.T) {
 	t.Run("rejects_turn_only_flags_when_pipeline_is_set", func(t *testing.T) {
 		cases := []struct {
 			name string
 			argv []string
 		}{
+			{"pipeline_alone", []string{"thread", "prompt", "task-1", "hi", "--pipeline", "p1"}},
 			{"mode", []string{"thread", "prompt", "task-1", "hi", "--pipeline", "p1", "--mode", "plan", "--no-watch"}},
 			{"repo", []string{"thread", "prompt", "task-1", "hi", "--pipeline", "p1", "--repo", "shop/web", "--no-watch"}},
 			{"repository_alias", []string{"thread", "prompt", "task-1", "hi", "--pipeline", "p1", "--repository", "shop/web", "--no-watch"}},
@@ -436,42 +364,6 @@ func TestTaskPromptPipelineFlagRejectsTurnFlagsAndOmitsMode(t *testing.T) {
 		}
 	})
 
-	t.Run("omits_mode_in_json_output_when_pipeline_is_used", func(t *testing.T) {
-		tr := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
-			switch inv.Operation {
-			case "thread.read":
-				body, _ := json.Marshal(api.ThreadReadResult{
-					ThreadID: "task-p", Title: "P", State: "open",
-					ContentVersion: 1, LifecycleVersion: 1, Initiator: "human-1",
-				})
-				return api.Result{Operation: inv.Operation, Body: body}, nil
-			case "thread.comment":
-				body, _ := json.Marshal(api.ThreadCommentResult{ContentVersion: 2, LifecycleVersion: 1})
-				return api.Result{Operation: inv.Operation, Body: body}, nil
-			case "thread.start":
-				body, _ := json.Marshal(api.ThreadStartResult{ExecutionID: "exec-p1", LifecycleVersion: 2})
-				return api.Result{Operation: inv.Operation, Body: body}, nil
-			default:
-				t.Fatalf("unexpected op %s", inv.Operation)
-				return api.Result{}, nil
-			}
-		}}
-
-		ports, out, errOut := testPorts(tr)
-		code := cli.Run(context.Background(), testConfig(), []string{
-			"thread", "prompt", "task-p", "Run stage", "--pipeline", "pipe-custom", "--no-watch", "--output", "json",
-		}, ports)
-		if code != cli.ExitSuccess {
-			t.Fatalf("exit = %d; stderr=%q", code, errOut.String())
-		}
-		var raw map[string]any
-		if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
-			t.Fatalf("invalid json: %v\nraw=%q", err, out.String())
-		}
-		if _, hasMode := raw["mode"]; hasMode {
-			t.Fatalf("JSON output must omit mode when --pipeline is used, got: %s", out.String())
-		}
-	})
 }
 
 func TestTaskChatRealServerEnvelopesAndTaskReadSync(t *testing.T) {
@@ -919,49 +811,6 @@ func TestTaskChatLiveThreadRoomRenderingAndSettledReadOnly(t *testing.T) {
 	}
 }
 
-type syncNotifyWriter struct {
-	mu      sync.Mutex
-	buf     strings.Builder
-	updated chan struct{}
-}
-
-func newSyncNotifyWriter() *syncNotifyWriter {
-	return &syncNotifyWriter{updated: make(chan struct{}, 1)}
-}
-
-func (w *syncNotifyWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	n, err := w.buf.Write(p)
-	w.mu.Unlock()
-	select {
-	case w.updated <- struct{}{}:
-	default:
-	}
-	return n, err
-}
-
-func (w *syncNotifyWriter) String() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.buf.String()
-}
-
-func (w *syncNotifyWriter) waitFor(t *testing.T, substr string, timeout time.Duration) {
-	t.Helper()
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	for {
-		if strings.Contains(w.String(), substr) {
-			return
-		}
-		select {
-		case <-w.updated:
-		case <-deadline.C:
-			t.Fatalf("timed out waiting for %q in output:\n%s", substr, w.String())
-		}
-	}
-}
-
 func TestThreadPromptDisposableTurnSingleSendNoSyntheticPipeline(t *testing.T) {
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 
@@ -1058,7 +907,7 @@ func TestThreadPromptDisposableTurnSingleSendNoSyntheticPipeline(t *testing.T) {
 			[]string{"thread", "prompt", "thr-1", "--mode", "implement", "Fix it"},
 			ports,
 		)
-		if code != cli.ExitFailure || !strings.Contains(errOut.String(), "--pipeline") {
+		if code != cli.ExitUsage || !strings.Contains(errOut.String(), "thread build") {
 			t.Fatalf("implement without pipeline = (code=%d, err=%q, out=%q); want failure mentioning --pipeline", code, errOut.String(), out.String())
 		}
 	})

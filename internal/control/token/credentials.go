@@ -23,8 +23,6 @@ package token
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"time"
 
 	"github.com/optimiware/kodema/internal/control/authorize"
@@ -69,15 +67,7 @@ type CredentialAdminConfig struct {
 // intent for service credential operations before delegating the atomic
 // mutation. It holds no cached authority or mutable state.
 type CredentialAdmin struct {
-	authorizer  authorize.Authorizer
-	authority   authorize.AuthorityReader
-	principals  identity.PrincipalReader
-	services    service.ServiceReader
-	credentials CredentialReader
-	manager     CredentialManager
-	receipts    ReceiptLookup
-	clock       Clock
-	ids         IDSource
+	config CredentialAdminConfig
 }
 
 // NewCredentialAdmin validates the injected boundaries.
@@ -102,17 +92,7 @@ func NewCredentialAdmin(config CredentialAdminConfig) (*CredentialAdmin, error) 
 	case config.IDs == nil:
 		return nil, fault.New(fault.InternalFailure, "credential administration requires an identity source")
 	}
-	return &CredentialAdmin{
-		authorizer:  config.Authorizer,
-		authority:   config.Authority,
-		principals:  config.Principals,
-		services:    config.Services,
-		credentials: config.Credentials,
-		manager:     config.Manager,
-		receipts:    config.Receipts,
-		clock:       config.Clock,
-		ids:         config.IDs,
-	}, nil
+	return &CredentialAdmin{config: config}, nil
 }
 
 // The declared registry names used by this capability.
@@ -159,14 +139,14 @@ func (admin *CredentialAdmin) mutate(ctx context.Context, command ServiceCredent
 	if kind == MutationRotate {
 		name = operationCredentialRotate
 	}
-	op, err := admin.authorizeCommand(ctx, command.Actor, name, command.Scope)
+	op, err := authorize.CheckCurrentGrant(ctx, admin.config.Authorizer, admin.config.Principals, command.Actor, name, command.Scope)
 	if err != nil {
 		return IssueResult{}, err
 	}
 	if command.ExpectedVersion == 0 {
 		return IssueResult{}, fault.New(fault.InvalidInput, "credential command expected version is zero")
 	}
-	at := admin.clock.Now()
+	at := admin.config.Clock.Now()
 	if at.IsZero() {
 		return IssueResult{}, fault.New(fault.InvalidInput, "credential administration clock returned zero time")
 	}
@@ -200,19 +180,15 @@ func (admin *CredentialAdmin) mutate(ctx context.Context, command ServiceCredent
 		}
 	}
 	reads := credentialAuthorityReads(op, command.Scope, command.Actor.ID, command.ServiceID)
-	if err := admin.confirm(ctx, reads); err != nil {
+	if err := authorize.ConfirmCurrent(ctx, admin.config.Authority, reads); err != nil {
 		return IssueResult{}, err
 	}
 	result := IssueResult{State: StateCurrent, Version: command.ExpectedVersion + 1}
-	record, err := admin.buildReceipt(command.Scope, command.Actor.ID, string(name), command.CallerKey, command.Content, at, result)
+	record, audit, err := event.CommandRecords(admin.config.IDs, command.Scope, command.Actor.ID, string(name), command.CallerKey, command.Content, at, result)
 	if err != nil {
 		return IssueResult{}, err
 	}
-	audit, err := admin.buildAudit(command.Scope, command.Actor.ID, string(name), at)
-	if err != nil {
-		return IssueResult{}, err
-	}
-	envelope, err := admin.buildEvent(command.Scope, string(command.ServiceID), result.Version, command.Actor.ID, at)
+	envelope, err := event.ShellEvent(admin.config.IDs, event.TypeServiceChanged, command.Scope, string(command.ServiceID), result.Version, command.Actor.ID, at)
 	if err != nil {
 		return IssueResult{}, err
 	}
@@ -228,23 +204,23 @@ func (admin *CredentialAdmin) mutate(ctx context.Context, command ServiceCredent
 		Authority:       reads,
 	}
 	if kind == MutationRotate {
-		return admin.manager.Rotate(ctx, request)
+		return admin.config.Manager.Rotate(ctx, request)
 	}
-	return admin.manager.Issue(ctx, request)
+	return admin.config.Manager.Issue(ctx, request)
 }
 
 // Revoke clears the current service credential pair and invalidates live
 // consumers through the Manager's existing commit-then-invalidate path. It never
 // returns a token.
 func (admin *CredentialAdmin) Revoke(ctx context.Context, command ServiceCredentialRevokeCommand) (RevokeResult, error) {
-	op, err := admin.authorizeCommand(ctx, command.Actor, operationCredentialRevoke, command.Scope)
+	op, err := authorize.CheckCurrentGrant(ctx, admin.config.Authorizer, admin.config.Principals, command.Actor, operationCredentialRevoke, command.Scope)
 	if err != nil {
 		return RevokeResult{}, err
 	}
 	if command.ExpectedVersion == 0 {
 		return RevokeResult{}, fault.New(fault.InvalidInput, "credential revocation expected version is zero")
 	}
-	at := admin.clock.Now()
+	at := admin.config.Clock.Now()
 	if at.IsZero() {
 		return RevokeResult{}, fault.New(fault.InvalidInput, "credential administration clock returned zero time")
 	}
@@ -255,23 +231,19 @@ func (admin *CredentialAdmin) Revoke(ctx context.Context, command ServiceCredent
 		return RevokeResult{}, err
 	}
 	reads := credentialAuthorityReads(op, command.Scope, command.Actor.ID, command.ServiceID)
-	if err := admin.confirm(ctx, reads); err != nil {
+	if err := authorize.ConfirmCurrent(ctx, admin.config.Authority, reads); err != nil {
 		return RevokeResult{}, err
 	}
 	result := RevokeResult{Mutation: MutationResult{State: StateAbsent, Version: command.ExpectedVersion + 1}}
-	record, err := admin.buildReceipt(command.Scope, command.Actor.ID, string(operationCredentialRevoke), command.CallerKey, command.Content, at, result)
+	record, audit, err := event.CommandRecords(admin.config.IDs, command.Scope, command.Actor.ID, string(operationCredentialRevoke), command.CallerKey, command.Content, at, result)
 	if err != nil {
 		return RevokeResult{}, err
 	}
-	audit, err := admin.buildAudit(command.Scope, command.Actor.ID, string(operationCredentialRevoke), at)
+	envelope, err := event.ShellEvent(admin.config.IDs, event.TypeServiceChanged, command.Scope, string(command.ServiceID), result.Mutation.Version, command.Actor.ID, at)
 	if err != nil {
 		return RevokeResult{}, err
 	}
-	envelope, err := admin.buildEvent(command.Scope, string(command.ServiceID), result.Mutation.Version, command.Actor.ID, at)
-	if err != nil {
-		return RevokeResult{}, err
-	}
-	return admin.manager.Revoke(ctx, RevokeRequest{
+	return admin.config.Manager.Revoke(ctx, RevokeRequest{
 		Scope:           command.Scope,
 		PrincipalID:     id.PrincipalID(command.ServiceID),
 		ServiceID:       command.ServiceID,
@@ -284,80 +256,14 @@ func (admin *CredentialAdmin) Revoke(ctx context.Context, command ServiceCredent
 	})
 }
 
-func (admin *CredentialAdmin) authorizeCommand(
-	ctx context.Context,
-	actor authorize.Principal,
-	name authorize.OperationName,
-	scope tenancy.Scope,
-) (authorize.Operation, error) {
-	if err := scope.Validate(); err != nil {
-		return authorize.Operation{}, err
-	}
-	if !actor.Scope.Contains(scope) {
-		return authorize.Operation{}, fault.New(fault.Forbidden, "actor scope does not match the command scope")
-	}
-	op, err := authorize.AdmitPrincipalKind(actor, name)
-	if err != nil {
-		return authorize.Operation{}, err
-	}
-	decision, err := admin.authorizer.Authorize(ctx, actor, name, scope)
-	if err != nil {
-		return authorize.Operation{}, err
-	}
-	if decision != authorize.DecisionAllow {
-		return authorize.Operation{}, fault.New(fault.Forbidden, fmt.Sprintf("principal is not authorized for %q", name))
-	}
-	if err := admin.confirmActor(ctx, actor, op, scope); err != nil {
-		return authorize.Operation{}, err
-	}
-	return op, nil
-}
-
-func (admin *CredentialAdmin) confirmActor(ctx context.Context, actor authorize.Principal, op authorize.Operation, scope tenancy.Scope) error {
-	principal, err := identity.Current(ctx, admin.principals, identity.PrincipalRequest{
-		Scope:       scope,
-		PrincipalID: actor.ID,
-	})
-	if err != nil {
-		return err
-	}
-	if principal.Kind != actor.Kind {
-		return fault.New(fault.Forbidden, "current principal kind does not match the authenticated actor")
-	}
-	if !op.RequiresForScope(scope).Allows(principal) {
-		return fault.New(fault.Forbidden, fmt.Sprintf("principal does not currently hold the grant for %q", op.Name))
-	}
-	return nil
-}
-
 func credentialAuthorityReads(op authorize.Operation, scope tenancy.Scope, principal id.PrincipalID, serviceID service.ServiceID) []authorize.AuthorityRead {
-	required := op.RequiresForScope(scope)
-	reads := make([]authorize.AuthorityRead, 0, len(op.Authority))
-	for _, check := range op.Authority {
-		read := authorize.AuthorityRead{
-			Operation:   op.Name,
-			Required:    required,
-			Check:       check,
-			Scope:       scope,
-			PrincipalID: principal,
+	reads := op.Reads(scope, principal)
+	for i := range reads {
+		if reads[i].Check == authorize.CheckServiceEnabled {
+			reads[i].TargetID = string(serviceID)
 		}
-		if check == authorize.CheckServiceEnabled {
-			read.TargetID = string(serviceID)
-		}
-		reads = append(reads, read)
 	}
 	return reads
-}
-
-func (admin *CredentialAdmin) confirm(ctx context.Context, reads []authorize.AuthorityRead) error {
-	if len(reads) == 0 {
-		return nil
-	}
-	facts, err := admin.authority.Read(ctx, reads)
-	if err != nil {
-		return err
-	}
-	return authorize.Confirm(reads, facts)
 }
 
 func credentialReceiptKey(scope tenancy.Scope, principal id.PrincipalID, operation string, callerKey string) receipt.Key {
@@ -374,74 +280,18 @@ func credentialReceiptKey(scope tenancy.Scope, principal id.PrincipalID, operati
 // this caller key. It does not decode or trust the result; the Manager performs
 // the content comparison and replay decision.
 func (admin *CredentialAdmin) receiptExists(ctx context.Context, scope tenancy.Scope, principal id.PrincipalID, operation string, callerKey string) (bool, error) {
-	if admin.receipts == nil || callerKey == "" {
+	if admin.config.Receipts == nil || callerKey == "" {
 		return false, nil
 	}
 	key := credentialReceiptKey(scope, principal, operation, callerKey)
 	if err := key.Validate(); err != nil {
 		return false, err
 	}
-	_, found, err := admin.receipts.Lookup(ctx, key)
+	_, found, err := admin.config.Receipts.Lookup(ctx, key)
 	if err != nil {
 		return false, publicFault("credential receipt is unavailable", err, fault.DependencyUnavailable)
 	}
 	return found, nil
-}
-
-func (admin *CredentialAdmin) buildReceipt(
-	scope tenancy.Scope,
-	principal id.PrincipalID,
-	operation string,
-	callerKey string,
-	content receipt.Content,
-	at time.Time,
-	result any,
-) (receipt.Record, error) {
-	key := credentialReceiptKey(scope, principal, operation, callerKey)
-	if err := key.Validate(); err != nil {
-		return receipt.Record{}, err
-	}
-	fingerprint, err := receipt.Fingerprint(content)
-	if err != nil {
-		return receipt.Record{}, err
-	}
-	receiptID, err := admin.ids.NewReceiptID()
-	if err != nil {
-		return receipt.Record{}, err
-	}
-	body, err := json.Marshal(result)
-	if err != nil {
-		return receipt.Record{}, fault.Wrap(fault.InternalFailure, "credential receipt result could not be encoded", err)
-	}
-	return receipt.Record{ID: receiptID, Key: key, ContentHash: fingerprint, Result: body, At: at}, nil
-}
-
-func (admin *CredentialAdmin) buildAudit(scope tenancy.Scope, actor id.PrincipalID, operation string, at time.Time) (event.Audit, error) {
-	eventID, err := admin.ids.NewEventID()
-	if err != nil {
-		return event.Audit{}, err
-	}
-	return event.Audit{ID: eventID, Scope: scope, Actor: actor, Operation: operation, At: at}, nil
-}
-
-func (admin *CredentialAdmin) buildEvent(scope tenancy.Scope, subject string, subjectVersion uint64, actor id.PrincipalID, at time.Time) (event.Envelope, error) {
-	eventID, err := admin.ids.NewEventID()
-	if err != nil {
-		return event.Envelope{}, err
-	}
-	envelope := event.Envelope{
-		ID:             eventID,
-		Type:           event.TypeServiceChanged,
-		Source:         event.Source{Kind: event.SourceShell, PrincipalID: actor},
-		At:             at,
-		Scope:          scope,
-		SubjectID:      subject,
-		SubjectVersion: subjectVersion,
-	}
-	if err := envelope.Validate(); err != nil {
-		return event.Envelope{}, err
-	}
-	return envelope, nil
 }
 
 // readEnabledService reads the target service and refuses a missing, foreign or
@@ -451,7 +301,7 @@ func (admin *CredentialAdmin) readEnabledService(ctx context.Context, scope tena
 	if _, err := service.ParseServiceID(string(serviceID)); err != nil {
 		return err
 	}
-	current, err := admin.services.ReadService(ctx, service.ServiceReadRequest{Scope: scope, ServiceID: serviceID})
+	current, err := admin.config.Services.ReadService(ctx, service.ServiceReadRequest{Scope: scope, ServiceID: serviceID})
 	if err != nil {
 		return err
 	}
@@ -478,7 +328,7 @@ func (admin *CredentialAdmin) readFact(ctx context.Context, scope tenancy.Scope,
 	if err := request.Validate(); err != nil {
 		return CredentialFact{}, err
 	}
-	fact, err := admin.credentials.ReadCredential(ctx, request)
+	fact, err := admin.config.Credentials.ReadCredential(ctx, request)
 	if err != nil {
 		return CredentialFact{}, publicFault("credential state is unavailable", err, fault.DependencyUnavailable)
 	}

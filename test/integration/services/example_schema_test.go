@@ -14,11 +14,96 @@ package services
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/test/support/factory"
 )
+
+func TestExampleSchemaPatterns(t *testing.T) {
+	const operation = "project.coding_defaults.set"
+	raw, err := api.OperationInputSchema(operation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := exampleInputSchema(t, api.MCPTool{InputSchema: raw}, operation)
+	for _, tc := range []struct {
+		ref   string
+		valid bool
+	}{
+		{"refs/heads/main", true},
+		{"refs/heads/workbench/release-1.2", true},
+		{"refs/heads/HEAD", false},
+		{"refs/heads/internal/main", false},
+		{"refs/heads/work/task", false},
+		{"refs/heads/topic..name", false},
+		{"refs/heads/topic.lock/main", false},
+		{"refs/tags/main", false},
+	} {
+		value := map[string]any{
+			"project_id": "prj-1",
+			"coding_defaults": map[string]any{
+				"default_coding_pipeline_id": "service",
+				"default_target_ref":         tc.ref,
+			},
+		}
+		got := exampleSchemaViolations(input, value, operation+".input")
+		if tc.valid {
+			if len(got) != 0 {
+				t.Errorf("%q: unexpected violations: %v", tc.ref, got)
+			}
+		} else if len(got) != 1 || !strings.Contains(got[0], `default_target_ref = "`+tc.ref+`" does not match`) {
+			t.Errorf("%q: want a target ref pattern mismatch, got %v", tc.ref, got)
+		}
+	}
+	for _, pattern := range []string{"[", `^(?!unknown).*$`, `^refs/heads/(?=work/)(?!broken`} {
+		got := exampleSchemaViolations(map[string]any{"pattern": pattern}, "value", "field")
+		if len(got) != 1 || !strings.Contains(got[0], "uncompilable pattern") {
+			t.Errorf("%q: want an invalid pattern violation, got %v", pattern, got)
+		}
+	}
+}
+
+func TestExampleMatchPattern(t *testing.T) {
+	sha1, sha256 := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	zero40, zero64 := strings.Repeat("0", 40), strings.Repeat("0", 64)
+	for _, tc := range []struct {
+		pattern string
+		accept  []string
+		reject  []string
+	}{
+		{
+			`^refs/heads/(?=work/)(?!.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$))[A-Za-z0-9_][A-Za-z0-9_./-]*$`,
+			[]string{"refs/heads/work/task", "refs/heads/work/-a/b.locked"},
+			[]string{"refs/heads/main", "refs/heads/workbench/a", "refs/heads/work/", "refs/heads/work/.a", "refs/heads/work/a.lock/b", "refs/heads/work/a//b"},
+		},
+		{
+			`^(?!admin(?:/|$))[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*$`,
+			[]string{"admin-tools", "team/admin"},
+			[]string{"admin", "admin/repo", "team//repo"},
+		},
+		{
+			`^(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64})$`,
+			[]string{sha1, sha256, zero40 + strings.Repeat("a", 24)},
+			[]string{"", zero40, zero64, sha1 + "a", strings.ToUpper(sha1)},
+		},
+		{
+			`^(?:(?!(?:0{40}|0{64})$)(?:[0-9a-f]{40}|[0-9a-f]{64}))?$`,
+			[]string{"", sha1, sha256},
+			[]string{zero40, zero64, "123"},
+		},
+		{`\S`, []string{" a ", "\u0085"}, []string{"", " \v\u00a0\u2028\ufeff"}},
+	} {
+		for want, values := range map[bool][]string{true: tc.accept, false: tc.reject} {
+			for _, value := range values {
+				if got, err := exampleMatchPattern(tc.pattern, value); err != nil || got != want {
+					t.Errorf("pattern %q on %q: got %v, %v; want %v", tc.pattern, value, got, err, want)
+				}
+			}
+		}
+	}
+}
 
 // TestExamplesMatchServedSchema validates every shipped and documented example
 // against the live catalog and the served codecs.

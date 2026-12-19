@@ -266,6 +266,39 @@ func smokeEnv(t *testing.T, run string) map[string]string {
 	}
 }
 
+func TestContinuityCompanionUsesPrivateStableFile(t *testing.T) {
+	env := shellEnv(t, "live")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "provision")
+	script := `set -eu
+source "$1"
+git_credential_dir=$2
+GIT_PORT=27081 SERVICE=live-worker
+GIT_PUBLIC_URL=https://localhost:27445 GIT_WORKLOAD_URL=https://host.containers.internal:27445
+server_common=() companion_args=()
+configure_companion
+printf '%s\n' "${server_common[@]}" "${companion_args[@]}"`
+	var previous string
+	for range 2 {
+		out, stderr, code := runBash(t, env, script, filepath.Join(bundleRoot(t), "continuity.sh"), dir)
+		value, err := os.ReadFile(path)
+		info, statErr := os.Stat(path)
+		if code != 0 || err != nil || statErr != nil || info.Mode().Perm() != 0600 || len(strings.TrimSpace(string(value))) != 64 {
+			t.Fatal("expected a private 256-bit provision credential")
+		}
+		if strings.Contains(out+stderr, strings.TrimSpace(string(value))) || previous != "" && previous != string(value) {
+			t.Fatal("provision credential exposed or changed on reinstall")
+		}
+		previous = string(value)
+		for _, item := range []string{"KODEMA_GIT_ADMIN_URL=http://127.0.0.1:27081", "KODEMA_GIT_SERVICE_ID=live-worker",
+			"KODEMA_GIT_PROVISION_TOKEN_FILE=" + path, "--provision-token-file\n" + path} {
+			if !strings.Contains(out, item+"\n") {
+				t.Fatalf("missing companion configuration %q", item)
+			}
+		}
+	}
+}
+
 func TestSmokeRequiresAnEmptyStateDirectory(t *testing.T) {
 	lib := filepath.Join(bundleRoot(t), "lib.sh")
 	env := shellEnv(t, "fresh-state")
@@ -614,7 +647,7 @@ func TestReleaseSmokePreflightMatchesTheTest(t *testing.T) {
 }
 
 // TestReleaseSmokeScenarioListMatchesTheSmokeSelection proves the runbook and
-// the wrapper name the same 12-test release selection.
+// the wrapper name the same 14-test release selection.
 func TestReleaseSmokeScenarioListMatchesTheSmokeSelection(t *testing.T) {
 	smoke := readFile(t, filepath.Join(bundleRoot(t), "smoke.sh"))
 	// The wrapper builds one expected-name array for the release selection and
@@ -627,10 +660,10 @@ func TestReleaseSmokeScenarioListMatchesTheSmokeSelection(t *testing.T) {
 	want := map[string]bool{
 		"TestE2E_AC01InstalledPipeline": true, "TestE2E_AC02ImmutableAdmission": true,
 		"TestE2E_AC09CleanupAttributable": true, "TestE2E_AC11Materialization": true,
-		"TestE2E_AC12Outputs": true, "TestE2E_AC13OrderedActions": true, "TestE2E_AC16PlannedWait": true,
+		"TestE2E_AC12Outputs": true, "TestE2E_AC13OrderedActions": true, "TestE2E_AC16PlannedWait": true, "TestE2E_AC22ThreadWorkspace": true,
 		"TestReleaseSmoke/RequestWait": true, "TestReleaseSmoke/OperatorRetry": true,
 		"TestReleaseSmoke/ConversationHandoff": true, "TestReleaseSmoke/ProtectedTask": true,
-		"TestReleaseSmoke/HumanPush": true,
+		"TestReleaseSmoke/HumanPush": true, "TestReleaseSmoke/ReverseWorkspace": true,
 	}
 	if len(expected) != len(want) {
 		t.Fatalf("smoke.sh expects %d names; want %d", len(expected), len(want))
@@ -646,8 +679,8 @@ func TestReleaseSmokeScenarioListMatchesTheSmokeSelection(t *testing.T) {
 			t.Fatalf("the release-smoke runbook does not name the selected test %s", name)
 		}
 	}
-	if !strings.Contains(runbook, "12 selected") {
-		t.Fatal("the release-smoke runbook does not state the 12-test default selection")
+	if !strings.Contains(runbook, "14 selected") {
+		t.Fatal("the release-smoke runbook does not state the 14-test default selection")
 	}
 }
 
@@ -718,6 +751,30 @@ func TestRunbookProtectedTaskUsesKodemaCLI(t *testing.T) {
 
 // ---- the preflight uses the verifying wrapper -------------------------------
 
+func TestContinuitySelectionIgnoresInheritedInstallation(t *testing.T) {
+	env := smokeEnv(t, "isolate")
+	env["KODEMA_SMOKE_CONTINUITY"] = "1"
+	for _, key := range []string{"API_URL", "CA_PEM", "PROJECT_ID", "TOKEN", "BOB_TOKEN_FILE", "TOKEN_SCRIPT", "ACQUIRE_PERSONAS", "INSTALLATION_FILE"} {
+		env["Q01_"+key] = "foreign"
+	}
+	runner := filepath.Join(t.TempDir(), "runner.sh")
+	env["KODEMA_SMOKE_RUNNER"] = runner
+	if err := os.WriteFile(runner, []byte(`set -eu
+[[ -z "${!Q01_@}" ]]
+[[ "$*" == *"Q01_REQUIRE_INSTALLATION=1"* && "$*" == *"Q01_INSTALLATION_FILE="* && "$*" == *"Q01_EVIDENCE_DIR="* ]]
+[[ "$*" == *"TestE2E_InstallationAccess"* && "$*" != *foreign* ]]
+echo isolated
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, code := runBash(t, env, `args=()
+while IFS= read -r arg; do args+=("$arg"); done < <(bash "$1" --print-selection --preflight | tail -n +2)
+"${args[@]}"`, filepath.Join(bundleRoot(t), "smoke.sh"))
+	if code != 0 || strings.TrimSpace(out) != "isolated" {
+		t.Fatalf("continuity runner isolation: %d %s %s", code, out, stderr)
+	}
+}
+
 func TestSmokePreflightSelectionGoesThroughTheVerifier(t *testing.T) {
 	smoke := filepath.Join(bundleRoot(t), "smoke.sh")
 	env := smokeEnv(t, "select")
@@ -752,9 +809,9 @@ func TestSmokePreflightSelectionGoesThroughTheVerifier(t *testing.T) {
 	}
 	for _, name := range []string{
 		"TestE2E_AC01InstalledPipeline", "TestE2E_AC02ImmutableAdmission", "TestE2E_AC09CleanupAttributable",
-		"TestE2E_AC11Materialization", "TestE2E_AC12Outputs", "TestE2E_AC13OrderedActions", "TestE2E_AC16PlannedWait",
+		"TestE2E_AC11Materialization", "TestE2E_AC12Outputs", "TestE2E_AC13OrderedActions", "TestE2E_AC16PlannedWait", "TestE2E_AC22ThreadWorkspace",
 		"TestReleaseSmoke/RequestWait", "TestReleaseSmoke/OperatorRetry", "TestReleaseSmoke/ConversationHandoff",
-		"TestReleaseSmoke/ProtectedTask", "TestReleaseSmoke/HumanPush",
+		"TestReleaseSmoke/ProtectedTask", "TestReleaseSmoke/HumanPush", "TestReleaseSmoke/ReverseWorkspace",
 	} {
 		if !strings.Contains(stdout, "--expect\n"+name+"\n") {
 			t.Fatalf("the full selection omits %s:\n%s", name, stdout)

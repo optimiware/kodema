@@ -1,20 +1,14 @@
-// Package thread declares the domain contracts and ThreadBus port for Live
-// NATS JetStream Thread Rooms.
-//
-// Each open task has a project-scoped thread room that carries ordered durable
-// frames (chat, prompt, agent, diff, ci, decision) and ephemeral live frames
-// (delta, presence). When a task settles, its durable frames are archived to
-// the content-addressed KV store and linked from the task as a
-// "thread-archive:kv://sha256:<64-lowercase-hex>" reference.
+// Package thread owns shared work and its durable and ephemeral room frames.
+// Settled rooms remain readable until purge. Only historical rooms use KV archives.
 package thread
 
 import (
-	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/identity"
@@ -40,24 +34,7 @@ const (
 	KindDecision Kind = api.ThreadKindDecision
 )
 
-var kindTable = [...]Kind{
-	KindChat,
-	KindPrompt,
-	KindAgent,
-	KindDiff,
-	KindCI,
-	KindDecision,
-}
-
-// Valid reports whether kind is one of the declared durable frame kinds.
-func (k Kind) Valid() bool {
-	for _, candidate := range kindTable {
-		if k == candidate {
-			return true
-		}
-	}
-	return false
-}
+func (k Kind) Valid() bool { return api.ValidThreadKind(string(k)) }
 
 // LiveKind classifies one ephemeral live frame in a task thread room.
 type LiveKind string
@@ -71,21 +48,7 @@ const (
 	LiveKindActivity LiveKind = api.ThreadLiveKindActivity
 )
 
-var liveKindTable = [...]LiveKind{
-	LiveKindDelta,
-	LiveKindPresence,
-	LiveKindActivity,
-}
-
-// Valid reports whether kind is one of the declared live frame kinds.
-func (k LiveKind) Valid() bool {
-	for _, candidate := range liveKindTable {
-		if k == candidate {
-			return true
-		}
-	}
-	return false
-}
+func (k LiveKind) Valid() bool { return api.ValidThreadLiveKind(string(k)) }
 
 // SystemAuthor is the canonical author identifier for system-emitted thread frames.
 const SystemAuthor = "system"
@@ -133,66 +96,38 @@ type LiveFrame struct {
 	Meta   map[string]string `json:"meta,omitempty"`
 }
 
-// Clone returns a deep copy of f so callers cannot mutate shared slices or maps.
 func (f Frame) Clone() Frame {
-	cloned := f
-	if f.Mentions != nil {
-		cloned.Mentions = append([]string(nil), f.Mentions...)
-	}
-	if f.Refs != nil {
-		cloned.Refs = append([]string(nil), f.Refs...)
-	}
-	if f.Meta != nil {
-		cloned.Meta = make(map[string]string, len(f.Meta))
-		for key, value := range f.Meta {
-			cloned.Meta[key] = value
-		}
-	}
-	if f.ToolSummaries != nil {
-		cloned.ToolSummaries = append([]api.ThreadToolSummary(nil), f.ToolSummaries...)
-	}
-	return cloned
+	f.Mentions = slices.Clone(f.Mentions)
+	f.Refs = slices.Clone(f.Refs)
+	f.Meta = maps.Clone(f.Meta)
+	f.ToolSummaries = slices.Clone(f.ToolSummaries)
+	return f
 }
 
-// Clone returns a deep copy of f so callers cannot mutate shared metadata maps.
 func (f LiveFrame) Clone() LiveFrame {
-	cloned := f
-	if f.Meta != nil {
-		cloned.Meta = make(map[string]string, len(f.Meta))
-		for key, value := range f.Meta {
-			cloned.Meta[key] = value
-		}
-	}
-	return cloned
+	f.Meta = maps.Clone(f.Meta)
+	return f
 }
 
 // ToAPI converts f into its public wire DTO with deep-copied slices and maps.
 func (f Frame) ToAPI() api.ThreadFrame {
-	cloned := f.Clone()
+	return f.Clone().wire()
+}
+
+func (f Frame) wire() api.ThreadFrame {
 	return api.ThreadFrame{
-		ID:            cloned.ID,
-		Seq:           cloned.Seq,
-		TS:            cloned.TS,
-		Kind:          string(cloned.Kind),
-		Author:        cloned.Author,
-		Mentions:      cloned.Mentions,
-		Body:          cloned.Body,
-		Refs:          cloned.Refs,
-		Meta:          cloned.Meta,
-		ToolSummaries: cloned.ToolSummaries,
+		ID: f.ID, Seq: f.Seq, TS: f.TS, Kind: string(f.Kind), Author: f.Author,
+		Mentions: f.Mentions, Body: f.Body, Refs: f.Refs, Meta: f.Meta, ToolSummaries: f.ToolSummaries,
 	}
 }
 
 // ToAPI converts f into its public wire DTO with a deep-copied metadata map.
 func (f LiveFrame) ToAPI() api.ThreadLiveFrame {
-	cloned := f.Clone()
-	return api.ThreadLiveFrame{
-		TS:     cloned.TS,
-		Kind:   string(cloned.Kind),
-		Author: cloned.Author,
-		Body:   cloned.Body,
-		Meta:   cloned.Meta,
-	}
+	return f.Clone().wire()
+}
+
+func (f LiveFrame) wire() api.ThreadLiveFrame {
+	return api.ThreadLiveFrame{TS: f.TS, Kind: string(f.Kind), Author: f.Author, Body: f.Body, Meta: f.Meta}
 }
 
 // ValidateForPublish checks a durable frame prior to ThreadBus publication.
@@ -200,45 +135,17 @@ func (f LiveFrame) ToAPI() api.ThreadLiveFrame {
 // serialized size is checked with math.MaxUint64 stamped into Seq so the
 // committed frame cannot exceed MaxFrameBytes after sequence assignment.
 func (f Frame) ValidateForPublish() error {
-	if err := validateFrameCommon(f); err != nil {
-		return err
-	}
-	probe := f
+	probe := f.wire()
 	probe.Seq = math.MaxUint64
-	encoded, err := json.Marshal(probe)
-	if err != nil {
-		return fault.Wrap(fault.InvalidInput, "thread frame cannot be encoded", err)
-	}
-	if len(encoded) > MaxFrameBytes {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("thread frame is %d bytes with max seq; at most %d are allowed", len(encoded), MaxFrameBytes))
+	if err := probe.Validate(); err != nil {
+		return fault.Wrap(fault.InvalidInput, err.Error(), err)
 	}
 	return nil
 }
 
-// Validate checks an ephemeral live frame against all domain bounds and
-// serialization limits. Failures use fault.InvalidInput.
 func (f LiveFrame) Validate() error {
-	if f.TS.IsZero() {
-		return fault.New(fault.InvalidInput, "thread live frame ts is zero")
-	}
-	if !f.Kind.Valid() {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("unknown thread live kind %q (allowed: delta, presence, activity)", f.Kind))
-	}
-	if !validPrintableToken(f.Author, MaxAuthorBytes) {
-		return fault.New(fault.InvalidInput, "thread live frame author is invalid")
-	}
-	if err := validateBody(f.Body); err != nil {
-		return err
-	}
-	if err := validateMeta(f.Meta); err != nil {
-		return err
-	}
-	encoded, err := json.Marshal(f)
-	if err != nil {
-		return fault.Wrap(fault.InvalidInput, "thread live frame cannot be encoded", err)
-	}
-	if len(encoded) > MaxLiveBytes {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("thread live frame is %d bytes; at most %d are allowed", len(encoded), MaxLiveBytes))
+	if err := f.wire().Validate(); err != nil {
+		return fault.Wrap(fault.InvalidInput, err.Error(), err)
 	}
 	return nil
 }
@@ -340,31 +247,6 @@ func FormatAuthor(principal identity.Principal) (string, error) {
 	return author, nil
 }
 
-func validateFrameCommon(f Frame) error {
-	if !validPrintableToken(f.ID, MaxIDBytes) {
-		return fault.New(fault.InvalidInput, "thread frame id is invalid")
-	}
-	if f.TS.IsZero() {
-		return fault.New(fault.InvalidInput, "thread frame ts is zero")
-	}
-	if !f.Kind.Valid() {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("unknown thread kind %q (allowed: chat, prompt, agent, diff, ci, decision)", f.Kind))
-	}
-	if !validPrintableToken(f.Author, MaxAuthorBytes) {
-		return fault.New(fault.InvalidInput, "thread frame author is invalid")
-	}
-	if err := validateBody(f.Body); err != nil {
-		return err
-	}
-	if err := validateMentions(f.Mentions); err != nil {
-		return err
-	}
-	if err := validateRefs(f.Refs); err != nil {
-		return err
-	}
-	return validateMeta(f.Meta)
-}
-
 func validPrintableToken(value string, maxBytes int) bool {
 	if value == "" || len(value) > maxBytes {
 		return false
@@ -376,78 +258,4 @@ func validPrintableToken(value string, maxBytes int) bool {
 		}
 	}
 	return true
-}
-
-func validText(value string) bool {
-	return utf8.ValidString(value) && strings.IndexByte(value, 0) < 0
-}
-
-func validateBody(body string) error {
-	if len(body) > MaxBodyBytes {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("thread body is %d bytes; at most %d are allowed", len(body), MaxBodyBytes))
-	}
-	if !validText(body) {
-		return fault.New(fault.InvalidInput, "thread body must be valid UTF-8 without NUL bytes")
-	}
-	return nil
-}
-
-func validateMentions(mentions []string) error {
-	if len(mentions) > MaxMentions {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("thread mentions has %d entries; at most %d are allowed", len(mentions), MaxMentions))
-	}
-	for _, mention := range mentions {
-		if mention == "" {
-			return fault.New(fault.InvalidInput, "thread mention is empty")
-		}
-		if len(mention) > MaxMentionBytes {
-			return fault.New(fault.InvalidInput, fmt.Sprintf("thread mention is %d bytes; at most %d are allowed", len(mention), MaxMentionBytes))
-		}
-		if !validText(mention) {
-			return fault.New(fault.InvalidInput, "thread mention must be valid UTF-8 without NUL bytes")
-		}
-	}
-	return nil
-}
-
-func validateRefs(refs []string) error {
-	if len(refs) > MaxRefs {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("thread refs has %d entries; at most %d are allowed", len(refs), MaxRefs))
-	}
-	for _, ref := range refs {
-		if ref == "" {
-			return fault.New(fault.InvalidInput, "thread ref is empty")
-		}
-		if len(ref) > MaxRefBytes {
-			return fault.New(fault.InvalidInput, fmt.Sprintf("thread ref is %d bytes; at most %d are allowed", len(ref), MaxRefBytes))
-		}
-		if !validText(ref) {
-			return fault.New(fault.InvalidInput, "thread ref must be valid UTF-8 without NUL bytes")
-		}
-	}
-	return nil
-}
-
-func validateMeta(meta map[string]string) error {
-	if len(meta) > MaxMetaEntries {
-		return fault.New(fault.InvalidInput, fmt.Sprintf("thread meta has %d entries; at most %d are allowed", len(meta), MaxMetaEntries))
-	}
-	for key, value := range meta {
-		if key == "" {
-			return fault.New(fault.InvalidInput, "thread meta key is empty")
-		}
-		if len(key) > MaxMetaKeyBytes {
-			return fault.New(fault.InvalidInput, fmt.Sprintf("thread meta key is %d bytes; at most %d are allowed", len(key), MaxMetaKeyBytes))
-		}
-		if !validText(key) {
-			return fault.New(fault.InvalidInput, "thread meta key must be valid UTF-8 without NUL bytes")
-		}
-		if len(value) > MaxMetaValueBytes {
-			return fault.New(fault.InvalidInput, fmt.Sprintf("thread meta value is %d bytes; at most %d are allowed", len(value), MaxMetaValueBytes))
-		}
-		if !validText(value) {
-			return fault.New(fault.InvalidInput, "thread meta value must be valid UTF-8 without NUL bytes")
-		}
-	}
-	return nil
 }

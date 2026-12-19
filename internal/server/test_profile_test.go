@@ -200,9 +200,9 @@ func TestDurableTestCompositionUsesProductAdapters(t *testing.T) {
 		{"controller", environment.controller, []string{"db"}, durableControllerDSN},
 		{"outbox", environment.outbox, []string{"db"}, durablePublisherDSN},
 		{"credentials", environment.credentials, []string{"db"}, durableAuthDSN},
-		{"resolver credential lookup", consumers.Resolver, []string{"lookup", "db"}, durableAuthDSN},
-		{"resolver principal reader", consumers.Resolver, []string{"principals", "executor", "db"}, durableRuntimeDSN},
-		{"manager deliverer controller", consumers.Manager, []string{"deliverer", "identities", "controller", "db"}, durableControllerDSN},
+		{"resolver credential lookup", consumers.Resolver, []string{"config", "Lookup", "db"}, durableAuthDSN},
+		{"resolver principal reader", consumers.Resolver, []string{"config", "Principals", "executor", "db"}, durableRuntimeDSN},
+		{"manager deliverer controller", consumers.Manager, []string{"config", "Deliverer", "identities", "controller", "db"}, durableControllerDSN},
 	} {
 		if got := observedClosingPoolDSN(t, check.name, check.value, check.path...); got != check.want {
 			t.Fatalf("%s pool = %q; want %q", check.name, got, check.want)

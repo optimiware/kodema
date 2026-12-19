@@ -131,7 +131,7 @@ func TestBundleScriptsExistAndAreExecutable(t *testing.T) {
 
 func TestBundleScriptsParseWithBash(t *testing.T) {
 	bash := bashPath(t)
-	for _, name := range []string{"install.sh", "status.sh", "down.sh", "lib.sh", "smoke.sh"} {
+	for _, name := range []string{"install.sh", "status.sh", "down.sh", "lib.sh", "smoke.sh", "continuity.sh"} {
 		path := filepath.Join(bundleRoot(t), name)
 		process, err := os.StartProcess(bash, []string{"bash", "-n", path}, &os.ProcAttr{
 			Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},

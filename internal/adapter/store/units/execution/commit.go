@@ -448,6 +448,9 @@ func validateCommitFields(commit flow.Commit) error {
 // is accepted because the adapter persists no current-action column; Load
 // derives the value deterministically from the action rows.
 func validateCommitAgainstPrimary(commit flow.Commit, primary store.Row) error {
+	if primary.Values["execution_id"] != string(commit.ExecutionID) {
+		return fault.New(fault.VersionConflict, "primary action is outside the execution")
+	}
 	index, err := rowInt(primary.Values, "index")
 	if err != nil {
 		return err

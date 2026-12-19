@@ -162,6 +162,56 @@
   ],
   "tables": [
     {
+      "name": "projects",
+      "required_columns": [
+        {"name": "coding_defaults_version", "type": "bigint", "nullable": false, "default": "1"},
+        {"name": "default_coding_pipeline_id", "type": "text", "nullable": true},
+        {"name": "default_repository_resource_id", "type": "text", "nullable": true},
+        {"name": "default_target_ref", "type": "text", "nullable": true},
+        {"name": "default_agent_service_id", "type": "text", "nullable": true}
+      ],
+      "checks": [
+        {"name": "projects_coding_defaults", "contains": ["coding_defaults_version", "default_coding_pipeline_id", "default_target_ref", "default_repository_resource_id", "default_agent_service_id"]}
+      ],
+      "forced_rls": true
+    },
+    {
+      "name": "threads",
+      "required_columns": [
+        {"name": "repository_resource_id", "type": "text", "nullable": true},
+        {"name": "repository_binding_id", "type": "text", "nullable": true},
+        {"name": "repository_binding_sha256", "type": "bytea", "nullable": true},
+        {"name": "repository_binding_version", "type": "bigint", "nullable": true},
+        {"name": "repository", "type": "text", "nullable": true},
+        {"name": "target_ref", "type": "text", "nullable": true},
+        {"name": "base_commit", "type": "text", "nullable": true},
+        {"name": "work_ref", "type": "text", "nullable": true},
+        {"name": "work_ref_unborn", "type": "boolean", "nullable": true},
+        {"name": "work_revision", "type": "bigint", "nullable": false, "default": "0"},
+        {"name": "work_commit", "type": "text", "nullable": true},
+        {"name": "work_origin", "type": "text", "nullable": true},
+        {"name": "work_actor_kind", "type": "text", "nullable": true},
+        {"name": "work_actor_id", "type": "text", "nullable": true},
+        {"name": "work_at", "type": "timestamptz", "nullable": true},
+        {"name": "work_execution_id", "type": "text", "nullable": true},
+        {"name": "work_action_name", "type": "text", "nullable": true},
+        {"name": "writer_execution_id", "type": "text", "nullable": true},
+        {"name": "plan_revision", "type": "bigint", "nullable": false, "default": "0"},
+        {"name": "plan_ref", "type": "text", "nullable": true},
+        {"name": "summary_ref", "type": "text", "nullable": true}
+      ],
+      "forbidden_columns": ["checkout_commit"],
+      "checks": [
+        {"name": "threads_coding_binding", "contains": ["base_commit", "repository_binding_id", "repository_binding_sha256", "repository_binding_version", "work_ref_unborn", "target_ref", "topic_kind"]},
+        {"name": "threads_coding_revision", "contains": ["work_revision", "work_commit", "producer", "adoption", "work_execution_id", "summary_ref", "work_actor_kind"]}
+      ],
+      "indexes": [
+        {"name": "threads_managed_ref", "columns": ["tenant_id", "project_id", "repository_resource_id", "work_ref"], "unique": true, "predicate": "base_commit IS NOT NULL"}
+      ],
+      "project_nullable": false,
+      "forced_rls": true
+    },
+    {
       "name": "verifications",
       "required_columns": [
         {

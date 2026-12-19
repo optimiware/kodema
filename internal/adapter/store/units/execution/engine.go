@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/engine/flow"
@@ -21,6 +23,16 @@ import (
 // execution row inside the same transaction.
 type Engine struct {
 	controller store.Controller
+	settlement *Store
+	retryMu    sync.Mutex
+	retries    map[id.ExecutionID]proofRetry
+}
+
+// NewPublishing connects the two settlement paths to one scoped store.
+// Controller reads still cannot address thread, KV or verification rows.
+func NewPublishing(executor store.Executor, scanner store.Scanner, controller store.Controller, publisher thread.Publisher) (*Store, *Engine) {
+	s := &Store{executor: executor, scanner: scanner, publisher: publisher}
+	return s, &Engine{controller: controller, settlement: s}
 }
 
 var _ reconcile.State = (*Engine)(nil)
@@ -58,6 +70,13 @@ func (e *Engine) Commit(ctx context.Context, commit flow.Commit) (engine.Executi
 	}
 	if _, err := id.ParseExecutionID(string(commit.ExecutionID)); err != nil {
 		return engine.Execution{}, fault.Wrap(fault.InvalidInput, "commit execution id is invalid", err)
+	}
+	if commit.NextActionState == engine.ActionSucceeded || commit.NextExecutionState.Terminal() && commit.ActionID != "" {
+		if result, err := e.settle(ctx, commit); err != nil {
+			return engine.Execution{}, err
+		} else if result != nil {
+			return *result, nil
+		}
 	}
 	plan, err := planCommit(ctx, controllerSource{controller: e.controller}, commit, nil, nil, true)
 	if err != nil {
@@ -113,6 +132,9 @@ func (e *Engine) Scan(ctx context.Context, request reconcile.ScanRequest) ([]id.
 		collected, err = e.scanDue(ctx, request.Now)
 	case reconcile.ScanUnfinished:
 		collected, err = e.scanUnfinished(ctx, request.Now)
+		if err == nil {
+			e.deferPendingProofs(collected, request.Now)
+		}
 	}
 	if err != nil {
 		return nil, err

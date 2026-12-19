@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -14,6 +15,64 @@ import (
 	kernelengine "github.com/optimiware/kodema/internal/engine/reconcile"
 	"github.com/optimiware/kodema/internal/id"
 )
+
+// Generic create-and-start predates the smaller execution.inspect field
+// bounds. Neither storage nor a container's v1 file is a public projection.
+func TestGenericCreateAndStartOutsideInspectBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name, title, description, instruction, resource string
+	}{
+		{"long-title", strings.Repeat("t", 4097), "description", "task", ""},
+		{"opaque-resource", "title", "description", "task", "org/repo"},
+		{"long-body", "title", strings.Repeat("d", api.ThreadMaxBodyBytes+1), strings.Repeat("i", api.ThreadMaxBodyBytes+1), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newActivationFixture(t, nil)
+			handler := fixture.environment.startApp(t).Handler()
+			grantProjectEngineer(t, handler, "dev-admin-token")
+			yaml := append([]byte("inputs: [instruction]\n"), activationPipeline(activationAction{name: "work"})...)
+			applied := applyActivationPipeline(t, handler, "dev-project-token", yaml, "legacy")
+			req := api.ThreadCreateAndStartRequest{
+				Title: tc.title, Description: tc.description, PipelineID: applied.PipelineID,
+				Inputs: map[string]string{"instruction": tc.instruction},
+			}
+			if tc.resource != "" {
+				req.Metadata = map[string]string{"repository_resource_id": tc.resource}
+			}
+			rec, body, publicErr := restCall(t, handler, http.MethodPost,
+				"/api/v1/projects/project-1/threads/create-and-start", "dev-project-token", req, nil, "legacy-start")
+			if rec.Code != api.HTTPStatusSuccess {
+				t.Fatalf("thread.create_and_start status=%d error=%+v", rec.Code, publicErr)
+			}
+			started := decodeBody[api.ThreadCreateAndStartResult](t, body)
+			prepare := waitForActivationPrepares(t, fixture.runtime, 1)[0]
+			mat, err := workspace.BuildMaterialization(t.Context(), prepare, workspace.MaterializationConfig{
+				Scope: tenancy.Scope{TenantID: "dev-tenant", ProjectID: "project-1"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var order workspace.TaskWorkOrder
+			var input string
+			for _, file := range mat.Files {
+				if file.Path == workspace.InputRoot+"/instruction" {
+					input = string(file.Data)
+				}
+				if file.Path == workspace.TaskWorkOrderPath {
+					if err := json.Unmarshal(file.Data, &order); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if order.Version != 1 || order.ThreadID != started.ThreadID || order.Title != tc.title ||
+				order.Description != tc.description || order.Instruction != tc.description ||
+				order.RepositoryResourceID != "" || order.Metadata["repository_resource_id"] != tc.resource ||
+				input != tc.instruction {
+				t.Fatal("v1 materialization lost or promoted an ordinary input or metadata field")
+			}
+		})
+	}
+}
 
 // TestTaskSpecMaterializationEndToEnd proves that task title, description, and
 // metadata are snapshotted at admission and materialized under /kodema/thread/
@@ -79,6 +138,18 @@ func TestTaskSpecMaterializationEndToEnd(t *testing.T) {
 			`{"a":"first","z":"last"}`,
 			"[]",
 		)
+		if !bytes.Equal(prepares[0].TaskFiles[workspace.TaskWorkOrderFile], prepares[1].TaskFiles[workspace.TaskWorkOrderFile]) {
+			t.Fatal("editing the thread changed the legacy work order between actions")
+		}
+		rec, res, publicErr := restCall(t, handler, http.MethodGet, "/api/v1/executions/"+started.ExecutionID, "dev-project-token", nil, nil, "")
+		if rec.Code != api.HTTPStatusSuccess {
+			t.Fatalf("execution.inspect: %v", publicErr)
+		}
+		inspected := decodeBody[api.ExecutionInspectResult](t, res)
+		if inspected.WorkOrder == nil || inspected.WorkOrder.Version != 0 || inspected.WorkOrder.Title != "Fix login race" ||
+			inspected.WorkOrder.Pin() != nil || len(inspected.InputBindings) != 0 {
+			t.Fatalf("legacy inspection changed: %+v", inspected.WorkOrder)
+		}
 	})
 
 	t.Run("start with empty metadata/description and reply picks up edited task spec", func(t *testing.T) {
@@ -274,6 +345,13 @@ func assertMaterializedTaskSpec(
 	checkFile(workspace.TaskTitlePath, wantTitle)
 	checkFile(workspace.TaskDescriptionPath, wantDescription)
 	checkFile(workspace.ThreadMetadataPath, wantMetadataJSON)
+	legacy := files[workspace.TaskWorkOrderPath]
+	var order api.ExecutionWorkOrder
+	if err := json.Unmarshal(legacy.Data, &order); err != nil || legacy.Mode != 0o444 ||
+		order.Version != 1 || order.ThreadID != wantThreadID || order.Title != wantTitle ||
+		order.Description != wantDescription || order.Pin() != nil {
+		t.Fatalf("legacy work order = %s, error = %v", legacy.Data, err)
+	}
 
 	specFile, ok := files[workspace.TaskSpecPath]
 	if !ok {

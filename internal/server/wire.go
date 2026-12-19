@@ -204,6 +204,33 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		}
 		return out, nil
 	}
+	var (
+		repositoryProvisioner opsapp.RepositoryProvisioner
+		scriptResolver        pipeline.ScriptResolver
+		gitTemplateFetcher    pipeline.GitTemplateFetcher
+		scriptExporter        ScriptExporter
+		liveRefHeadQuery      readers.LiveRefHeadQuery
+		companion             readers.CodingCompanion
+	)
+	if cfg.GitCompanion != nil {
+		provisioner, err := newHTTPRepositoryProvisioner(cfg)
+		if err != nil {
+			return nil, err
+		}
+		builder.addStop("git-companion-transport", provisioner.Close)
+		repositoryProvisioner = provisioner
+		scriptResolver = provisioner
+		gitTemplateFetcher = provisioner
+		scriptExporter = provisioner
+		liveRefHeadQuery = provisioner
+		companion = provisioner
+	}
+	codingGit := &readers.CodingGit{
+		DB: notifyingStore, Scanner: environment.scanner, Now: clock.Now, Live: companion,
+		CleanupFailure: func(err error) {
+			logger.Warn("Git observation guard requires reconciliation", "class", loopFailureDetail(err))
+		},
+	}
 	turnStoreAdapter, err := work.NewTurns(notifyingStore, environment.scanner, turnScopeLister)
 	if err != nil {
 		return nil, err
@@ -211,6 +238,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	var deliveryCoordinator *threadDeliveryCoordinator
 	turnService, err := turn.NewService(turn.ServiceConfig{
 		Store:     turnStoreAdapter,
+		Checkout:  codingGit.WithCheckout,
 		Services:  identityAdapter,
 		Authority: identityAdapter,
 		Clock:     clock,
@@ -261,9 +289,6 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		return nil, err
 	}
 
-	executionStore := executionstore.New(notifyingStore, environment.scanner)
-	engineState := executionstore.NewEngine(notifyingController)
-
 	factsPermission, err := bridges.NewPermissionSource(authorize.ExecOwnThreadContent, clock)
 	if err != nil {
 		return nil, err
@@ -302,25 +327,6 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	if err != nil {
 		return nil, err
 	}
-	var (
-		repositoryProvisioner opsapp.RepositoryProvisioner
-		scriptResolver        pipeline.ScriptResolver
-		gitTemplateFetcher    pipeline.GitTemplateFetcher
-		scriptExporter        ScriptExporter
-		liveRefHeadQuery      readers.LiveRefHeadQuery
-	)
-	if cfg.GitCompanion != nil {
-		provisioner, err := newHTTPRepositoryProvisioner(cfg)
-		if err != nil {
-			return nil, err
-		}
-		builder.addStop("git-companion-transport", provisioner.Close)
-		repositoryProvisioner = provisioner
-		scriptResolver = provisioner
-		gitTemplateFetcher = provisioner
-		scriptExporter = provisioner
-		liveRefHeadQuery = provisioner
-	}
 	pipelineManagement, err := pipeline.NewManagement(pipeline.ManagementConfig{
 		Clock:        clock,
 		IDs:          ids,
@@ -338,6 +344,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	if err != nil {
 		return nil, err
 	}
+	admissionRefHeads.Coding = codingGit
 	admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
 		Resolver:     environment.registry,
 		Reader:       pipelinesAdapter,
@@ -348,6 +355,13 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	if err != nil {
 		return nil, err
 	}
+	kvStore, err := kv.NewStoreBackend(notifyingStore)
+	if err != nil {
+		return nil, err
+	}
+	executionStore, engineState := executionstore.NewPublishing(notifyingStore, environment.scanner, notifyingController, thread.Publisher{
+		Git: admissionRefHeads.Coding, Proofs: evidenceReader, ProofLock: platform.AppliedWorkLock, Objects: kvStore,
+	})
 	executionService, err := shellExecution.NewService(shellExecution.Config{
 		Clock:       clock,
 		IDs:         ids,
@@ -483,7 +497,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		}
 		var commits retainedCommitReader
 		var keepRefs retainedCommitKeeper
-		if cfg.GitStorageRoot != "" {
+		if companion != nil || cfg.GitStorageRoot != "" {
 			reader, ok := environment.retention.(retainedCommitReader)
 			if !ok {
 				// A retention store that cannot enumerate retained commits would
@@ -494,19 +508,27 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 					ErrKeepRefsWithoutRetainedCommits)
 			}
 			commits = reader
-			keeper, err := gitkeep.New(gitkeep.Config{
-				StorageRoot:  cfg.GitStorageRoot,
-				Repositories: cfg.GitRepositories,
-			})
-			if err != nil {
-				return nil, err
+			// The serving worker owns pin/receive serialization. A second
+			// mounted-root sweeper would bypass that fence.
+			keepRefs = companion
+			if companion == nil || cfg.GitStorageRoot != "" && len(cfg.GitCompanion.Tenants) > 0 {
+				keepRefs, err = gitkeep.New(gitkeep.Config{
+					StorageRoot:  cfg.GitStorageRoot,
+					Repositories: cfg.GitRepositories,
+				})
+				if err != nil {
+					return nil, err
+				}
+				if companion != nil {
+					keepRefs = tenantKeepers{companion: companion, mounted: keepRefs, tenants: cfg.GitCompanion.Tenants}
+				}
 			}
-			keepRefs = keeper
 		}
 		retention, err = newRetentionLoop(retentionLoopConfig{
 			Sweeper: retentionSweeper,
 			Scopes: controllerRetentionScopes{
 				controller: environment.controller,
+				scanner:    environment.scanner,
 				tenants:    configuredRetentionTenants(cfg),
 				projects:   configuredRetentionProjects(cfg),
 			},
@@ -563,10 +585,6 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	if err != nil {
 		return nil, err
 	}
-	kvStore, err := kv.NewStoreBackend(notifyingStore)
-	if err != nil {
-		return nil, err
-	}
 	execReader, err := newControllerExecutionReader(environment.controller)
 	if err != nil {
 		return nil, err
@@ -597,7 +615,14 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	notifyingStore.onEvents = threadEmitter.ObserveEvents
 	notifyingController.onEvents = threadEmitter.ObserveEvents
 
+	var coding *thread.CodingAdmission
+	if companion != nil {
+		coding = &thread.CodingAdmission{Reader: identityAdapter, Fences: taskAdapter,
+			RepairGit: codingGit, Repairs: taskAdapter,
+			Workspace: admissionRefHeads.Coding}
+	}
 	taskService, err := thread.NewService(thread.ServiceConfig{
+		Coding:     coding,
 		Clock:      clock,
 		IDs:        ids,
 		Authorizer: authorizer,
@@ -792,6 +817,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		associated: tenantDerivationAssociated(cfg.InstallationID, environment.keyVersion),
 	}
 	bindings, err := opsapp.Bindings(opsapp.Dependencies{
+		ReviewGit:       codingGit,
 		Tenancy:         tenancyAdmin,
 		Bindings:        bindingService,
 		Pipelines:       pipelineManagement,
@@ -908,7 +934,6 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		Validity:   environment.validity,
 		Tasks:      taskAdapter,
 		Executions: execReader,
-		Store:      notifyingStore,
 		Scanner:    environment.scanner,
 		KV:         kvStore,
 		Bus:        environment.threadBus,

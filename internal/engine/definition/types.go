@@ -142,12 +142,13 @@ func (p Pipeline) clone() Pipeline {
 		Actions:    make([]Action, len(p.Actions)),
 	}
 	for index, action := range p.Actions {
-		out.Actions[index] = action.clone()
+		out.Actions[index] = action.Clone()
 	}
 	return out
 }
 
-func (a Action) clone() Action {
+// Clone detaches the mutable declarations for admission and snapshot reads.
+func (a Action) Clone() Action {
 	out := a
 	if a.Container != nil {
 		container := *a.Container

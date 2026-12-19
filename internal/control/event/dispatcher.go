@@ -66,11 +66,7 @@ type DispatchResult struct {
 // intent or touch domain state. It keeps no publication high-water mark:
 // acknowledgement, not an in-memory cursor, is what removes a settled row.
 type Dispatcher struct {
-	outbox    Outbox
-	publisher Publisher
-	batchSize int
-	idle      func(context.Context) error
-
+	config DispatcherConfig
 	// mu serializes passes so two concurrent Dispatch calls can never publish
 	// and acknowledge the same rows twice.
 	mu sync.Mutex
@@ -86,12 +82,7 @@ func NewDispatcher(config DispatcherConfig) (*Dispatcher, error) {
 	case config.BatchSize <= 0:
 		return nil, fault.New(fault.InvalidInput, fmt.Sprintf("dispatcher batch size %d is not positive", config.BatchSize))
 	}
-	return &Dispatcher{
-		outbox:    config.Outbox,
-		publisher: config.Publisher,
-		batchSize: config.BatchSize,
-		idle:      config.Idle,
-	}, nil
+	return &Dispatcher{config: config}, nil
 }
 
 // Dispatch performs one bounded pass.
@@ -119,7 +110,7 @@ func (dispatcher *Dispatcher) Dispatch(ctx context.Context) (DispatchResult, err
 	// The zero cursor means "from the beginning". A sequence-based high-water
 	// mark would skip a row whose transaction commits after a higher sequence
 	// was acknowledged; MarkPublished already excludes acknowledged rows.
-	rows, err := dispatcher.outbox.Pending(ctx, 0, dispatcher.batchSize)
+	rows, err := dispatcher.config.Outbox.Pending(ctx, 0, dispatcher.config.BatchSize)
 	if err != nil {
 		return DispatchResult{}, err
 	}
@@ -128,19 +119,19 @@ func (dispatcher *Dispatcher) Dispatch(ctx context.Context) (DispatchResult, err
 	})
 	// The seam promises at most BatchSize rows; bound the pass even if an
 	// adapter returns a larger backlog, so one pass can never run unbounded.
-	if len(rows) > dispatcher.batchSize {
-		rows = rows[:dispatcher.batchSize]
+	if len(rows) > dispatcher.config.BatchSize {
+		rows = rows[:dispatcher.config.BatchSize]
 	}
 
 	result := DispatchResult{Published: make([]id.EventID, 0, len(rows))}
 	for _, row := range rows {
-		if err := dispatcher.publisher.Publish(ctx, row.Event); err != nil {
+		if err := dispatcher.config.Publisher.Publish(ctx, row.Event); err != nil {
 			failed := row.Event.ID
 			result.Failed = &failed
 			result.More = true
 			return result, nil
 		}
-		if err := dispatcher.outbox.MarkPublished(ctx, row.Event.ID, row.Sequence); err != nil {
+		if err := dispatcher.config.Outbox.MarkPublished(ctx, row.Event.ID, row.Sequence); err != nil {
 			failed := row.Event.ID
 			result.Failed = &failed
 			result.More = true
@@ -148,7 +139,7 @@ func (dispatcher *Dispatcher) Dispatch(ctx context.Context) (DispatchResult, err
 		}
 		result.Published = append(result.Published, row.Event.ID)
 	}
-	result.More = len(rows) >= dispatcher.batchSize
+	result.More = len(rows) >= dispatcher.config.BatchSize
 	return result, nil
 }
 
@@ -169,8 +160,8 @@ func (dispatcher *Dispatcher) Run(ctx context.Context) error {
 			return err
 		}
 
-		if dispatcher.idle != nil {
-			_ = dispatcher.idle(ctx)
+		if dispatcher.config.Idle != nil {
+			_ = dispatcher.config.Idle(ctx)
 			if err := ctx.Err(); err != nil {
 				return err
 			}

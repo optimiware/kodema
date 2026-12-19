@@ -12,6 +12,7 @@ package secret_test
 // that could not replay would hide exactly the defect these tests cover.
 
 import (
+	"bytes"
 	"context"
 	"sort"
 	"strings"
@@ -184,6 +185,9 @@ func replayLockVisible(scope tenancy.Scope, lock store.Lock, values map[string]a
 // the integer shapes a caller may use for the same value.
 func replayGuardEqual(stored, expected any) bool {
 	switch want := expected.(type) {
+	case []byte:
+		current, ok := stored.([]byte)
+		return ok && bytes.Equal(current, want)
 	case uint64:
 		current, ok := stored.(int64)
 		return ok && uint64(current) == want
@@ -881,7 +885,12 @@ func TestManagerStoresTenantWideAndProjectRowsDistinctly(t *testing.T) {
 	executor.seedMembership(tenant, "principal-admin", 1)
 	manager := newReplayManager(t, &fakeClock{now: testNow}, &fakeIDs{}, executor, &fakeCipher{}, executor)
 
-	tenantValue, err := manager.Put(context.Background(), replayPutCommand(tenant, "SHARED", "tenant-value", 0, "tenant-insert"))
+	// The fixture initially grants Engineer, which is project-only for writes.
+	put := replayPutCommand(tenant, "SHARED", "tenant-value", 0, "tenant-insert")
+	_, err := manager.Put(t.Context(), put)
+	requireClass(t, err, fault.Forbidden)
+	executor.seedTenantMembership(tenant, "principal-admin", 2, `["admin"]`)
+	tenantValue, err := manager.Put(t.Context(), put)
 	if err != nil {
 		t.Fatalf("tenant-wide Put: %v", err)
 	}

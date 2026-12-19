@@ -65,6 +65,10 @@ Provision defaults follow KODEMA.md: append-only Admin `admin` history; reposito
 
 Uncertain mutation is reconciled from repository/journal evidence before any retry. A failed response is not permission to push again. Serialization is service-owned; Kodema has no cross-store transaction. Retain commits referenced by retained executions and their approval evidence. Use durable references, including retention refs, rather than relying on event delivery.
 
+For [managed work refs](thread-continuity-contract.md#managed-push), both container and assigned-service producers restore the recorded SHA, use the admitted exact lease and require an applied report. A push can succeed before [publication](thread-continuity.md#tc-03); preserve unrecorded work through [explicit repair](thread-continuity.md#tc-04).
+
+The [managed push client](../../internal/apps/kit/gitwork/push.go) uses the exact old tip, including absence after reset. Only the expected creation or fast-forward for the exact source and destination confirms a client update. A successful exit with “up to date” is insufficient. Publication separately requires the [applied report](thread-continuity.md#tc-03).
+
 ### GIT-01
 
 **Explain a protected update from its accepted report.** The Git service MUST journal intent and the evidence below before mutation, then record the observed result before reporting. Keep the evidence reachable by the report's stable source-event ID for the report's retention period, including after journal compaction.
@@ -83,6 +87,8 @@ Patch equivalence does not establish test equivalence. If delivery policy requir
 Unit seams include native-command executor, verification/report client, durable journal storage, ref observer and clock. Test rules, compare-and-swap intent, journal crash boundaries, reporting-only retry, retention, and no credential persistence using fakes. Actual Git protocol/hooks/ref atomicity require I03 after G2.
 
 ## 3. Agents and durable sessions
+
+Container and service producers restore the selected plan, published summary, explicit KV references and review reports from the same WorkOrder. Check project, key, size and digest before using bytes. A missing or mismatched report stops restoration. The container context labels review attachments `review_report` and keeps the associated decision in `feedback_data`. Opaque question pointers stay inert.
 
 External harnesses run as ordinary container commands. Native `kodema agent` adds planning/decomposition, tools, review/validation, Git operations, knowledge/Markdown skills, and usage/outcome/session records. No agent gets extra authority or a private execution engine.
 

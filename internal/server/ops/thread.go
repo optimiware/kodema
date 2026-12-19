@@ -8,6 +8,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/inbox"
 	"github.com/optimiware/kodema/internal/control/pipeline"
+	"github.com/optimiware/kodema/internal/control/receipt"
 	shellrequest "github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/thread"
@@ -16,6 +17,15 @@ import (
 	"github.com/optimiware/kodema/internal/id"
 	"github.com/optimiware/kodema/internal/transport/ops"
 )
+
+func startCommand(call ops.AuthorizedCall, version uint64, request api.ThreadStartRequest, content receipt.Content) thread.StartCommand {
+	return thread.StartCommand{
+		Actor: call.Principal, Scope: call.Scope, ThreadID: id.ThreadID(request.ThreadID),
+		ExpectedLifecycleVersion: version, Run: request.ThreadRunOptions,
+		PipelineID: pipelineIDOf(request.PipelineID), Inputs: inputsOf(request.Inputs),
+		CompletesThread: request.CompletesThread, CallerKey: call.Request.IdempotencyKey, Content: content,
+	}
+}
 
 // taskHandlers binds task creation, conversation, lifecycle and reads.
 func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
@@ -39,7 +49,16 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			return respond(call, taskReadResult(current))
+			result := taskReadResult(current)
+			targets := reviewTargets{}
+			for i, c := range result.Checks {
+				if c.Kind == "review" && c.Current {
+					reason, _ := targets.status(ctx, deps.ReviewGit, call, current.ID, current.CodingPin(), c.ExpectedBase)
+					result.Checks[i].Current = reason == ""
+					result.Checks[i].StaleReason = reason
+				}
+			}
+			return respond(call, result)
 		}),
 		"thread.list": handlerFunc(func(ctx context.Context, call ops.AuthorizedCall) (api.Result, error) {
 			request, err := decodeRequest[api.ThreadListRequest](call)
@@ -227,17 +246,8 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Start, thread.StartCommand{
-				Actor:                    call.Principal,
-				Scope:                    call.Scope,
-				ThreadID:                 id.ThreadID(request.ThreadID),
-				ExpectedLifecycleVersion: version,
-				PipelineID:               pipelineIDOf(request.PipelineID),
-				Inputs:                   inputsOf(request.Inputs),
-				CompletesThread:          request.CompletesThread,
-				CallerKey:                call.Request.IdempotencyKey,
-				Content:                  receiptContent(call, request),
-			})
+			content := receiptContent(call, request)
+			committed, err := recordedCommand(ctx, deps, call, content, deps.Tasks.Start, startCommand(call, version, request, content))
 			if err != nil {
 				return api.Result{}, err
 			}
@@ -255,17 +265,10 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Restart, thread.RestartCommand{
-				Actor:                    call.Principal,
-				Scope:                    call.Scope,
-				ThreadID:                 id.ThreadID(request.ThreadID),
-				ExpectedLifecycleVersion: version,
-				Reason:                   request.Reason,
-				PipelineID:               pipelineIDOf(request.PipelineID),
-				Inputs:                   inputsOf(request.Inputs),
-				CompletesThread:          request.CompletesThread,
-				CallerKey:                call.Request.IdempotencyKey,
-				Content:                  receiptContent(call, request),
+			content := receiptContent(call, request)
+			committed, err := recordedCommand(ctx, deps, call, content, deps.Tasks.Restart, thread.RestartCommand{
+				StartCommand: startCommand(call, version, request.StartRequest(), content),
+				Reason:       request.Reason,
 			})
 			if err != nil {
 				return api.Result{}, err
@@ -444,7 +447,13 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				return api.Result{}, err
 			}
 			result := api.ThreadInboxResult{NextCursor: committed.NextCursor}
+			targets := reviewTargets{}
 			for _, item := range committed.Items {
+				if item.ReviewPin != nil && !item.Stale {
+					target, _ := shellrequest.ExtractGitRefUpdateSubject(item.Subject)
+					item.StaleReason, item.CurrentRefCommit = targets.status(ctx, deps.ReviewGit, call, item.ThreadID, item.ReviewPin, target.ExpectedBase)
+					item.Stale = item.StaleReason != ""
+				}
 				mapped, err := inboxItem(item)
 				if err != nil {
 					return api.Result{}, err
@@ -554,6 +563,7 @@ func createTask(ctx context.Context, deps Dependencies, call ops.AuthorizedCall,
 			return api.Result{}, err
 		}
 		committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Create, thread.CreateCommand{
+			Run:             request.ThreadRunOptions,
 			Actor:           call.Principal,
 			Scope:           call.Scope,
 			ParentID:        id.ThreadID(request.ParentID),
@@ -648,6 +658,12 @@ func taskReadResult(current thread.Thread) api.ThreadReadResult {
 		PlanRef:              current.PlanRef,
 		PlanRevision:         current.PlanRevision,
 		SummaryRef:           current.SummaryRef,
+	}
+	if pin := current.CodingPin(); pin != nil {
+		evidence := current.ReadEvidence()
+		result.Checks, result.Revisions = evidence.Checks, evidence.Revisions
+		result.CodingRevision = &pin.CodingRevision
+		result.Repository, result.WorkCommit = pin.Repository, pin.WorkCommit
 	}
 	for _, message := range current.Messages {
 		result.Messages = append(result.Messages, api.ThreadMessage{

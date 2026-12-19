@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"reflect"
 )
 
@@ -69,15 +70,18 @@ func newOperationSpec[TRequest interface{ Validate() error }, TResult interface{
 // the repetition honest.
 var operationCodecSpecs = map[string]operationCodecSpec{
 	// Tenant, project and membership administration.
-	"tenant.create":     newOperationSpec[TenantCreateRequest, TenantCreateResult](true),
-	"tenant.rotate_key": newOperationSpec[TenantRotateKeyRequest, TenantRotateKeyResult](true),
-	"project.create":    newOperationSpec[ProjectCreateRequest, ProjectCreateResult](true),
-	"project.update":    newOperationSpec[ProjectUpdateRequest, ProjectUpdateResult](true),
-	"project.list":      newOperationSpec[ProjectListRequest, ProjectListResult](false),
-	"membership.grant":  newOperationSpec[MembershipGrantRequest, MembershipGrantResult](true),
-	"membership.revoke": newOperationSpec[MembershipRevokeRequest, MembershipRevokeResult](true),
-	"membership.list":   newOperationSpec[MembershipListRequest, MembershipListResult](false),
-	"principal.whoami":  newOperationSpec[PrincipalWhoamiRequest, PrincipalWhoamiResult](false),
+	"tenant.create":              newOperationSpec[TenantCreateRequest, TenantCreateResult](true),
+	"tenant.rotate_key":          newOperationSpec[TenantRotateKeyRequest, TenantRotateKeyResult](true),
+	"project.create":             newOperationSpec[ProjectCreateRequest, ProjectCreateResult](true),
+	"project.update":             newOperationSpec[ProjectUpdateRequest, ProjectUpdateResult](true),
+	"project.list":               newOperationSpec[ProjectListRequest, ProjectListResult](false),
+	OperationCodingDefaultsRead:  newOperationSpec[CodingDefaultsRequest, CodingDefaultsResult](false),
+	OperationCodingDefaultsSet:   newOperationSpec[CodingDefaultsSetRequest, CodingDefaultsResult](true),
+	OperationCodingDefaultsClear: newOperationSpec[CodingDefaultsRequest, CodingDefaultsResult](true),
+	"membership.grant":           newOperationSpec[MembershipGrantRequest, MembershipGrantResult](true),
+	"membership.revoke":          newOperationSpec[MembershipRevokeRequest, MembershipRevokeResult](true),
+	"membership.list":            newOperationSpec[MembershipListRequest, MembershipListResult](false),
+	"principal.whoami":           newOperationSpec[PrincipalWhoamiRequest, PrincipalWhoamiResult](false),
 
 	// Resource bindings and managed Git repositories.
 	"resource.binding.register": newOperationSpec[ResourceBindingRegisterRequest, ResourceBindingRegisterResult](true),
@@ -123,6 +127,8 @@ var operationCodecSpecs = map[string]operationCodecSpec{
 	"thread.select_pipeline":  newOperationSpec[ThreadSelectPipelineRequest, ThreadSelectPipelineResult](true),
 	"thread.start":            newOperationSpec[ThreadStartRequest, ThreadStartResult](true),
 	"thread.restart":          newOperationSpec[ThreadRestartRequest, ThreadRestartResult](true),
+	OperationAdoptRevision:    newOperationSpec[RevisionRepairRequest, RevisionRepairResult](true),
+	OperationResetRevision:    newOperationSpec[RevisionRepairRequest, RevisionRepairResult](true),
 	"thread.create_and_start": newOperationSpec[ThreadCreateAndStartRequest, ThreadCreateAndStartResult](true),
 	"thread.ask":              newOperationSpec[ThreadAskRequest, ThreadAskResult](true),
 	"thread.reply":            newOperationSpec[ThreadReplyRequest, ThreadReplyResult](true),
@@ -186,31 +192,35 @@ func OperationCodecs() []OperationCodec {
 // expectedVersionRequired lists every registered operation whose handler
 // unconditionally requires the shared envelope expected_version at runtime.
 var expectedVersionRequired = map[string]bool{
-	"tenant.rotate_key":         true,
-	"project.update":            true,
-	"membership.revoke":         true,
-	"resource.binding.update":   true,
-	"resource.binding.delete":   true,
-	"pipeline.update":           true,
-	"pipeline.delete":           true,
-	"secret.delete":             true,
-	"service.update":            true,
-	"service.enable":            true,
-	"service.disable":           true,
-	"service.credential.issue":  true,
-	"service.credential.rotate": true,
-	"service.credential.revoke": true,
-	"thread.edit":               true,
-	"thread.comment":            true,
-	"thread.select_pipeline":    true,
-	"thread.start":              true,
-	"thread.restart":            true,
-	"thread.ask":                true,
-	"thread.reply":              true,
-	"thread.cancel":             true,
-	"thread.complete":           true,
-	"execution.cancel":          true,
-	"execution.action.outputs":  true,
+	"tenant.rotate_key":          true,
+	"project.update":             true,
+	OperationCodingDefaultsSet:   true,
+	OperationCodingDefaultsClear: true,
+	"membership.revoke":          true,
+	"resource.binding.update":    true,
+	"resource.binding.delete":    true,
+	"pipeline.update":            true,
+	"pipeline.delete":            true,
+	"secret.delete":              true,
+	"service.update":             true,
+	"service.enable":             true,
+	"service.disable":            true,
+	"service.credential.issue":   true,
+	"service.credential.rotate":  true,
+	"service.credential.revoke":  true,
+	"thread.edit":                true,
+	"thread.comment":             true,
+	"thread.select_pipeline":     true,
+	"thread.start":               true,
+	"thread.restart":             true,
+	OperationAdoptRevision:       true,
+	OperationResetRevision:       true,
+	"thread.ask":                 true,
+	"thread.reply":               true,
+	"thread.cancel":              true,
+	"thread.complete":            true,
+	"execution.cancel":           true,
+	"execution.action.outputs":   true,
 }
 
 // newOperationCodec builds one public codec row, including the route-derived
@@ -444,13 +454,47 @@ func DecodeOperationRequest(operation string, data []byte) (Request, error) {
 		return Request{}, invalid("request body is %d bytes; at most %d are allowed", len(data), bound)
 	}
 	var request Request
-	if err := decodeStrict(data, &request); err != nil {
+	if err := decodeOperationObject(operation, data, &request); err != nil {
 		return Request{}, err
 	}
 	if err := request.Validate(); err != nil {
 		return Request{}, err
 	}
+	if err := validateContinuityEnvelope(operation, request); err != nil {
+		return Request{}, err
+	}
 	return request, nil
+}
+
+// Both edges must reject duplicate names and invalid Unicode before a flat
+// MCP argument map can collapse them or REST can bind route parameters.
+func decodeOperationObject(operation string, data []byte, dst any) error {
+	switch operation {
+	case "thread.start", "thread.restart", "thread.create_and_start", "thread.ask", "thread.reply",
+		"actor.verify", "pipeline.start", "turn.complete", "turn.claim", OperationAdoptRevision,
+		OperationResetRevision, OperationCodingDefaultsRead, OperationCodingDefaultsSet, OperationCodingDefaultsClear:
+		if !jsonObject(data) || jsonv2.Unmarshal(data, dst, jsonv2.RejectUnknownMembers(true)) != nil {
+			return invalid("invalid operation object")
+		}
+		return nil
+	}
+	return decodeStrict(data, dst)
+}
+
+// The router and operation handlers check mandatory keys and versions after
+// authentication. At the structural boundary only check supplied values.
+func validateContinuityEnvelope(operation string, request Request) error {
+	switch operation {
+	case "thread.create_and_start":
+		if request.ExpectedVersion != nil {
+			return invalid("create_and_start has no lifecycle precondition")
+		}
+	case "thread.start", "thread.restart", "thread.ask", "thread.reply", OperationAdoptRevision, OperationResetRevision, OperationCodingDefaultsSet, OperationCodingDefaultsClear:
+		if request.ExpectedVersion != nil && !validVersion(*request.ExpectedVersion) {
+			return invalid("expected_version must be a positive safe integer")
+		}
+	}
+	return nil
 }
 
 // routeParamsFor returns the route-derived input fields of one operation in

@@ -118,15 +118,6 @@ func decodeJSON(data []byte, target any) error {
 	return nil
 }
 
-// decodeStringList decodes one required JSON string-array column.
-func decodeStringList(data []byte) ([]string, error) {
-	var values []string
-	if err := decodeJSON(data, &values); err != nil {
-		return nil, err
-	}
-	return values, nil
-}
-
 // contentHash renders one durable receipt fingerprint from its bytea column.
 func contentHash(data []byte) (string, error) {
 	if len(data) == 0 {

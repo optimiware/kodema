@@ -2,8 +2,8 @@ package client
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -39,26 +39,17 @@ func KVPut(ctx context.Context, transport Transport, projectID string, data []by
 		DataBase64:  &encoded,
 		ContentType: contentType,
 	}
-	if err := req.Validate(); err != nil {
-		return api.KVPutResult{}, fault.New(fault.InvalidInput, publicMessage(err))
-	}
-	rawInput, err := json.Marshal(req)
-	if err != nil {
-		return api.KVPutResult{}, fault.New(fault.InvalidInput, "kv.put request is not encodable")
-	}
-	res, err := transport.Invoke(ctx, api.Invocation{
-		Operation: "kv.put",
-		Request:   api.Request{Input: rawInput},
-	})
+	out, err := invokeTyped[api.KVPutRequest, api.KVPutResult](ctx, transport, "kv.put", req, api.Request{})
 	if err != nil {
 		return api.KVPutResult{}, err
 	}
-	var out api.KVPutResult
-	if err := json.Unmarshal(res.Body, &out); err != nil {
-		return api.KVPutResult{}, fault.New(fault.InternalFailure, "kv.put response is unreadable")
-	}
-	if err := out.Validate(); err != nil {
-		return api.KVPutResult{}, fault.New(fault.InternalFailure, "kv.put response is invalid")
+	return VerifyKVPut(projectID, data, out)
+}
+
+// VerifyKVPut binds a validated response to the project and submitted bytes.
+func VerifyKVPut(projectID string, data []byte, out api.KVPutResult) (api.KVPutResult, error) {
+	if out.ProjectID != projectID || out.SizeBytes != int64(len(data)) || out.Key != fmt.Sprintf("%s%x", api.KVKeyPrefix, sha256.Sum256(data)) {
+		return api.KVPutResult{}, fault.New(fault.InternalFailure, "kv.put returned mismatched object")
 	}
 	return out, nil
 }
@@ -66,37 +57,23 @@ func KVPut(ctx context.Context, transport Transport, projectID string, data []by
 // KVGet fetches an immutable KV object by its canonical key in projectID and
 // decodes its exact bytes.
 func KVGet(ctx context.Context, transport Transport, projectID, key string) (KVObject, error) {
-	if transport == nil {
-		return KVObject{}, fault.New(fault.InvalidInput, "kv get requires a client transport")
-	}
-	req := api.KVGetRequest{
-		ProjectID: projectID,
-		Key:       key,
-	}
-	if err := req.Validate(); err != nil {
-		return KVObject{}, fault.New(fault.InvalidInput, publicMessage(err))
-	}
-	rawInput, err := json.Marshal(req)
-	if err != nil {
-		return KVObject{}, fault.New(fault.InvalidInput, "kv.get request is not encodable")
-	}
-	res, err := transport.Invoke(ctx, api.Invocation{
-		Operation: "kv.get",
-		Request:   api.Request{Input: rawInput},
-	})
+	req := api.KVGetRequest{ProjectID: projectID, Key: key}
+	out, err := invokeTyped[api.KVGetRequest, api.KVGetResult](ctx, transport, "kv.get", req, api.Request{})
 	if err != nil {
 		return KVObject{}, err
 	}
-	var out api.KVGetResult
-	if err := json.Unmarshal(res.Body, &out); err != nil {
-		return KVObject{}, fault.New(fault.InternalFailure, "kv.get response is unreadable")
-	}
-	if err := out.Validate(); err != nil {
-		return KVObject{}, fault.New(fault.InternalFailure, "kv.get response is invalid")
-	}
+	return DecodeKVObject(req, out)
+}
+
+// DecodeKVObject verifies the exact requested object before exposing its bytes.
+func DecodeKVObject(req api.KVGetRequest, out api.KVGetResult) (KVObject, error) {
 	decoded, err := base64.StdEncoding.DecodeString(out.DataBase64)
 	if err != nil {
 		return KVObject{}, fault.New(fault.InternalFailure, "kv.get payload is not valid base64")
+	}
+	if out.ProjectID != req.ProjectID || out.Key != req.Key || out.SizeBytes != int64(len(decoded)) ||
+		out.Key != fmt.Sprintf("%s%x", api.KVKeyPrefix, sha256.Sum256(decoded)) {
+		return KVObject{}, fault.New(fault.InternalFailure, "kv.get object scope or digest mismatch")
 	}
 	return KVObject{
 		Key:         out.Key,

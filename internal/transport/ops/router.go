@@ -400,6 +400,15 @@ func RedactForLog(text string) string {
 	return text
 }
 
+// A public refusal may explicitly attach validated continuity details. Never
+// discover them by walking an adapter fault's private cause chain.
+type detailedRefusal struct {
+	error
+	details api.ContinuityErrorDetails
+}
+
+func (e detailedRefusal) Unwrap() error { return e.error }
+
 // WireRefusal converts a public schema decoder's error to a router fault.
 // A fault takes precedence: an api.Error underneath it is a private cause.
 func WireRefusal(err error) error {
@@ -408,7 +417,11 @@ func WireRefusal(err error) error {
 	}
 	if publicError, ok := errors.AsType[*api.Error](err); ok && publicError != nil {
 		if class, ok := fault.ClassFor(fault.Code(publicError.Code)); ok {
-			return fault.New(class, cmp.Or(publicError.Message, string(class)))
+			refusal := fault.New(class, cmp.Or(publicError.Message, string(class)))
+			if publicError.Details != nil && publicError.Validate() == nil {
+				return detailedRefusal{refusal, *publicError.Details}
+			}
+			return refusal
 		}
 	}
 	return sanitize(err)
@@ -419,7 +432,11 @@ func WireRefusal(err error) error {
 func PublicFault(err error) api.Error {
 	if typed, ok := errors.AsType[*fault.Error](err); ok && typed.Code().Valid() {
 		code := string(typed.Code())
-		return api.Error{Code: code, Message: cmp.Or(typed.Message(), code)}
+		public := api.Error{Code: code, Message: cmp.Or(typed.Message(), code)}
+		if refusal, ok := err.(detailedRefusal); ok {
+			public.Details = &refusal.details
+		}
+		return public
 	}
 	return api.Error{Code: api.CodeInternalFailure, Message: "internal failure"}
 }

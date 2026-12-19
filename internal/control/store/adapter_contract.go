@@ -38,6 +38,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/fault"
@@ -672,19 +673,22 @@ func SchemaDesign() Schema {
 			{
 				Name:       "projects",
 				PrimaryKey: primaryKey("id"),
-				Columns: []Column{
+				Columns: append([]Column{
 					column("id", "text", false),
 					column("tenant_id", "text", false),
 					column("name", "text", false),
 					column("version", "bigint", false),
 					column("created_at", "timestamptz", false),
-				},
+				}, codingColumns["projects"]...),
 				ForeignKeys: []ForeignKey{
 					foreignKey("projects_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
 				},
 				Unique: []UniqueConstraint{
 					unique("projects_tenant_name", false, "tenant_id", "name"),
 					unique("projects_tenant_id", false, "tenant_id", "id"),
+				},
+				Checks: []Check{
+					check("projects_coding_defaults", projectDefaultsCheck),
 				},
 				RowLevelSecurity:      true,
 				ForceRowLevelSecurity: true,
@@ -821,6 +825,7 @@ func SchemaDesign() Schema {
 					column("token_nonce", "bytea", true),
 					column("token_expires_at", "timestamptz", true),
 					column("workspace_id", "text", true),
+					column("work_child_id", "text", true),
 					column("failure", "jsonb", true),
 					column("created_at", "timestamptz", false),
 				},
@@ -831,6 +836,7 @@ func SchemaDesign() Schema {
 				},
 				Unique: []UniqueConstraint{
 					unique("executions_scope_id", false, "tenant_id", "project_id", "id"),
+					unique("executions_scope_thread_id", false, "tenant_id", "project_id", "thread_id", "id"),
 				},
 				Checks: []Check{
 					check("executions_state", "state IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')"),
@@ -902,7 +908,7 @@ func SchemaDesign() Schema {
 			{
 				Name:       "threads",
 				PrimaryKey: primaryKey("id"),
-				Columns: []Column{
+				Columns: append([]Column{
 					column("id", "text", false),
 					column("tenant_id", "text", false),
 					column("project_id", "text", false),
@@ -941,11 +947,13 @@ func SchemaDesign() Schema {
 					column("summary_ref", "text", true),
 					column("writer_execution_id", "text", true),
 					column("created_at", "timestamptz", false),
-				},
+				}, codingColumns["threads"]...),
 				ForeignKeys: []ForeignKey{
 					foreignKey("threads_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
 					foreignKey("threads_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),
 					foreignKey("threads_parent", []string{"tenant_id", "project_id", "parent_id"}, "threads", []string{"tenant_id", "project_id", "id"}),
+					foreignKey("threads_work_execution", []string{"tenant_id", "project_id", "id", "work_execution_id"}, "executions", []string{"tenant_id", "project_id", "thread_id", "id"}),
+					foreignKey("threads_work_action", []string{"work_execution_id", "work_action_name"}, "actions", []string{"execution_id", "name"}),
 				},
 				Unique: []UniqueConstraint{
 					unique("threads_scope_id", false, "tenant_id", "project_id", "id"),
@@ -955,11 +963,14 @@ func SchemaDesign() Schema {
 					check("threads_question_pair", "(question_id IS NULL) = (question_version IS NULL)"),
 					check("threads_no_self_parent", "parent_id IS NULL OR parent_id <> id"),
 					check("threads_topic_pair", "(topic_kind IS NULL) = (topic_key IS NULL)"),
+					check("threads_coding_binding", codingBindingCheck),
+					check("threads_coding_revision", codingRevisionCheck),
 				},
 				Indexes: []Index{
 					index("threads_scope_state", false, "", "tenant_id", "project_id", "state"),
 					index("threads_scope_parent", false, "", "tenant_id", "project_id", "parent_id"),
 					index("threads_open_topic", true, "settled_at IS NULL AND topic_kind IS NOT NULL", "tenant_id", "project_id", "topic_kind", "topic_key"),
+					index("threads_managed_ref", true, "base_commit IS NOT NULL", "tenant_id", "project_id", "repository_resource_id", "work_ref"),
 				},
 				RowLevelSecurity:      true,
 				ForceRowLevelSecurity: true,
@@ -1104,6 +1115,11 @@ func SchemaDesign() Schema {
 					column("subject", "jsonb", false),
 					column("requested_approval", "jsonb", true),
 					column("matched_request_id", "text", true),
+					column("actor_kind", "text", true),
+					column("work_parent_id", "text", true),
+					column("work_push", "jsonb", true),
+					column("work_source_id", "text", true),
+					column("work_event_id", "text", true),
 					column("decision_id", "text", true),
 					column("result", "text", false),
 					column("approved", "boolean", false),
@@ -1116,6 +1132,9 @@ func SchemaDesign() Schema {
 					foreignKey("verifications_action", []string{"tenant_id", "project_id", "action_id"}, "actions", []string{"tenant_id", "project_id", "id"}),
 					foreignKey("verifications_resource", []string{"tenant_id", "project_id", "resource_id"}, "resources", []string{"tenant_id", "project_id", "id"}),
 					foreignKey("verifications_service", []string{"tenant_id", "service_id"}, "services", []string{"tenant_id", "id"}),
+				},
+				Indexes: []Index{
+					index("verifications_work_parent", false, "work_parent_id IS NOT NULL", "tenant_id", "project_id", "work_parent_id"),
 				},
 				RowLevelSecurity:      true,
 				ForceRowLevelSecurity: true,
@@ -1942,16 +1961,52 @@ func (expect ReceiptExpect) Validate() error {
 //
 // The adapter reads the clock once inside the same transaction (the injected
 // clock for the memory adapter, the database/transaction clock for SQL) and
-// compares the stored value before any write. A NULL value or a value not
-// strictly after the clock is deadline_expired.
+// compares the stored value before any write. For expiry transitions the
+// caller can require the inverse comparison. A NULL timestamp never passes.
 type DeadlineGuard struct {
 	Column string
+	// RequireElapsed is for expiry only. A still-live row conflicts instead
+	// of being expired by an application clock that is ahead of the store.
+	RequireElapsed bool
+	// A lease transfer additionally requires NotBefore <= transaction
+	// time < Before. The old lease is also compared in the row's Expect.
+	// A zero value omits that bound.
+	NotBefore time.Time
+	Before    time.Time
 }
 
 // Validate checks that the guard names a column.
 func (guard DeadlineGuard) Validate() error {
 	if guard.Column == "" {
 		return fault.New(fault.InvalidInput, "deadline guard column is empty")
+	}
+	if guard.RequireElapsed && (!guard.Before.IsZero() || !guard.NotBefore.IsZero()) {
+		return fault.New(fault.InvalidInput, "expiry cannot acquire a lease")
+	}
+	if !guard.Before.IsZero() && !guard.NotBefore.IsZero() && !guard.Before.After(guard.NotBefore) {
+		return fault.New(fault.InvalidInput, "empty transaction time window")
+	}
+	return nil
+}
+
+// ErrDeadlineGuardExpired distinguishes a refused row guard, before writes,
+// from a database timeout with the same public class and unknown commit status.
+var ErrDeadlineGuardExpired = fault.New(fault.DeadlineExpired, "the guarded timestamp is not strictly after the transaction clock")
+
+// CheckTime applies the same half-open window in memory and PostgreSQL
+// after acquiring the row locks. The persisted deadline is always required.
+func (guard DeadlineGuard) CheckTime(now, deadline time.Time) error {
+	if guard.RequireElapsed {
+		if deadline.IsZero() || deadline.After(now) {
+			return fault.New(fault.VersionConflict, "the guarded timestamp has not elapsed")
+		}
+		return nil
+	}
+	if !deadline.After(now) || !guard.Before.IsZero() && !now.Before(guard.Before) {
+		return ErrDeadlineGuardExpired
+	}
+	if !guard.NotBefore.IsZero() && now.Before(guard.NotBefore) {
+		return fault.New(fault.VersionConflict, "the guarded lease is still active")
 	}
 	return nil
 }

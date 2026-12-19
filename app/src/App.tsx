@@ -1,13 +1,12 @@
-import type { StreamEvent, ThreadFrame, components } from "@kodema/sdk";
-import {
-  PanelRight,
-  Settings2,
-  Terminal,
-} from "lucide-react";
+import type { ThreadFrame, components } from "@kodema/sdk";
+import { PanelRight, Settings2, Terminal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ConnectionSettingsDialog } from "@/features/auth/ConnectionSettingsDialog";
-import { useAuthSession, type AuthSessionState } from "@/features/auth/useAuthSession";
+import {
+  useAuthSession,
+  type AuthSessionState,
+} from "@/features/auth/useAuthSession";
 import {
   InspectorDrawer,
   type InspectorTab,
@@ -18,6 +17,7 @@ import {
 } from "@/features/sidebar/Sidebar";
 import type { SidebarThreadItem } from "@/features/sidebar/sidebarState";
 import { ThreadRoom } from "@/features/thread/ThreadRoom";
+import { CodingConfigEpoch } from "@/features/composer/BuildPanel";
 import { useActiveThread } from "@/features/thread/useActiveThread";
 import { formatAuthorDisplay } from "@/lib/authorDisplay";
 
@@ -26,7 +26,10 @@ type PipelineSummaryView = components["schemas"]["PipelineSummaryView"];
 const NARROW_DESKTOP_QUERY = "(max-width: 1179px)";
 
 function readIsNarrowDesktop(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+  if (
+    typeof window === "undefined" ||
+    typeof window.matchMedia !== "function"
+  ) {
     return false;
   }
   return window.matchMedia(NARROW_DESKTOP_QUERY).matches;
@@ -48,7 +51,11 @@ export function App() {
   ]);
   return (
     <>
-      <Workspace key={workspaceKey} auth={auth} onOpenSettings={handleOpenSettings} />
+      <Workspace
+        key={workspaceKey}
+        auth={auth}
+        onOpenSettings={handleOpenSettings}
+      />
       <ConnectionSettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
@@ -65,9 +72,8 @@ function Workspace({
   auth: AuthSessionState;
   onOpenSettings: () => void;
 }) {
-  const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(
-    readIsNarrowDesktop,
-  );
+  const [isNarrowViewport, setIsNarrowViewport] =
+    useState<boolean>(readIsNarrowDesktop);
   const [showInspector, setShowInspector] = useState<boolean>(
     () => !readIsNarrowDesktop(),
   );
@@ -89,9 +95,8 @@ function Workspace({
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
   const [selectedKvUri, setSelectedKvUri] = useState<string | null>(null);
   const [taskRefreshNonce, setTaskRefreshNonce] = useState(0);
-  const [lastProjectEvent, setLastProjectEvent] = useState<StreamEvent | null>(
-    null,
-  );
+  const [configEpoch, setConfigEpoch] = useState(0);
+  const [inspect, setInspect] = useState<{ id: string }>();
   const [subthreadTarget, setSubthreadTarget] =
     useState<SubthreadParentTarget | null>(null);
 
@@ -103,7 +108,10 @@ function Workspace({
   // Track narrow desktop viewport (< 1180px) and auto-collapse docked Inspector
   // when transitioning from wide (>= 1180px) to narrow (< 1180px).
   useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
       return;
     }
     const mediaQuery = window.matchMedia(NARROW_DESKTOP_QUERY);
@@ -162,7 +170,7 @@ function Workspace({
       active = false;
       controller.abort();
     };
-  }, [auth.client, isConnected, selectedProjectId]);
+  }, [auth.client, isConnected, selectedProjectId, configEpoch]);
 
   const pipelineNameById = useMemo(
     () => new Map(projectPipelines.map((p) => [p.pipeline_id, p.name])),
@@ -175,25 +183,28 @@ function Workspace({
     projectId: selectedProjectId,
     threadId: selectedTask?.thread_id ?? null,
     refreshNonce: taskRefreshNonce,
-    lastProjectEvent,
   });
 
+  const navigation = useRef(0);
   const handleSelectProject = useCallback((projectId: string | null) => {
+    navigation.current++;
     selectedTaskIdRef.current = null;
     sidebarTasksRef.current = [];
     setSelectedProjectId(projectId);
     setProjectPipelines([]);
     setSelectedTask(null);
+    setInspect(undefined);
     setThreadFrames([]);
     setSelectedKvUri(null);
-    setLastProjectEvent(null);
     setSubthreadTarget(null);
   }, []);
 
   const handleSelectTask = useCallback((task: SidebarThreadItem | null) => {
     const nextTaskId = task?.thread_id ?? null;
     if (selectedTaskIdRef.current !== nextTaskId) {
+      navigation.current++;
       selectedTaskIdRef.current = nextTaskId;
+      setInspect(undefined);
       setSelectedKvUri(null);
     }
     setSelectedTask(task);
@@ -208,6 +219,7 @@ function Workspace({
 
   const handleNavigateToThread = useCallback(
     (targetThreadId: string) => {
+      const request = ++navigation.current;
       const existing = sidebarTasksRef.current.find(
         (t) => t.thread_id === targetThreadId,
       );
@@ -220,6 +232,7 @@ function Workspace({
           params: { path: { thread: targetThreadId } },
         })
         .then((detail) => {
+          if (navigation.current !== request) return;
           handleSelectTask({
             thread_id: detail.thread_id,
             title: detail.title,
@@ -291,6 +304,8 @@ function Workspace({
   const hostLabel = auth.config.baseUrl.replace(/^https?:\/\//, "");
   const inspector = showInspector && (
     <InspectorDrawer
+      key={`inspector:${selectedProjectId}:${selectedTask?.thread_id}`}
+      inspect={inspect}
       client={auth.client}
       projectId={selectedProjectId}
       threadId={selectedTask?.thread_id ?? null}
@@ -306,7 +321,6 @@ function Workspace({
       selectedKvUri={selectedKvUri}
       onSelectKvUri={handleInspectorSelectKvUri}
       onTaskMutated={handleTaskMutated}
-      lastProjectEvent={lastProjectEvent}
     />
   );
 
@@ -401,62 +415,77 @@ function Workspace({
       )}
 
       {/* Main 3-Pane Workspace */}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        <Sidebar
-          client={auth.client}
-          connected={isConnected}
-          whoami={auth.whoami}
-          pipelines={projectPipelines}
-          defaultProjectId={auth.config.defaultProjectId}
-          selectedProjectId={selectedProjectId}
-          selectedTaskId={selectedTask?.thread_id ?? null}
-          onSelectProject={handleSelectProject}
-          onSelectTask={handleSelectTask}
-          taskRefreshNonce={taskRefreshNonce}
-          onProjectEvent={setLastProjectEvent}
-          onTasksChange={handleSidebarTasksChange}
-          subthreadTarget={subthreadTarget}
-          onSubthreadTargetClear={handleClearSubthreadTarget}
-        />
+      <CodingConfigEpoch.Provider value={configEpoch}>
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
+          <Sidebar
+            client={auth.client}
+            connected={isConnected}
+            whoami={auth.whoami}
+            pipelines={projectPipelines}
+            defaultProjectId={auth.config.defaultProjectId}
+            selectedProjectId={selectedProjectId}
+            selectedTaskId={selectedTask?.thread_id ?? null}
+            onSelectProject={handleSelectProject}
+            onSelectTask={handleSelectTask}
+            taskRefreshNonce={taskRefreshNonce}
+            onStreamOpen={() => {
+              setConfigEpoch((n) => n + 1);
+              handleTaskMutated();
+            }}
+            onProjectEvent={(event) => {
+              if (/^(project\.coding_defaults|pipeline)\./.test(event.type))
+                setConfigEpoch((n) => n + 1);
+              activeThread.invalidate(event);
+            }}
+            onTasksChange={handleSidebarTasksChange}
+            subthreadTarget={subthreadTarget}
+            onSubthreadTargetClear={handleClearSubthreadTarget}
+          />
 
-        <ThreadRoom
-          client={auth.client}
-          projectId={selectedProjectId}
-          task={selectedTask}
-          activeThread={activeThread}
-          currentPrincipalId={auth.whoami?.principal_id ?? "you"}
-          whoami={auth.whoami}
-          connected={isConnected}
-          pipelineNameById={pipelineNameById}
-          onOpenSettings={onOpenSettings}
-          onSelectKvRef={handleSelectKvRef}
-          onFramesChange={setThreadFrames}
-          onTaskMutated={handleTaskMutated}
-          onNavigateToThread={handleNavigateToThread}
-          onCreateSubthread={handleCreateSubthread}
-          onOpenPipelineRun={handleOpenPipelineRun}
-        />
+          <ThreadRoom
+            key={`${selectedProjectId}:${selectedTask?.thread_id}`}
+            onInspect={(id) => {
+              setInspect({ id });
+              setShowInspector(true);
+              setInspectorTab("executions");
+            }}
+            client={auth.client}
+            projectId={selectedProjectId}
+            task={selectedTask}
+            activeThread={activeThread}
+            currentPrincipalId={auth.whoami?.principal_id ?? "you"}
+            whoami={auth.whoami}
+            connected={isConnected}
+            pipelineNameById={pipelineNameById}
+            onOpenSettings={onOpenSettings}
+            onSelectKvRef={handleSelectKvRef}
+            onFramesChange={setThreadFrames}
+            onTaskMutated={handleTaskMutated}
+            onNavigateToThread={handleNavigateToThread}
+            onCreateSubthread={handleCreateSubthread}
+            onOpenPipelineRun={handleOpenPipelineRun}
+          />
 
-        {showInspector &&
-          (isNarrowViewport ? (
-            <div
-              className="absolute inset-0 z-30 flex justify-end"
-              role="presentation"
-            >
+          {showInspector &&
+            (isNarrowViewport ? (
               <div
-                className="absolute inset-0 bg-black/45 backdrop-blur-[1px]"
-                aria-hidden="true"
-                onClick={handleCloseInspector}
-              />
-              <div className="relative z-10 flex h-full max-w-[90vw] shadow-2xl">
-                {inspector}
+                className="absolute inset-0 z-30 flex justify-end"
+                role="presentation"
+              >
+                <div
+                  className="absolute inset-0 bg-black/45 backdrop-blur-[1px]"
+                  aria-hidden="true"
+                  onClick={handleCloseInspector}
+                />
+                <div className="relative z-10 flex h-full max-w-[90vw] shadow-2xl">
+                  {inspector}
+                </div>
               </div>
-            </div>
-          ) : (
-            inspector
-          ))}
-      </div>
-
+            ) : (
+              inspector
+            ))}
+        </div>
+      </CodingConfigEpoch.Provider>
     </div>
   );
 }

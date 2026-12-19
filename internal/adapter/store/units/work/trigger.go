@@ -11,6 +11,7 @@ import (
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/store"
@@ -360,19 +361,12 @@ func (adapter *Triggers) startSelected(ctx context.Context, unit trigger.StartUn
 	if pipelineVersion == 0 {
 		pipelineVersion = unit.ExpectedPipelineVersion
 	}
-	plan := executionPlan{
-		executionID:     unit.NewExecutionID,
-		pipelineID:      unit.PipelineID,
-		pipelineVersion: pipelineVersion,
-		threadID:        unit.Selection.ThreadID,
-		principal:       unit.ExecutionPrincipal,
-		startedBy:       unit.Initiator,
-		trigger:         triggerMetadata(unit),
-		snapshot:        unit.Admission.Snapshot,
-		actions:         unit.Admission.Actions,
-		at:              unit.At,
+	admission := snapshotdoc.Admitted{PipelineID: unit.PipelineID, PipelineVersion: pipelineVersion,
+		StartedBy: unit.Initiator, Trigger: triggerMetadata(unit), Snapshot: unit.Admission.Snapshot, Actions: unit.Admission.Actions}
+	if unit.Selection.ThreadID != "" {
+		admission.StartedByKind = identity.KindService
 	}
-	writes, err := plan.writes()
+	writes, err := admission.Queue(unit.NewExecutionID, unit.ExecutionPrincipal, unit.Selection.ThreadID, unit.At)
 	if err != nil {
 		return trigger.Result{}, err
 	}
@@ -841,6 +835,7 @@ func (adapter *Triggers) FindOrOpenTopicThread(
 				"state":                  string(thread.StateOpen),
 				"next_admission_seq":     int64(0),
 				"plan_revision":          int64(0),
+				"work_revision":          int64(0),
 				"last_activity_at":       now,
 				"initiator_id":           string(initiator),
 				"title":                  title,

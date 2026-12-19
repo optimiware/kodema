@@ -496,7 +496,7 @@ func TestThreadHTTP_SettledStreamServesKVArchiveAndFallbacks(t *testing.T) {
 	}
 	f.tasks.put(thread.Thread{
 		ID: "task-settled", Scope: f.scopeA, Title: "Settled", State: thread.StateDone,
-		Messages: []thread.Message{{Author: "system", At: f.clock.Now(), Body: "archived", References: []string{archiveRef}}},
+		ThreadArchiveRefs: []thread.ThreadArchiveStage{{LifecycleVersion: 1, Refs: []string{archiveRef}}}, LifecycleVersion: 1,
 	})
 
 	// Read-only viewer can stream settled task with Last-Event-ID=1 (receives seq 2, caught_up, settled).
@@ -801,6 +801,10 @@ func TestThreadHTTP_RejectsForgedSettledDecisionFrames(t *testing.T) {
 	}
 }
 
+func threadArchiveMessageID(scope tenancy.Scope, threadID id.ThreadID, lifecycleVersion uint64) string {
+	return fmt.Sprintf("%s%d", threadArchiveMessageIDPrefix(scope, threadID), lifecycleVersion)
+}
+
 func TestThreadHTTP_SettledStreamIgnoresForgedArchiveRowsAndValidatesNDJSON(t *testing.T) {
 	ctx := context.Background()
 	clock := newThreadTestClock(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
@@ -945,7 +949,6 @@ func TestThreadHTTP_SettledStreamIgnoresForgedArchiveRowsAndValidatesNDJSON(t *t
 		Authority:  authority,
 		Tasks:      tasks,
 		Executions: &fakeThreadExecutionReader{execs: map[id.ExecutionID]threadExecutionInfo{}},
-		Store:      mem,
 		Scanner:    mem,
 		KV:         kvBackend,
 		Bus:        bus,
@@ -1339,7 +1342,6 @@ func TestThreadHTTP_MultiStageSettledMergesUnpurgedStage2Frames(t *testing.T) {
 		Scopes:     f.scopes,
 		Authority:  f.authority,
 		Tasks:      f.tasks,
-		Store:      memStore,
 		Scanner:    memStore,
 		Executions: f.executions,
 		KV:         kvStore,

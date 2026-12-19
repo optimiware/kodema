@@ -16,6 +16,7 @@ import (
 	"os"
 	"slices"
 
+	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/secret"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/engine/reconcile"
@@ -36,29 +37,14 @@ const (
 	TaskWorkOrderFile   = "work_order.json"
 )
 
-// TaskWorkOrderVersion is the schema version of /kodema/thread/work_order.json.
+// TaskWorkOrderVersion is the file version for unversioned legacy admissions.
 const TaskWorkOrderVersion = 1
 
 // TaskWorkOrder is the versioned immutable work specification materialized at
 // /kodema/thread/work_order.json for thread-rooted container executions so
 // workloads consume explicit bounded instructions and pointers without
 // consulting live chat.
-type TaskWorkOrder struct {
-	Version              int               `json:"version"`
-	ThreadID             id.ThreadID       `json:"thread_id"`
-	ParentID             id.ThreadID       `json:"parent_id,omitempty"`
-	Title                string            `json:"title,omitempty"`
-	Description          string            `json:"description,omitempty"`
-	Metadata             map[string]string `json:"metadata,omitempty"`
-	RepositoryResourceID string            `json:"repository_resource_id,omitempty"`
-	WorkRef              string            `json:"work_ref,omitempty"`
-	WorkCommit           string            `json:"work_commit,omitempty"`
-	PlanRef              string            `json:"plan_ref,omitempty"`
-	PlanRevision         uint64            `json:"plan_revision,omitempty"`
-	Instruction          string            `json:"instruction,omitempty"`
-	HandoffAnswer        string            `json:"handoff_answer,omitempty"`
-	References           []string          `json:"references,omitempty"`
-}
+type TaskWorkOrder = pipeline.WorkOrder
 
 type taskSpecDocument struct {
 	ID          id.ThreadID       `json:"id"`
@@ -124,25 +110,11 @@ func BuildTaskFilesWithWorkOrder(
 	if err != nil || files == nil || workOrder == nil {
 		return files, err
 	}
-	doc := *workOrder
-	if doc.Version == 0 {
-		doc.Version = TaskWorkOrderVersion
+	doc, err := workOrder.ForThread(string(threadID), string(parentID))
+	if err != nil || doc.IsCoding() && (doc.Title != title || doc.Description != description || !maps.Equal(doc.Metadata, metadata)) {
+		return nil, fault.New(fault.InternalFailure, "work order differs from task specification")
 	}
-	if doc.ThreadID == "" {
-		doc.ThreadID = threadID
-	}
-	if doc.ParentID == "" {
-		doc.ParentID = parentID
-	}
-	if len(doc.Metadata) > 0 {
-		copiedMeta := make(map[string]string, len(doc.Metadata))
-		maps.Copy(copiedMeta, doc.Metadata)
-		doc.Metadata = copiedMeta
-	}
-	if len(doc.References) > 0 {
-		doc.References = append([]string(nil), doc.References...)
-	}
-	workOrderJSON, err := marshalCompactJSON(doc)
+	workOrderJSON, err := doc.MarshalJSON()
 	if err != nil {
 		return nil, fault.Wrap(fault.InternalFailure, "task work order cannot be encoded", err)
 	}

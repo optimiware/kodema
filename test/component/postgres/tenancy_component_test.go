@@ -4,8 +4,13 @@ package postgrescomponent
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"reflect"
 	"testing"
 
+	"github.com/optimiware/kodema/api"
 	storepg "github.com/optimiware/kodema/internal/adapter/store/postgres"
 	identityunits "github.com/optimiware/kodema/internal/adapter/store/units/identity"
 	"github.com/optimiware/kodema/internal/control/identity"
@@ -27,6 +32,97 @@ func tenantKey(tenant string) token.TenantKey {
 
 func adminContent(label string) receipt.Content {
 	return receipt.Content{MediaType: "application/json", Bytes: []byte(`{"request":"` + label + `"}`)}
+}
+
+func TestCodingDefaultsGoldenRowsPostgreSQL(t *testing.T) {
+	ctx := t.Context()
+	shard := migratedShard(t)
+	scope := pgtest.Scope("north", "shop")
+	shard.SeedScope(ctx, "north", "shop")
+	shard.SeedMembership(ctx, scope, "member", "alice", 1, "admin")
+	shard.SeedService(ctx, scope, "agent-a", "Agent", "viewer")
+	shard.SeedService(ctx, pgtest.TenantScope("north"), "git", "Git", "viewer")
+	shard.SeedResource(ctx, scope, "git-cart")
+	shard.SeedBinding(ctx, scope, "cart-binding", "git-cart", "git")
+	if _, err := pgtest.ExecSQL(ctx, shard.Admin(), `UPDATE services SET capabilities='["agent"]' WHERE id='agent-a'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pgtest.ExecSQL(ctx, shard.Admin(), `UPDATE resource_bindings SET operations='["git.read","git.ref.update"]',
+		reportable_events='["git.ref.updated"]', metadata='{"repository":"shop/cart","default_branch":"main"}' WHERE id='cart-binding'`); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("../../../docs/specs/fixtures/thread-continuity/service.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shard.SeedPipeline(ctx, scope, "service", "service", raw, 1, "")
+	runtime := shard.Runtime(4)
+	defer runtime.Close()
+	pgtest.RequireNonOwnerSession(t, ctx, runtime, "kodema_runtime")
+	db := storepg.New(runtime)
+	clock := integrationClock{now: pgtest.FixtureTime}
+	adapter, err := identityunits.New(identityunits.Config{Executor: db, Scanner: db, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := tenancyadmin.NewService(tenancyadmin.Config{
+		Clock: clock, IDs: &identityIDs{}, TenantCreate: adapter, TenantKeyRotation: adapter,
+		ProjectCreate: adapter, ProjectUpdate: adapter, MembershipGrant: adapter, MembershipRevoke: adapter, MembershipQuery: adapter,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := &api.CodingDefaults{DefaultCodingPipelineID: "service", DefaultAgentServiceID: "agent-a",
+		DefaultRepositoryResourceID: "git-cart", DefaultTargetRef: "refs/heads/main"}
+	before := api.CodingDefaultsResult{ProjectID: "shop", CodingDefaultsVersion: 1}
+	for i, state := range []string{"set", "clear"} {
+		op, eventName := "project.coding_defaults."+state, api.EventCodingDefaultsSet
+		want := api.CodingDefaultsResult{ProjectID: "shop", CodingDefaultsVersion: uint64(i + 2), CodingDefaults: config}
+		var pipelineID, agent, repository, target any = "service", "agent-a", "git-cart", "refs/heads/main"
+		if state == "clear" {
+			eventName, want.CodingDefaults = api.EventCodingDefaultsCleared, nil
+			pipelineID, agent, repository, target = pgtest.NullValue, pgtest.NullValue, pgtest.NullValue, pgtest.NullValue
+		}
+		observer := shard.ObserveUnit(t, "tenancy", "coding_defaults."+state)
+		got, err := admin.ChangeCodingDefaults(ctx, tenancyadmin.CodingDefaultsCommand{
+			Actor: humanAdmin(scope, "alice"), Scope: scope, Next: (*tenancy.CodingDefaults)(want.CodingDefaults),
+			ExpectedVersion: before.CodingDefaultsVersion, CallerKey: state, Content: adminContent(state),
+		})
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: %+v, err %v", op, got, err)
+		}
+		detail, err := json.Marshal(map[string]api.CodingDefaultsResult{"before": before, "after": want})
+		if err != nil {
+			t.Fatal(err)
+		}
+		golden := func(table, key string, values map[string]any) {
+			t.Helper()
+			values["id"], values["tenant_id"] = key, "north"
+			if table != "projects" {
+				values["project_id"] = "shop"
+			}
+			shard.RequireGoldenRow(t, ctx, runtime, scope, table, map[string]any{"id": key}, values)
+		}
+		golden("projects", "shop", map[string]any{
+			"name": "Project shop", "version": int64(1), "created_at": pgtest.FixtureTime, "coding_defaults_version": int64(i + 2),
+			"default_coding_pipeline_id": pipelineID, "default_repository_resource_id": repository, "default_target_ref": target, "default_agent_service_id": agent,
+		})
+		golden("receipts", fmt.Sprintf("receipt-%d", i+1), map[string]any{
+			"principal_id": "alice", "operation": op, "caller_key": state, "content_sha256": pgtest.ContentSHA256(t, adminContent(state)),
+			"result": pgtest.GoldenJSONOf(want), "completed_at": pgtest.FixtureTime, "execution_id": pgtest.NullValue,
+			"snapshot_sha256": pgtest.NullValue, "created_at": pgtest.FixtureTime,
+		})
+		golden("audit", fmt.Sprintf("event-%d", 2*i+1), map[string]any{
+			"actor": "alice", "operation": op, "at": pgtest.FixtureTime, "detail": string(detail),
+		})
+		golden("events", fmt.Sprintf("event-%d", 2*i+2), map[string]any{
+			"type": eventName, "report_type": pgtest.NullValue, "subject_id": "shop", "subject_version": int64(i + 2),
+			"source_kind": "shell", "source_principal": "alice", "correlation_id": pgtest.NullValue, "causation_id": pgtest.NullValue,
+			"at": pgtest.FixtureTime, "data": pgtest.GoldenJSONOf(want), "publish_state": "pending", "publish_sequence": pgtest.GoldenDBSequence(),
+		})
+		observer.Finish(map[string]int{"projects": 1, "receipts": 1, "audit": 1, "events": 1})
+		before = want
+	}
 }
 
 // TestRealTenancyAdminOnPostgreSQL drives the real tenancy admin service through
@@ -128,6 +224,8 @@ func TestRealTenancyAdminOnPostgreSQL(t *testing.T) {
 	}
 	shard.RequireGoldenRow(t, ctx, runtime, pgtest.TenantScope("tenant-b"), "projects", map[string]any{"id": "project-b"}, map[string]any{
 		"id": "project-b", "tenant_id": "tenant-b", "name": "Project b",
+		"coding_defaults_version": int64(1), "default_coding_pipeline_id": pgtest.NullValue,
+		"default_repository_resource_id": pgtest.NullValue, "default_target_ref": pgtest.NullValue, "default_agent_service_id": pgtest.NullValue,
 		"version": int64(1), "created_at": pgtest.FixtureTime,
 	})
 	shard.RequireGoldenRow(t, ctx, runtime, pgtest.TenantScope("tenant-b"), "receipts", map[string]any{"id": "receipt-2"}, map[string]any{
@@ -163,6 +261,8 @@ func TestRealTenancyAdminOnPostgreSQL(t *testing.T) {
 	}
 	shard.RequireGoldenRow(t, ctx, runtime, pgtest.TenantScope("tenant-b"), "projects", map[string]any{"id": "project-b"}, map[string]any{
 		"id": "project-b", "tenant_id": "tenant-b", "name": "Project b renamed",
+		"coding_defaults_version": int64(1), "default_coding_pipeline_id": pgtest.NullValue,
+		"default_repository_resource_id": pgtest.NullValue, "default_target_ref": pgtest.NullValue, "default_agent_service_id": pgtest.NullValue,
 		"version": int64(2), "created_at": pgtest.FixtureTime,
 	})
 	shard.RequireGoldenRow(t, ctx, runtime, pgtest.TenantScope("tenant-b"), "receipts", map[string]any{"id": "receipt-3"}, map[string]any{

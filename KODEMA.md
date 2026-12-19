@@ -67,9 +67,9 @@ Tenants
   Projects
     Resource bindings → service-owned repositories and other resources
     Pipelines → ordered sequence of actions
-      Executions → governed pipeline runs with immutable WorkOrder & evidence
+      Executions → immutable admissions and evidence
         Actions → container or request
-    Threads → shared context linking conversation, disposable turns, and executions
+    Threads → shared context, selection, history and optional published revision
       Turns → read-only conversational agent contributions (chat | plan)
     KV store → content-addressed immutable objects (plans, summaries, artifacts)
     Secrets, service accounts (roles + explicit capabilities such as ["agent"])
@@ -83,9 +83,11 @@ A resource binding records a stable resource ID, ownership scope, enforcing serv
 
 A pipeline has a stable ID, project-unique name, and YAML, created or updated only through the API. Files kept in Git can be posted with `kodema pipeline apply .kodema/`; the Control Plane never discovers or synchronizes them on push. Git push imports code, not pipeline definitions, and is not the standard work-submission mechanism. Authoring YAML may reference compile-time `uses:` templates — embedded built-in `kodema/*@v1` templates inspected via `kodema pipeline templates`, local `./` relative template files expanded offline via `kodema pipeline render`, `kodema pipeline apply`, or `kodema run`, or tenant-internal `git://<repo>/<path>@<ref>` (and multi-segment `git://<repo>//<path>@<ref>`) plugin templates authorized against committed `admin/conf/git.conf` read (`R`) rules through the Git companion and expanded server-side at apply/update/inline-start/render time (`POST /api/v1/projects/{project}/pipelines/render`). Templates may declare `scripts:` (with relative `{path}` / `{}` entries inside a `git://` template automatically pinning to that template's repository and exact resolved 40-hex commit SHA) and expand strictly at compile/apply time (bounded depth <= 4, cycle rejection, max 64 KiB per `git://` template, no runtime template evaluation, no external third-party network fetches, and server-side refusal of local `./` paths) into canonical flat Kodema YAML before storage or admission, while plain pipelines without `uses:` preserve their exact authored bytes.
 
-Admission stores the exact YAML bytes (the exact authored bytes for plain pipelines, or the compile-time expanded flat YAML when `uses:` templates are used) and their SHA-256 hash, resolves images to immutable digests, and snapshots inputs, declared secret names, runtime requirements, and any task conversation and metadata. Pipeline edits cannot change this snapshot. Commits, refs, and artifact digests are ordinary input and output values; Git is one optional snapshot system, not a Kodema concept. Executions need neither a task nor a source repository; thread-free runs may use inline YAML. There is no re-canonicalization of plain pipelines, separate definition-blob store, mutable digest ref, or pipeline version table. Secret values resolve at container activation.
+Admission stores the exact YAML bytes (the exact authored bytes for plain pipelines, or the compile-time expanded flat YAML when `uses:` templates are used) and their SHA-256 hash, resolves images to immutable digests, and snapshots inputs, declared secret names, runtime requirements, and any task conversation and metadata. Pipeline edits cannot change this snapshot. Commits, refs, and artifact digests are ordinary values to the Engine. Executions need neither a task nor a source repository; thread-free runs may use inline YAML. There is no re-canonicalization of plain pipelines, separate definition-blob store, mutable digest ref, or pipeline version table. Secret values resolve at container activation.
 
-A thread may select a pipeline and retains its execution history. “Task” in older contracts means the same thread. Planned requests wait within an execution; unplanned questions hand work to a respondent between fresh executions, as defined in [conversation handoffs](#conversation-handoffs-and-fresh-executions).
+**Coding threads:** A teammate can inspect the last published revision after a disconnect and continue with one Build instruction under their own authority, even after switching agents or running a review. Control pins an opted-in thread's repository and starting commit, then advances its revision only on verified producer success or explicit human adoption. Git enforces the actual write. Discuss and Explore never start Build. See [Thread continuity](docs/specs/thread-continuity.md) and its [verification gates](docs/specs/11-verification.md#thread-continuity).
+
+Every thread execution receives one [WorkOrder](docs/specs/03-admission.md#work-order). A coding run takes its checkout from the thread's recorded revision. An ordinary pipeline input named `work_commit` remains an input. Planned requests wait within an execution; unplanned questions hand work to a respondent between fresh executions, as defined in [conversation handoffs](#conversation-handoffs-and-fresh-executions).
 
 Ownership, identities, references, queryable states, and concurrency versions are relational. Snapshot data, outputs, and metadata may use JSON; exact YAML stays with executions. Table count follows the implementation, not a design target.
 
@@ -105,7 +107,7 @@ The Engine records settlement and advances; it never interprets human roles or a
 
 A container action declares its image, commands, environment, secret references, timeout, optional outputs, optional non-authoritative named `caches` (up to 8 slugs mounted writable at `/kodema/cache/<name>` and scoped per `(tenant, project, cache_name)`), optional Git-backed `scripts` (up to 4 tenant repositories merged from pipeline and action declarations, authorized for read at admission time, pinned to immutable 40-hex commit SHAs, mounted read-only at `/kodema/scripts`, and appended to `PATH` after `/kodema/bin`), optional `resources` (`memory`, `cpu`), and optional active LLM `budget` (`max_tokens` and/or `max_cost_usd`, complementing pipeline-level and installation default task budgets enforced live by the LLM proxy). Named caches accelerate dependency/build reuse across executions and are explicitly non-authoritative: eviction or cold starts degrade cleanly and caches never serve as security or verification truth.
 
-**Status is standard; outputs and custom events are optional.** Runtime exit zero succeeds, nonzero fails; cancellation and timeout follow the lifecycle below. No custom outcome or output is required.
+**Status is standard; outputs and custom events are optional.** Runtime exit zero succeeds, nonzero fails; cancellation and timeout follow the lifecycle below. An opted-in [revision producer](docs/specs/thread-continuity.md#tc-03) also requires its declared commit output and validation before success can commit.
 
 Following Drone's model, the adapter replaces the entrypoint with a fail-fast script using the image's shell and tools, without automatic command tracing or a Kodema process that supervises the commands. The commands start in `/workspace`. The runtime supplies exit status and stdout/stderr logs; the controller owns scheduling, cancellation, deadlines, and recovery. On Kubernetes, where the portable pod log endpoint merges stdout and stderr, mounting the toolbox image wraps the shell invocation in a narrow, stateless stream-framing helper (`kodema _frame --`) that tags stdout and stderr frames with zero command tracing, zero API/config/secret access, direct signal forwarding, and transparent unframed fallback when no toolbox image is configured.
 
@@ -176,7 +178,8 @@ At container action activation, one `Prepare(action)` call materializes database
 | `/kodema/thread/title` | Thread title at admission (UTF-8 text); absent for a thread-free execution |
 | `/kodema/thread/description` | Thread description at admission (UTF-8 text); absent for a thread-free execution |
 | `/kodema/thread/metadata.json` | Thread metadata at admission (deterministic JSON object, `{}` when empty); absent for a thread-free execution |
-| `/kodema/thread/spec.json` | Immutable bounded `WorkOrder` / thread specification at admission (`id`, `title`, `description`, `metadata`, `repository_resource_id`, `work_ref`, `work_commit`, `plan_ref`, `plan_revision`, `instruction`, `handoff_answer`, explicit `references`; no automatic JetStream room dump); absent for a thread-free execution |
+| `/kodema/thread/spec.json` | Thread content at admission (`id`, optional `parent_id`, `title`, `description`, `metadata`); absent for a thread-free execution |
+| `/kodema/thread/work_order.json` | Versioned immutable WorkOrder when admitted; absent for thread-free and older snapshots without one. See [file versions](docs/specs/07-runtime-secrets.md#1-preparation). |
 | `/kodema/secrets/<NAME>` | Declared secrets resolved after the resolver's policy check |
 | `/kodema/cache/<name>` | Writable tenant/project-scoped non-authoritative cache volume for each declared entry in `caches: [...]` |
 | `/kodema/bin/kodema` | The toolbox: the control plane's own `kodema` binary (`step`, `harness exec`, `kv`, `sandbox serve`, `docs`, `context`, `output push`, `git credential`) |
@@ -259,7 +262,7 @@ A thread holds a title, Markdown description and messages, metadata, optional `p
 |---|---|
 | `open` | Work can be started, is executing, or needs follow-up after failure or revision. |
 | `waiting` | A conversation question is assigned to a human role or service account; the prior execution has been cancelled. |
-| `done` | Explicit completion or successful completion of the current stage. A different pipeline may start the next stage. |
+| `done` | Explicit completion or success of the eligible current execution after the completion barrier. For coding work only delivery can complete automatically. A different pipeline may reopen unpurged work. |
 | `settled` | Closed by the inactivity policy. A new start may reopen the thread, including on the same pipeline. |
 | `cancelled` | Explicitly cancelled. Cannot be reopened. |
 
@@ -648,5 +651,6 @@ These numbered checks exercise the complete contracts linked below; they are a v
 19. **Authorization and verification:** exercise in-process authorization, service-plus-actor verification, exact approval matching with ignored display fields, forwarded-credential secrecy, and fresh results after revocation, membership changes, or cancellation. [Verification](#authorization-and-verification)
 20. **Independent Git:** public-contract-only operation, ordered gitolite-style rules from `admin` with exact or prefix refs and default refusal, owned storage/retention/backups, uncertain-effect reconciliation, and journal replay that reports rather than reapplies updates. [Git](#git-service-and-knowledge), [rules](#git-access-rules)
 21. **Installed thread workflow:** discover projects and repositories, inspect the materialized thread files, pass outputs between explicitly selected stages, supersede a waiting request, and resume the project SSE feed from a checkpoint. [Thread lifecycle](#tasks-and-role-inbox), [events](#events-and-operations)
+22. **Thread continuity:** restore a published change in a fresh checkout under another engineer and producer, preserve Explore and execution pins, require fresh protected review, deliver and reopen. [Installed proof](test/e2e/ac_thread_workspace_test.go), [recovery](docs/runbooks/managed-receive.md#recovering-drift-after-an-interrupted-push)
 
 **KISS means one owner for each fact, one mechanism for each lifecycle, and composition through a small set of reliable primitives.**

@@ -44,6 +44,7 @@ var unitTypeStates = map[string][]string{
 	"tenancyadmin.TenantKeyRotationUnit": {"tenancy.tenant.key.rotate"},
 	"tenancyadmin.ProjectCreateUnit":     {"tenancy.project.create"},
 	"tenancyadmin.ProjectUpdateUnit":     {"tenancy.project.update"},
+	"tenancyadmin.CodingDefaultsUnit":    {"tenancy.coding_defaults.set", "tenancy.coding_defaults.clear"},
 	"tenancyadmin.MembershipGrantUnit":   {"membership.first-grant.tenant-wide", "membership.first-grant.project", "tenancy.membership.grant.existing"},
 	"tenancyadmin.MembershipRevokeUnit":  {"tenancy.membership.revoke"},
 	"verify.RecordUnit":                  {"verification.record", "verification.record.with-intent"},
@@ -54,6 +55,7 @@ var unitTypeStates = map[string][]string{
 // the concrete reason. The reason is mandatory.
 var exemptUnitTypes = map[string]string{
 	"store.Unit":             "the generic store executor envelope; the observers record the concrete commit units each capability passes to it",
+	"thread.RepairUnit":      "requires a live companion receive fence; TestFactoryRevisionRepair verifies both SQL mutations, receipts, audit, events and historical actions with real Git and PostgreSQL",
 	"turn.AdmitUnit":         "disposable turn admission unit exercised through work.Turns and end-to-end thread-rooted run tests",
 	"turn.MarkDeliveredUnit": "disposable room delivery confirmation unit exercised through work.Turns and delivery coordinator tests",
 	"turn.ClaimUnit":         "disposable turn claim/reclaim unit exercised through work.Turns and turn service integration tests",

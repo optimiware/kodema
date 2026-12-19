@@ -1,81 +1,46 @@
 package thread
 
-// Both task cancel paths build the Kernel cancel reduction.
-//
-// `Ask` and `Cancel` never write `executions.state = cancelled` directly. When
-// the task has a known current execution the service loads its
-// version-guarded aggregate through the consumer-owned
-// `ExecutionAggregateReader`, reduces `flow.CancelFact` exactly as the
-// execution service does, carries the resulting `flow.Commit` and aggregate
-// version, and validates the unit with `ValidateCancellationCommit` before the
-// port. A terminal predecessor is preserved with no commit.
-//
-// The unit's own task event stays first; the appended projection is
-// `event.ExcludeOwned(event.ProjectLifecycle(pre, commit))`. Neither
-// `thread.question` nor `thread.cancelled` is a projected lifecycle class, so
-// nothing is excluded and every transition is published exactly once.
-
 import (
 	"context"
-	"fmt"
 	"time"
 
+	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/tenancy"
-	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/flow"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
 
-// cancelReduction loads the task's current execution aggregate and returns the
-// Kernel cancel commit for a non-terminal predecessor. A terminal predecessor
-// returns the aggregate with a nil commit so its row is preserved.
-//
-// The aggregate read is scoped and never retried in another scope. A missing
-// aggregate for a known task pointer is an inconsistency and is reported as
-// the reader's uniform not_found; a dependency failure keeps its class. Either
-// way the operation fails closed before the port and no unit is built.
-func (service *Service) cancelReduction(
-	ctx context.Context,
-	scope tenancy.Scope,
-	pointer id.ExecutionID,
-	at time.Time,
-) (engine.Execution, *flow.Commit, error) {
-	return service.cancelReductionWithReason(ctx, scope, pointer, flow.CancelRequested, "", at)
+// Ask, restart and cancel project the reduction from the same pre-image
+// they fence at commit. A terminal predecessor contributes only its version.
+type cancellation struct {
+	ExecutionCancel
+	events []event.Envelope
 }
 
-func (service *Service) cancelReductionWithReason(
-	ctx context.Context,
-	scope tenancy.Scope,
-	pointer id.ExecutionID,
-	reason flow.CancelReason,
-	detail string,
-	at time.Time,
-) (engine.Execution, *flow.Commit, error) {
-	aggregate, err := service.aggregates.Load(ctx, scope, pointer)
+func (s *Service) planCancellation(ctx context.Context, scope tenancy.Scope, target id.ExecutionID, at time.Time, restart *string) (cancellation, error) {
+	pre, err := s.config.Aggregates.Load(ctx, scope, target)
 	if err != nil {
-		return engine.Execution{}, nil, err
+		return cancellation{}, err
 	}
-	if aggregate.ID != pointer {
-		return engine.Execution{}, nil, fault.New(fault.InvalidInput,
-			fmt.Sprintf("execution aggregate %q does not match the task's current execution %q",
-				aggregate.ID, pointer))
+	if pre.ID != target {
+		return cancellation{}, fault.New(fault.InvalidInput, "execution aggregate does not match cancellation target")
 	}
-	if aggregate.State.Terminal() {
-		return aggregate, nil, nil
+	plan := cancellation{ExecutionCancel: ExecutionCancel{ExecutionID: target, ExpectedExecutionVersion: pre.Version}}
+	if pre.State.Terminal() {
+		return plan, nil
 	}
-	_, commit, err := flow.Reduce(aggregate, flow.CancelFact{
-		ExecutionID: aggregate.ID,
-		Reason:      reason,
-		Detail:      detail,
-		At:          at,
-	})
+	fact := flow.CancelFact{ExecutionID: target, Reason: flow.CancelRequested, At: at}
+	if restart != nil {
+		fact.Reason, fact.Detail = flow.CancelSuperseded, *restart
+	}
+	_, plan.Commit, err = flow.Reduce(pre, fact)
 	if err != nil {
-		return engine.Execution{}, nil, err
+		return cancellation{}, err
 	}
-	if commit == nil {
-		return engine.Execution{}, nil, fault.New(fault.InternalFailure,
-			fmt.Sprintf("cancel reduction for execution %q returned no commit", aggregate.ID))
+	if err := ValidateCancellationCommit(pre.Version, target, pre, plan.Commit); err != nil {
+		return cancellation{}, err
 	}
-	return aggregate, commit, nil
+	plan.events, err = event.AppendLifecycleProjection(nil, event.NewExecutionPreImage(scope, pre), *plan.Commit)
+	return plan, err
 }

@@ -69,6 +69,7 @@ export interface SidebarProps {
   onSelectTask: (task: SidebarThreadItem | null) => void;
   taskRefreshNonce: number;
   onProjectEvent?: (event: StreamEvent) => void;
+  onStreamOpen?: () => void;
   onTasksChange?: (tasks: readonly SidebarThreadItem[]) => void;
   subthreadTarget?: SubthreadParentTarget | null;
   onSubthreadTargetClear?: () => void;
@@ -86,6 +87,7 @@ export function Sidebar({
   onSelectTask,
   taskRefreshNonce,
   onProjectEvent,
+  onStreamOpen,
   onTasksChange,
   subthreadTarget = null,
   onSubthreadTargetClear,
@@ -133,6 +135,8 @@ export function Sidebar({
   const selectedTaskIdRef = useRef<string | null>(selectedTaskId);
   selectedTaskIdRef.current = selectedTaskId;
   const onProjectEventRef = useRef(onProjectEvent);
+  const onStreamOpenRef = useRef(onStreamOpen);
+  onStreamOpenRef.current = onStreamOpen;
   onProjectEventRef.current = onProjectEvent;
 
   const projectsReqIdRef = useRef(0);
@@ -331,10 +335,13 @@ export function Sidebar({
     setReconnectAttempt(0);
 
     const runStream = async () => {
+      let sequence = 0;
       try {
         for await (const evt of streamProjectEvents(client, selectedProjectId, {
           signal: controller.signal,
           onOpen: () => {
+            if (controller.signal.aborted) return;
+            onStreamOpenRef.current?.();
             setSseStatus("connected");
             setReconnectAttempt(0);
           },
@@ -344,6 +351,15 @@ export function Sidebar({
           },
         })) {
           if (controller.signal.aborted) break;
+          if (
+            evt.scope?.project_id &&
+            evt.scope.project_id !== selectedProjectId
+          )
+            continue;
+          if (Number.isSafeInteger(evt.sequence)) {
+            if (evt.sequence <= sequence) continue;
+            sequence = evt.sequence;
+          }
           dispatchTasks({
             type: "STREAM_EVENT",
             event: evt,
@@ -711,6 +727,8 @@ export function Sidebar({
       </ScrollArea>
 
       <NewThreadDialog
+        key={`${selectedProjectId}:${dialogParent?.parentId ?? ""}`}
+        canBuild={roleCaps.canBuild}
         open={newTaskOpen}
         onOpenChange={(open) => {
           setNewTaskOpen(open);

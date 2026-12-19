@@ -22,6 +22,11 @@ import (
 // leaf carries the controlled DNS SAN the API helper verifies against.
 func testPKI(t *testing.T) (string, tls.Certificate) {
 	t.Helper()
+	return testPKIWithIPs(t, net.ParseIP("127.0.0.1"))
+}
+
+func testPKIWithIPs(t *testing.T, ips ...net.IP) (string, tls.Certificate) {
+	t.Helper()
 
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -54,7 +59,7 @@ func testPKI(t *testing.T) (string, tls.Certificate) {
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "kodema.test"},
 		DNSNames:     []string{"kodema.test"},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		IPAddresses:  ips,
 		NotBefore:    now.Add(-time.Hour),
 		NotAfter:     now.Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,

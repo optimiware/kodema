@@ -13,11 +13,183 @@ import {
   openKvArtifactInInspector,
   parsePipelineInputsText,
   resolvePipelineDisplayName,
+  reviewEligibility,
+  withInboxObservation,
   shouldRefreshInspectorForProjectEvent,
   type InspectorTabId,
 } from "../src/features/inspector/inspectorHelpers.js";
 import { formatAuthorDisplay } from "../src/lib/authorDisplay.js";
 import type { WhoamiLike } from "../src/lib/rbac.js";
+
+test("approval cannot acknowledge an obsolete or unproven subject", () => {
+  const actor = { kind: "human", principal_id: "r", roles: ["reviewer"] };
+  const candidate = "1".repeat(40),
+    expected_base = "a".repeat(40),
+    ref = "refs/heads/main";
+  const check = {
+    kind: "review" as const,
+    status: "pending" as const,
+    execution_id: "e",
+    action_name: "review",
+    at: "",
+    current: true,
+    repository_resource_id: "repo",
+    work_revision: 1,
+    work_commit: candidate,
+    reviewed_candidate: candidate,
+    expected_base,
+    target_ref: ref,
+  };
+  const thread = {
+    thread_id: "t",
+    title: "Cart",
+    state: "open",
+    content_version: 1,
+    lifecycle_version: 3,
+    initiator: "a",
+    base_commit: expected_base,
+    target_ref: ref,
+    repository_resource_id: "repo",
+    work_revision: 1,
+    work_commit: candidate,
+    checks: [check],
+  };
+  const fields = Object.entries({
+    operation: "git.ref.update",
+    resource: "repo",
+    ref,
+    candidate,
+    expected_base,
+  }).map(([name, value]) => ({ name, value, kind: "string" }));
+  const req = {
+    at: "",
+    kind: "request",
+    execution_id: "e",
+    action_id: "a",
+    assignment: "role/reviewer",
+    version: 1,
+    subject: { fields },
+  };
+  assert.ok(reviewEligibility(thread, req, actor, "p").canPass);
+  const moved = {
+    ...req,
+    stale: true,
+    stale_reason: "target_moved",
+    current_ref_commit: "b".repeat(40),
+  };
+  const movedCheck = {
+    ...check,
+    current: false,
+    stale_reason: "target_moved" as const,
+  };
+  const marked = { ...thread, checks: [movedCheck] };
+  const gate = reviewEligibility(marked, moved, actor, "p");
+  assert.ok(!gate.canPass && gate.acknowledge);
+  for (const t of [
+    null,
+    { ...marked, checks: [] },
+    { ...marked, work_revision: 3 },
+    { ...marked, work_commit: "2".repeat(40) },
+    {
+      ...marked,
+      checks: [{ ...movedCheck, stale_reason: "superseded" as const }],
+    },
+    { ...marked, checks: [{ ...movedCheck, stale_reason: undefined }] },
+    { ...marked, checks: [{ ...movedCheck, execution_id: "other" }] },
+  ]) {
+    const policy = reviewEligibility(t, moved, actor, "p");
+    assert.ok(!policy.canPass && !policy.acknowledge);
+  }
+  for (const stale_reason of [
+    "stale_candidate",
+    "superseded",
+    "unavailable",
+    "unknown",
+  ]) {
+    assert.ok(
+      !reviewEligibility(thread, { ...moved, stale_reason }, actor, "p")
+        .acknowledge,
+    );
+  }
+  assert.ok(!reviewEligibility(thread, moved, null, "p").acknowledge);
+  assert.notEqual(
+    gate.key,
+    reviewEligibility(thread, { ...moved, version: 2 }, actor, "p").key,
+  );
+  const deploy = {
+    ...req,
+    subject: {
+      fields: [
+        { name: "operation", kind: "string", value: "deployment.approve" },
+        { name: "resource", kind: "string", value: "deploy-repo-1" },
+        { name: "candidate", kind: "string", value: "image@sha256:abc" },
+      ],
+    },
+  };
+  assert.ok(reviewEligibility(marked, deploy, actor, "p").canPass);
+  assert.ok(
+    !reviewEligibility(
+      marked,
+      { ...moved, subject: deploy.subject },
+      actor,
+      "p",
+    ).acknowledge,
+  );
+});
+
+test("legacy Git acknowledgement needs exact inbox subject, moved diagnostic and current commit", () => {
+  const thread = {
+    thread_id: "t",
+    title: "t",
+    initiator: "a",
+    state: "open",
+    content_version: 1,
+    lifecycle_version: 1,
+  };
+  const actor = { kind: "human", principal_id: "r", roles: ["reviewer"] };
+  const base = "a".repeat(40),
+    current = "b".repeat(40);
+  const fields = Object.entries({
+    operation: "git.ref.update",
+    resource: "repo",
+    ref: "refs/heads/main",
+    candidate: "1".repeat(40),
+    expected_base: base,
+  }).map(([name, value]) => ({ name, value, kind: "string" }));
+  const request = {
+    execution_id: "e",
+    action_id: "a",
+    version: 4,
+    assignment: "role/reviewer",
+    subject: { fields },
+  };
+  const item = {
+    ...request,
+    stale: true,
+    current_ref_commit: current,
+    stale_reason: `ref refs/heads/main on repo moved from expected_base ${base} to ${current}`,
+  };
+  for (const r of [item, withInboxObservation(request, [item])]) {
+    const policy = reviewEligibility(thread, r, actor, "p");
+    assert.ok(!policy.canPass && policy.acknowledge);
+  }
+  for (const r of [
+    { ...item, stale_reason: "target_moved" },
+    { ...item, stale_reason: "unavailable" },
+    { ...item, current_ref_commit: "" },
+    { ...item, current_ref_commit: "0".repeat(40) },
+    { ...item, current_ref_commit: "short" },
+    { ...item, current_ref_commit: base },
+    { ...item, subject: { fields: fields.slice(1) } },
+    withInboxObservation({ ...request, version: 5 }, [item]),
+    withInboxObservation({ ...request, subject: { fields: fields.slice(1) } }, [
+      item,
+    ]),
+  ]) {
+    const policy = reviewEligibility(thread, r, actor, "p");
+    assert.ok(!policy.canPass && !policy.acknowledge);
+  }
+});
 
 test("buildStartPipelinePlan targets thread.start with task lifecycle_version when an active task is loaded", () => {
   const plan = buildStartPipelinePlan({
@@ -306,7 +478,7 @@ test("shouldRefreshInspectorForProjectEvent routes thread.* and execution/reques
   );
 });
 
-test("inspectorTransientReducer resets stale drafts and feedback on thread, execution, and action switch", () => {
+test("inspectorTransientReducer resets stale drafts and feedback on thread switch", () => {
   let state = INITIAL_INSPECTOR_TRANSIENT_STATE;
   state = inspectorTransientReducer(state, {
     type: "SET_COMPLETE_REASON",
@@ -328,33 +500,9 @@ test("inspectorTransientReducer resets stale drafts and feedback on thread, exec
     value: "Error: 409 version_conflict",
   });
   state = inspectorTransientReducer(state, {
-    type: "SET_RESOLVE_NOTE",
-    value: "Please add tests",
-  });
-  state = inspectorTransientReducer(state, {
-    type: "SET_RESOLVE_FEEDBACK",
-    value: "Resolved (revise).",
-  });
-  state = inspectorTransientReducer(state, {
     type: "SET_MANUAL_KV_INPUT",
     value: "kv://sha256:abcd",
   });
-
-  // Switching selected execution clears resolveNote & resolveFeedback but preserves thread-level drafts
-  const afterExecSwitch = inspectorTransientReducer(state, {
-    type: "RESET_FOR_EXECUTION",
-  });
-  assert.equal(afterExecSwitch.resolveNote, "");
-  assert.equal(afterExecSwitch.resolveFeedback, null);
-  assert.equal(afterExecSwitch.replyAnswer, "looks good");
-  assert.equal(afterExecSwitch.pipelineInputsText, "mode=implement");
-
-  // Switching action also clears resolveNote & resolveFeedback
-  const afterActionSwitch = inspectorTransientReducer(state, {
-    type: "RESET_FOR_ACTION",
-  });
-  assert.equal(afterActionSwitch.resolveNote, "");
-  assert.equal(afterActionSwitch.resolveFeedback, null);
 
   // Switching thread clears ALL transient form inputs and stale feedback
   const afterThreadSwitch = inspectorTransientReducer(state, {

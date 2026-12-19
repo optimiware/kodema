@@ -786,7 +786,7 @@ func (reader storeServiceReader) ReadService(ctx context.Context, req service.Se
 	if err != nil {
 		return service.Service{}, err
 	}
-	roles, err := decodeAuthorityRoles(bytesValue(row, "roles"))
+	roles, err := decodeJSON[[]tenancy.Role](bytesValue(row, "roles"))
 	if err != nil {
 		return service.Service{}, err
 	}

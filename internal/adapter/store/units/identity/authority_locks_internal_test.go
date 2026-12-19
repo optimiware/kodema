@@ -89,6 +89,24 @@ func TestAuthorityLocksFailedTaskOperatorStart(t *testing.T) {
 		t.Fatalf("unversioned authorityLocks: %v", err)
 	}
 
+	// A pointer change must independently invalidate the retry even when a
+	// same-version replacement leaves the execution itself untouched.
+	for _, current := range []string{"replacement", "execution-failed"} {
+		_, err := instance.Execute(t.Context(), scope, store.Unit{Writes: []store.Write{{
+			Table: "threads", ID: "task-1", Expect: map[string]any{"lifecycle_version": int64(2)},
+			Values: map[string]any{"current_execution_id": current},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current == "replacement" {
+			_, err := instance.Execute(t.Context(), scope, store.Unit{Locks: locks})
+			if class, _ := fault.ClassOf(err); class != fault.VersionConflict {
+				t.Fatalf("moved pointer passed retry guards: %v", err)
+			}
+		}
+	}
+
 	// A non-failed execution fails closed.
 	if _, err := instance.Execute(context.Background(), scope, store.Unit{
 		Writes: []store.Write{{

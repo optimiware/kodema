@@ -10,6 +10,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/execution"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/log"
+	"github.com/optimiware/kodema/internal/control/pipeline"
 	shellrequest "github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -40,6 +41,17 @@ func executionHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			result, err := inspectResult(view)
 			if err != nil {
 				return api.Result{}, err
+			}
+			targets := reviewTargets{}
+			for i, a := range view.Actions {
+				if a.ReviewStaleness == nil || *a.ReviewStaleness != "" {
+					continue
+				}
+				target, _ := shellrequest.ExtractGitRefUpdateSubject(a.Subject)
+				reason, tip := targets.status(ctx, deps.ReviewGit, call, view.ThreadID, a.ReviewPin, target.ExpectedBase)
+				result.Actions[i].Stale = new(reason != "")
+				result.Actions[i].StaleReason = reason
+				result.Actions[i].CurrentRefCommit = tip
 			}
 			if deps.Scanner != nil && view.ExecutionID != "" {
 				usageScope := view.Owner
@@ -166,6 +178,9 @@ func executionHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				AllowStale:               request.AllowStale,
 			})
 			if err != nil {
+				if refusal, ok := err.(*api.Error); ok && refusal.Details != nil && refusal.Code == api.CodeVersionConflict {
+					return api.Result{}, ops.WireRefusal(refusal)
+				}
 				return api.Result{}, err
 			}
 			return respond(call, api.ExecutionRequestResolveResult{
@@ -237,6 +252,8 @@ func inspectResult(view execution.View) (api.ExecutionInspectResult, error) {
 		PipelineID:    string(view.PipelineID),
 		StartedBy:     string(view.StartedBy),
 		Inputs:        inputStringsOf(view.Inputs),
+		InputBindings: inputStringsOf(view.InputBindings),
+		WorkOrder:     pipeline.CloneWorkOrder(view.WorkOrder).Inspection(),
 		State:         string(view.State),
 		Version:       view.Version,
 		CurrentAction: view.CurrentAction,
@@ -256,27 +273,9 @@ func inspectResult(view execution.View) (api.ExecutionInspectResult, error) {
 		w := *view.WritesWorkRef
 		result.WritesWorkRef = &w
 	}
-	if view.WorkOrder != nil {
-		var meta map[string]string
-		if len(view.WorkOrder.Metadata) > 0 {
-			meta = make(map[string]string, len(view.WorkOrder.Metadata))
-			for k, v := range view.WorkOrder.Metadata {
-				meta[k] = v
-			}
-		}
-		result.WorkOrder = &api.ExecutionWorkOrder{
-			Title:                view.WorkOrder.Title,
-			Description:          view.WorkOrder.Description,
-			Metadata:             meta,
-			RepositoryResourceID: view.WorkOrder.RepositoryResourceID,
-			WorkRef:              view.WorkOrder.WorkRef,
-			WorkCommit:           view.WorkOrder.WorkCommit,
-			PlanRef:              view.WorkOrder.PlanRef,
-			PlanRevision:         view.WorkOrder.PlanRevision,
-			Instruction:          view.WorkOrder.Instruction,
-			HandoffAnswer:        view.WorkOrder.HandoffAnswer,
-			References:           append([]string(nil), view.WorkOrder.References...),
-		}
+	if view.CompletesThread != nil {
+		completes := *view.CompletesThread
+		result.CompletesThread = &completes
 	}
 	if view.Trigger != nil {
 		result.Trigger = &api.ExecutionTrigger{
@@ -322,7 +321,11 @@ func inputStringsOf(values map[id.InputKey]string) map[string]string {
 // carries an unresolved lookup, or a running request without one, is corruption
 // and fails the read closed instead of fabricating a partial subject.
 func inspectAction(action execution.ActionView) (api.ExecutionAction, error) {
+	revisions := action.RevisionDeclarations.Clone()
 	converted := api.ExecutionAction{
+		PublishesRevision: revisions.PublishesRevision,
+		ChecksRevision:    revisions.ChecksRevision,
+
 		ActionID:       string(action.ID),
 		Index:          action.Index,
 		Name:           string(action.Name),
@@ -337,6 +340,11 @@ func inspectAction(action execution.ActionView) (api.ExecutionAction, error) {
 		Note:           action.Note,
 	}
 	if action.Kind == definition.ActionKindRequest {
+		if action.ReviewStaleness != nil {
+			stale := *action.ReviewStaleness != ""
+			converted.Stale = &stale
+			converted.StaleReason = *action.ReviewStaleness
+		}
 		if action.State == engine.ActionRunning && action.Subject == nil {
 			return api.ExecutionAction{}, fault.New(fault.InternalFailure, "a running request action has no stored subject")
 		}

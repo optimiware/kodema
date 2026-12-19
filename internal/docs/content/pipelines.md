@@ -193,10 +193,23 @@ actions:
 
 ## Applying and managing pipelines
 
-- Scaffold the 3-pipeline Reference SDLC starter offline: `kodema pipeline init [--dir <path>] [--project <id>] [--repo <name>] [--resource-id <id>] [--image <ref>] [--branch <name>] [--force] [--output table|json]` (generates `implement.yaml`, `verify-and-merge.yaml`, `build-and-publish.yaml`, and `README.md` with same-execution review + rebase/merge by default).
+- Scaffold the Reference SDLC starter offline: `kodema pipeline init [--dir <path>] [--project <id>] [--repo <name>] [--resource-id <id>] [--image <ref>] [--branch <name>] [--force] [--output table|json]` (generates `coding-build.yaml`, `coding-verify.yaml`, `coding-delivery.yaml`, `implement.yaml`, `verify-and-merge.yaml`, `build-and-publish.yaml`, and `README.md` with same-execution review + rebase/merge by default).
 - Inspect built-in templates offline: `kodema pipeline templates [--output table|json]` and `kodema pipeline templates show <ref> [--yaml] [--output table|json]`.
 - Render compile-time templates to canonical flat YAML: `kodema pipeline render <file> [--project <id>]` (100% offline for `kodema/*@v1` and `./`; uses the server render endpoint when `git://` templates are referenced).
 - Store/update named pipelines: `kodema pipeline apply <file-or-dir>` (pre-renders `uses:` templates locally, then calls `pipeline.apply`; each pipeline's name is derived from its filename without `.yaml`/`.yml`, for example `build.yaml` applies as `build`).
 - List, inspect, and delete stored pipelines: `kodema pipeline list`, `kodema pipeline show <name|id> [--yaml]`, and `kodema pipeline delete <name|id>`.
 - Run a local YAML file inline without storing it: `kodema run <file> [--input k=v] [--expected-base-from-ref <ref>] [--detach]` (pre-renders `uses:` templates locally, then calls `pipeline.start`).
 - Create and start a task on a stored pipeline: `kodema thread run --title "..." --pipeline <name|id> [--input k=v] [--expected-base-from-ref <ref>] [--completes-thread=false|--no-complete]`.
+
+## Coding pipeline bindings
+
+Use the generated coding recipes with stored pipeline IDs and explicit intent.
+For Build, set `writes_work_ref: true`, `settles_thread: false`, and exactly one
+`publishes_revision: {commit: commit}` on `kodema/opencode@v1` with `coding: true`
+and a pinned OpenCode + Git image. A fixed `service/<id>` request may instead
+map its declared outputs via `publishes_revision: {commit: candidate, summary: summary_key}`.
+A same-run verifier selects that exact output via `checks_revision: {from: implement.outputs.candidate}`
+and `kodema step checkout /workspace/check --coding --from implement`.
+A separate non-producing stage binds `{key: candidate, from: thread.work_commit, required: true}`
+and checks `inputs.candidate` without `--from`. Delivery also binds `thread.expected_base`
+for protected review and `kodema/merge-main@v1` with `coding: true`.

@@ -1,4 +1,81 @@
-# Kodema Reference SDLC (3-Pipeline Starter)
+# Kodema Reference SDLC
+
+## Coding Build → verify → revise → another agent
+
+Use a new thread, a live Git companion with managed receives and retained commits,
+a seeded repository, and a reviewer-protected target. The starter's Alpine Git
+image is enough for verification and delivery. For [coding-build.yaml](coding-build.yaml)
+**replace its image** (or scaffold with `--image`) with a digest-pinned image
+containing Git with a commit identity and OpenCode configured for your model.
+Enable the model gateway. For a second agent apply the repository example
+`examples/agentic-sdlc/coding-service.yaml` with the actual fixed project agent
+ID. Confirm the starter and both producers have their own required grants.
+
+From the scaffold directory, apply and record the stored IDs as BUILD, VERIFY,
+DELIVER and SERVICE_BUILD (use `kodema pipeline list`). Set the active project
+first. A human project Admin can configure the default once:
+
+```sh
+kodema pipeline render coding-build.yaml
+kodema pipeline apply coding-build.yaml
+kodema pipeline apply coding-verify.yaml
+kodema pipeline apply coding-delivery.yaml
+kodema project coding-defaults read
+kodema project coding-defaults set --expected-version "$CONFIG_VERSION" --pipeline "$BUILD" \
+  --repository-resource-id "$RESOURCE_ID" --target-ref {{ .TargetRef }}
+```
+
+Use the binding's **resource ID**. Omit it for a sole eligible repository.
+Set replaces the whole tuple. `project coding-defaults clear --expected-version <v>`
+removes it. Without defaults pass `--pipeline "$BUILD"` on Build. First Build
+pins the target and repository; later defaults cannot redirect them.
+
+```sh
+# Alice. Set T to the returned thread ID. --watch stops at a request or terminal state.
+kodema thread run --intent build --title 'Empty cart' --instruction 'Handle empty carts' \
+  --expected-work-commit none --expected-work-revision 0 --watch
+kodema thread show "$T"
+# Use the full work_commit and work_revision just inspected as C1 and R1.
+kodema thread start "$T" --intent stage --pipeline "$VERIFY" --watch \
+  --expected-work-commit "$C1" --expected-work-revision "$R1"
+kodema thread start "$T" --intent delivery --pipeline "$DELIVER" --watch \
+  --expected-work-commit "$C1" --expected-work-revision "$R1"
+# Reviewer: inspect the actual request. D1 is the delivery execution ID.
+kodema inspect "$D1"
+kodema revise "$D1" --reason 'Cover the empty cart in a regression test.'
+# Bob: resume even after unrelated successes. SERVICE_BUILD names a different producer.
+kodema thread show "$T"
+kodema thread build "$T" 'Add the regression test and address review' --pipeline "$SERVICE_BUILD" \
+  --agent-service-id opencode-shop --expected-work-commit "$C1" --expected-work-revision "$R1"
+kodema watch "$B2"  # returned Build execution ID; wait through the service requests
+kodema thread show "$T"
+# Inspect C2/R2, run the checks again, then obtain a fresh review.
+kodema thread start "$T" --intent stage --pipeline "$VERIFY" --watch \
+  --expected-work-commit "$C2" --expected-work-revision "$R2"
+kodema thread start "$T" --intent delivery --pipeline "$DELIVER" --watch \
+  --expected-work-commit "$C2" --expected-work-revision "$R2"
+kodema inspect "$D2"
+kodema approve "$D2" --candidate "$C2"
+kodema watch "$D2"
+```
+
+`thread build "$T" 'Continue'` is the ordinary one-shot command. It reads
+lifecycle and both candidate guards once. To retry uncertain delivery supply the
+original `--expected-version`, guards, instruction, references and `--idempotency-key`.
+On a stale candidate inspect again and decide anew. Only `thread restart` explicitly
+supersedes. `--candidate` compares the immutable subject; `--allow-stale` only
+acknowledges target movement. Neither transfers approval. [Delivery](coding-delivery.yaml)
+fast-forwards the exact pair, so a moved target can require a new Build and review.
+
+The producer uses `/kodema/thread/work_order.json` v2, including matching feedback,
+and a guarded push. Publication requires verified settlement. Same-run checks select
+`implement.outputs.commit`; the [reader](coding-verify.yaml) binds the recorded SHA.
+The supplied Git integrity check is advisory; add your project tests. Coding Build
+and verify use `settles_thread: false`. Artifact publication is a separate operation.
+
+## Generic workflows (unbound threads only)
+
+Inputs stay in `/kodema/inputs/`; metadata stays in `/kodema/thread/metadata.json`. For a new run, pass `--instruction` rather than relying on an input of the same name to populate the WorkOrder. To resume a published change, use the coding pipelines above.
 
 A generic, out-of-the-box 3-pipeline Software Development Life Cycle covering
 **implement -> verify -> review -> rebase/merge -> build -> publish** using
@@ -54,7 +131,7 @@ Preview the compile-time template expansion of Stage 2 offline:
 kodema pipeline render verify-and-merge.yaml
 ```
 
-Apply all three pipelines to your project (each pipeline name comes from its
+Apply the bundle to your project (each pipeline name comes from its
 filename without `.yaml`):
 
 ```sh

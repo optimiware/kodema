@@ -116,13 +116,21 @@ func TestProjectReadBoundaryAndRoleMutations(t *testing.T) {
 		t.Fatalf("service.create svc-other: %v", err)
 	}
 
+	// Mirror a real service credential: the exact version and live deadline
+	// authenticated by the fixture must still hold when its answer commits.
+	if _, err := h.store.Execute(t.Context(), scope, store.Unit{Writes: []store.Write{{
+		Table: "services", ID: "svc-roleless", ExpectVersion: 1,
+		Values: map[string]any{"token_nonce": make([]byte, 32), "token_expires_at": fixedNow.Add(time.Hour)},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
 	rolelessSvc := identity.Principal{
 		ID:      "svc-roleless",
 		Kind:    identity.KindService,
 		Scope:   scope,
 		Roles:   nil,
 		Enabled: true,
-		Version: 1,
+		Version: 2,
 	}
 	disabledSvc := identity.Principal{
 		ID:      "svc-disabled",

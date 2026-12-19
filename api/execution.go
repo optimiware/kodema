@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"time"
 	"unicode/utf8"
 )
@@ -54,6 +55,12 @@ func (evidence ExecutionStopEvidence) Validate() error {
 // the exact role/<role> or service/<id> Assignment, so a responder can decide
 // without a second read.
 type ExecutionAction struct {
+	PublishesRevision *RevisionMapping `json:"publishes_revision,omitempty"`
+	ChecksRevision    *RevisionCheck   `json:"checks_revision,omitempty"`
+	Stale             *bool            `json:"stale,omitempty"`
+	StaleReason       string           `json:"stale_reason,omitempty" schema:"stale_reason"`
+	CurrentRefCommit  string           `json:"current_ref_commit,omitempty" schema:"oid"`
+
 	ActionID       string                 `json:"action_id"`
 	Index          int                    `json:"index"`
 	Name           string                 `json:"name"`
@@ -74,6 +81,17 @@ type ExecutionAction struct {
 	Note           string                 `json:"note,omitempty"`
 }
 
+// An omitted observation is unknown. An explicit null must never turn a
+// policy or stale flag into an omitted observation when an SDK relays it.
+type inspectionField[T bool | string] struct{ value *T }
+
+func (f *inspectionField[T]) UnmarshalJSON(raw []byte) error {
+	if err := jsonv2.Unmarshal(raw, &f.value); err != nil || f.value == nil || any(*f.value) == "" {
+		return invalid("invalid inspection field")
+	}
+	return nil
+}
+
 // UnmarshalJSON decodes one action strictly. The request subject is decoded
 // with member presence exactly like an inbox item: a field missing its name,
 // kind or value is refused instead of defaulting the absent value to an empty
@@ -81,25 +99,57 @@ type ExecutionAction struct {
 func (action *ExecutionAction) UnmarshalJSON(data []byte) error {
 	type alias ExecutionAction
 	var wire struct {
-		*alias
-		Subject json.RawMessage `json:"subject"`
+		alias
+		Index             *int                    `json:"index"`
+		Subject           json.RawMessage         `json:"subject"`
+		PublishesRevision json.RawMessage         `json:"publishes_revision"`
+		ChecksRevision    json.RawMessage         `json:"checks_revision"`
+		Stale             inspectionField[bool]   `json:"stale"`
+		StaleReason       inspectionField[string] `json:"stale_reason"`
+		CurrentRefCommit  inspectionField[string] `json:"current_ref_commit"`
 	}
-	wire.alias = (*alias)(action)
-	if err := decodeStrict(data, &wire); err != nil {
-		return err
+	// A repeated declaration must not overwrite the original, and null is
+	// not an omitted mapping. Preserve historical optional subject handling.
+	if err := jsonv2.Unmarshal(data, &wire, jsonv2.RejectUnknownMembers(true)); err != nil || wire.Index == nil {
+		return invalid("invalid execution action")
 	}
-	action.Subject = nil
+	wire.alias.Index = *wire.Index
 	subject, err := decodeStrictSubject(wire.Subject)
 	if err != nil {
 		return err
 	}
-	action.Subject = subject
+	wire.alias.Subject = subject
+	wire.alias.Stale = wire.Stale.value
+	if wire.StaleReason.value != nil {
+		wire.alias.StaleReason = *wire.StaleReason.value
+	}
+	if wire.CurrentRefCommit.value != nil {
+		wire.alias.CurrentRefCommit = *wire.CurrentRefCommit.value
+	}
+	if wire.PublishesRevision != nil {
+		var mapping RevisionMapping
+		if err := decodeContinuity(wire.PublishesRevision, &mapping, "commit"); err != nil {
+			return err
+		}
+		wire.alias.PublishesRevision = &mapping
+	}
+	if wire.ChecksRevision != nil {
+		var check RevisionCheck
+		if err := decodeContinuity(wire.ChecksRevision, &check, "from"); err != nil {
+			return err
+		}
+		wire.alias.ChecksRevision = &check
+	}
+	*action = ExecutionAction(wire.alias)
 	return nil
 }
 
 // Validate checks the action identity, index, kind, state, version, outputs,
 // timeout/deadline, stop summary and recorded decision facts.
 func (action ExecutionAction) Validate() error {
+	if err := action.validateContinuity(); err != nil {
+		return err
+	}
 	if !validID(action.ActionID) {
 		return invalid("action_id is invalid")
 	}
@@ -341,6 +391,16 @@ func (usage ExecutionModelUsage) Validate() error {
 // onto a thread-rooted execution at admission so containers and service
 // workloads consume explicit instructions without consulting live chat.
 type ExecutionWorkOrder struct {
+	*CodingRevision
+	Version      int                `json:"version,omitempty"`
+	ThreadID     string             `json:"thread_id,omitempty" schema:"id"`
+	ParentID     string             `json:"parent_id,omitempty" schema:"id"`
+	Intent       string             `json:"intent,omitempty" schema:"intent"`
+	Repository   string             `json:"repository,omitempty" schema:"repository"`
+	SummaryRef   string             `json:"summary_ref,omitempty" schema:"kv_key"`
+	ExpectedBase string             `json:"expected_base,omitempty" schema:"oid"`
+	Feedback     []RevisionFeedback `json:"feedback,omitempty" schema:"feedback"`
+
 	Title                string            `json:"title,omitempty"`
 	Description          string            `json:"description,omitempty"`
 	Metadata             map[string]string `json:"metadata,omitempty"`
@@ -351,11 +411,18 @@ type ExecutionWorkOrder struct {
 	PlanRevision         uint64            `json:"plan_revision,omitempty"`
 	Instruction          string            `json:"instruction,omitempty"`
 	HandoffAnswer        string            `json:"handoff_answer,omitempty"`
-	References           []string          `json:"references,omitempty"`
+	References           []string          `json:"references,omitzero"`
 }
 
 // Validate checks bounded UTF-8 fields on an admitted execution work order.
 func (wo ExecutionWorkOrder) Validate() error {
+	if wo.Version == 2 {
+		_, err := wo.encodeV2()
+		return err
+	}
+	if err := wo.validateUnbound(); err != nil {
+		return err
+	}
 	if wo.RepositoryResourceID != "" && !validID(wo.RepositoryResourceID) {
 		return invalid("work_order repository_resource_id is invalid")
 	}
@@ -401,6 +468,9 @@ func (wo ExecutionWorkOrder) Validate() error {
 // only after a terminal failure; Cleanup is always present and is independent
 // of the outcome.
 type ExecutionInspectResult struct {
+	InputBindings   map[string]string `json:"input_bindings,omitempty"`
+	CompletesThread *bool             `json:"completes_thread,omitempty"`
+
 	ExecutionID   string               `json:"execution_id"`
 	ThreadID      string               `json:"thread_id,omitempty" schema:"id"`
 	PipelineID    string               `json:"pipeline_id,omitempty"`
@@ -426,20 +496,29 @@ type ExecutionInspectResult struct {
 func (result *ExecutionInspectResult) UnmarshalJSON(data []byte) error {
 	type alias ExecutionInspectResult
 	var wire struct {
-		*alias
-		PipelineID *string `json:"pipeline_id"`
+		alias
+		PipelineID      *string               `json:"pipeline_id"`
+		InputBindings   json.RawMessage       `json:"input_bindings"`
+		CompletesThread inspectionField[bool] `json:"completes_thread"`
+		WritesWorkRef   inspectionField[bool] `json:"writes_work_ref"`
 	}
-	wire.alias = (*alias)(result)
-	if err := decodeStrict(data, &wire); err != nil {
-		return err
+	if err := jsonv2.Unmarshal(data, &wire, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return invalid("invalid execution inspection")
 	}
-	result.PipelineID = ""
+	wire.alias.CompletesThread = wire.CompletesThread.value
+	wire.alias.WritesWorkRef = wire.WritesWorkRef.value
+	if wire.InputBindings != nil {
+		if err := decodeContinuity(wire.InputBindings, &wire.alias.InputBindings); err != nil {
+			return err
+		}
+	}
 	if wire.PipelineID != nil {
 		if *wire.PipelineID == "" {
 			return invalid("pipeline_id must not be empty when present")
 		}
-		result.PipelineID = *wire.PipelineID
+		wire.alias.PipelineID = *wire.PipelineID
 	}
+	*result = ExecutionInspectResult(wire.alias)
 	return nil
 }
 
@@ -473,6 +552,12 @@ func (result ExecutionInspectResult) Validate() error {
 		if err := result.WorkOrder.Validate(); err != nil {
 			return err
 		}
+		if result.WorkOrder.Version == 2 && result.ThreadID != result.WorkOrder.ThreadID {
+			return invalid("work order belongs to another thread")
+		}
+	}
+	if err := result.validateBindings(); err != nil {
+		return err
 	}
 	if !validExecutionState(result.State) {
 		return invalid("unknown execution state %q", result.State)

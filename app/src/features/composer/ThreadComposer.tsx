@@ -1,3 +1,4 @@
+import { BuildPanel, type BuildPanelProps } from "./BuildPanel";
 import {
   Archive,
   AtSign,
@@ -17,7 +18,7 @@ import {
   detectMentionTrigger,
   detectSlashTrigger,
   groupMentionOptions,
-  parseComposerInput,
+  conversationSubmission,
   type ComposerActiveRunInfo,
   type ComposerIdleRunInfo,
   type ComposerPipelineRunInfo,
@@ -34,6 +35,8 @@ export type {
 };
 
 export interface ThreadComposerProps {
+  build?: BuildPanelProps;
+  canExplore?: boolean;
   disabled?: boolean;
   archivedReason?: string | null;
   participants: readonly (string | MentionOption)[];
@@ -55,6 +58,8 @@ export interface ThreadComposerProps {
 }
 
 export function ThreadComposer({
+  build,
+  canExplore,
   disabled = false,
   archivedReason = null,
   participants,
@@ -72,12 +77,16 @@ export function ThreadComposer({
   onSend,
   onTypingPulse,
 }: ThreadComposerProps) {
+  const [mode, setMode] = useState<"Discuss" | "Explore" | "Build">("Discuss");
+  const [buildOpen, setBuildOpen] = useState(false);
   const [text, setText] = useState("");
   const [cursorPos, setCursorPos] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
+  const action = submitLabel === "Send" ? mode : "Discuss";
+  const submission = conversationSubmission(text, action === "Explore");
   const hasActiveAgent = hasActiveAgentTurn ?? hasActiveExecution;
 
   const mentionMatch = useMemo(
@@ -104,9 +113,13 @@ export function ThreadComposer({
     return SLASH_COMMANDS.filter((c) => c.command.startsWith(slashQuery));
   }, [slashQuery]);
 
-  const showMentionPopover = !disabled && flatMentionOptions.length > 0;
+  const showMentionPopover =
+    action !== "Build" && !disabled && flatMentionOptions.length > 0;
   const showSlashPopover =
-    !disabled && !showMentionPopover && slashSuggestions.length > 0;
+    action !== "Build" &&
+    !disabled &&
+    !showMentionPopover &&
+    slashSuggestions.length > 0;
 
   const applyMention = (handle: string) => {
     if (!mentionMatch) return;
@@ -137,7 +150,7 @@ export function ThreadComposer({
 
   const submitCurrent = async () => {
     if (disabled || submitting) return;
-    const parsed = parseComposerInput(text);
+    const parsed = submission;
     if (!parsed) return;
     setSubmitting(true);
     try {
@@ -162,7 +175,8 @@ export function ThreadComposer({
       if (e.key === "ArrowUp") {
         e.preventDefault();
         setActiveIndex(
-          (i) => (i - 1 + flatMentionOptions.length) % flatMentionOptions.length,
+          (i) =>
+            (i - 1 + flatMentionOptions.length) % flatMentionOptions.length,
         );
         return;
       }
@@ -214,11 +228,40 @@ export function ThreadComposer({
     }
   };
 
+  const buildForm = buildOpen && build && (
+    <div hidden={action !== "Build"} className="max-h-[43vh] overflow-auto">
+      <BuildPanel
+        {...build}
+        onSuccess={(id) => {
+          setBuildOpen(false);
+          setMode("Discuss");
+          build.onSuccess(id);
+        }}
+      />
+    </div>
+  );
+
   if (archivedReason) {
     return (
-      <div className="flex items-center gap-2 border-t border-border bg-card/60 px-4 py-2.5 text-xs text-muted-foreground">
-        <Archive className="size-3.5 shrink-0 text-amber-400" />
-        <span>{archivedReason}</span>
+      <div className="shrink-0 border-t border-border bg-card/60 px-4 py-2.5 text-xs">
+        <div className="flex items-center gap-2">
+          <Archive className="size-3.5 shrink-0 text-amber-400" />
+          <span>{archivedReason}</span>
+          {build && (
+            <Button
+              type="button"
+              size="sm"
+              aria-expanded={action === "Build"}
+              onClick={() => {
+                setMode(action === "Build" ? "Discuss" : "Build");
+                setBuildOpen(true);
+              }}
+            >
+              Build
+            </Button>
+          )}
+        </div>
+        {buildForm}
       </div>
     );
   }
@@ -226,7 +269,7 @@ export function ThreadComposer({
   let flatMentionCursor = 0;
 
   return (
-    <div className="relative border-t border-border bg-background">
+    <div className="relative shrink-0 border-t border-border bg-background">
       {/* Mention autocomplete popover (grouped: Agents, People, Roles) */}
       {showMentionPopover && (
         <div
@@ -245,7 +288,8 @@ export function ThreadComposer({
               </div>
               {group.options.map((opt) => {
                 const idx = flatMentionCursor++;
-                const isActive = idx === activeIndex % flatMentionOptions.length;
+                const isActive =
+                  idx === activeIndex % flatMentionOptions.length;
                 return (
                   <button
                     key={opt.handle}
@@ -404,8 +448,8 @@ export function ThreadComposer({
             )}
           >
             {idleRun.lastRunFailed
-              ? "Last run failed · retry or @mention an agent"
-              : "Idle · @mention an agent or use /plan, /implement, /fix"}
+              ? "Last run failed · inspect before retrying"
+              : "Idle · Discuss, Explore with an agent, or Build"}
           </span>
           {onQuickRun && idleRun.canQuickRun !== false && (
             <button
@@ -435,75 +479,118 @@ export function ThreadComposer({
         </div>
       ) : null}
 
-      <div className="bg-card/40">
-        <textarea
-          ref={textareaRef}
-          aria-label="Message thread"
-          value={text}
-          disabled={disabled || submitting}
-          rows={2}
-          placeholder={
-            placeholder ??
-            "Message thread… (@mention, /plan, /implement, /fix, /ask, /steer)"
-          }
-          onChange={(e) => {
-            setText(e.target.value);
-            setCursorPos(e.target.selectionStart ?? e.target.value.length);
-            setActiveIndex(0);
-            if (e.target.value.trim().length > 0) {
-              onTypingPulse();
-            }
-          }}
-          onClick={(e) => {
-            const target = e.currentTarget;
-            setCursorPos(target.selectionStart ?? text.length);
-          }}
-          onKeyUp={(e) => {
-            const target = e.currentTarget;
-            setCursorPos(target.selectionStart ?? text.length);
-          }}
-          onKeyDown={handleKeyDown}
-          className="block max-h-40 w-full resize-none bg-transparent px-4 pt-3 pb-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
-        />
-
-        <div className="flex items-center justify-between gap-2 border-t border-border/60 px-3 py-1.5">
-          <div className="flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
-            {SLASH_COMMANDS.map((cmd) => (
-              <button
-                key={cmd.command}
-                type="button"
-                disabled={disabled}
-                title={
-                  cmd.activeRunOnly && !hasActiveAgent
-                    ? `${cmd.description} (active run only)`
-                    : cmd.description
-                }
-                onClick={() => applySlashCommand(cmd.command)}
-                className={cn(
-                  "rounded-[2px] px-1.5 py-0.5 font-mono text-[10px] hover:bg-accent hover:text-foreground cursor-pointer disabled:opacity-50",
-                  cmd.activeRunOnly && !hasActiveAgent && "opacity-55",
-                )}
-              >
-                {cmd.command}
-              </button>
-            ))}
-            <span className="hidden pl-2 text-[10px] text-muted-foreground/60 md:inline">
-              Enter to send · Shift+Enter newline
-            </span>
-          </div>
-
-          <Button
-            type="button"
-            size="sm"
-            className="h-6 shrink-0 px-2.5"
-            disabled={disabled || submitting || !parseComposerInput(text)}
-            onClick={() => void submitCurrent()}
-          >
-            <Send className="size-3" />
-            {submitLabel}
-          </Button>
+      {submitLabel === "Send" && (
+        <div
+          role="group"
+          aria-label="Composer action"
+          className="flex flex-wrap gap-2 px-3 pt-2"
+        >
+          {(["Discuss", "Explore", "Build"] as const).map((name) => (
+            <Button
+              key={name}
+              type="button"
+              size="sm"
+              variant={action === name ? "default" : "outline"}
+              aria-pressed={action === name}
+              disabled={
+                disabled ||
+                submitting ||
+                (name === "Build" && !build) ||
+                (name === "Explore" && !canExplore)
+              }
+              onClick={() => {
+                setMode(name);
+                if (name === "Build") setBuildOpen(true);
+                setCursorPos(0);
+              }}
+            >
+              {name}
+            </Button>
+          ))}
         </div>
-      </div>
+      )}
+      {buildForm}
+      {action !== "Build" && (
+        <div className="bg-card/40">
+          {action === "Explore" && (
+            <p className="px-3 text-xs">
+              Read-only · mention @service/id for each agent. Use /plan for
+              planning.
+            </p>
+          )}
+          <textarea
+            ref={textareaRef}
+            aria-label="Message thread"
+            value={text}
+            disabled={disabled || submitting}
+            rows={2}
+            placeholder={
+              placeholder ??
+              "Message thread… (@mention, /plan, /implement, /fix, /ask, /steer)"
+            }
+            onChange={(e) => {
+              setText(e.target.value);
+              setCursorPos(e.target.selectionStart ?? e.target.value.length);
+              setActiveIndex(0);
+              if (e.target.value.trim().length > 0) {
+                onTypingPulse();
+              }
+            }}
+            onClick={(e) => {
+              const target = e.currentTarget;
+              setCursorPos(target.selectionStart ?? text.length);
+            }}
+            onKeyUp={(e) => {
+              const target = e.currentTarget;
+              setCursorPos(target.selectionStart ?? text.length);
+            }}
+            onKeyDown={handleKeyDown}
+            className="block max-h-40 w-full resize-none bg-transparent px-4 pt-3 pb-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
+          />
+
+          <div className="flex items-center justify-between gap-2 border-t border-border/60 px-3 py-1.5">
+            <div className="flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+              {SLASH_COMMANDS.map((cmd) => (
+                <button
+                  key={cmd.command}
+                  type="button"
+                  disabled={disabled}
+                  title={
+                    cmd.activeRunOnly && !hasActiveAgent
+                      ? `${cmd.description} (active run only)`
+                      : cmd.description
+                  }
+                  onClick={() => applySlashCommand(cmd.command)}
+                  className={cn(
+                    "rounded-[2px] px-1.5 py-0.5 font-mono text-[10px] hover:bg-accent hover:text-foreground cursor-pointer disabled:opacity-50",
+                    cmd.activeRunOnly && !hasActiveAgent && "opacity-55",
+                  )}
+                >
+                  {cmd.command}
+                </button>
+              ))}
+              <span className="hidden pl-2 text-[10px] text-muted-foreground/60 md:inline">
+                Enter to send · Shift+Enter newline
+              </span>
+            </div>
+
+            <Button
+              type="button"
+              size="sm"
+              className="h-6 shrink-0 px-2.5"
+              disabled={disabled || submitting || !submission}
+              onClick={() => void submitCurrent()}
+            >
+              <Send className="size-3" />
+              {submitLabel === "Send"
+                ? action === "Discuss"
+                  ? "Send message"
+                  : "Start Explore"
+                : submitLabel}
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

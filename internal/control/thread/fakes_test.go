@@ -13,6 +13,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
+	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
@@ -323,12 +324,24 @@ func (reader *fakePrincipals) called(principalID id.PrincipalID) bool {
 }
 
 type fakeReader struct {
+	receipt     func(receipt.Key, receipt.Content) ([]byte, error)
 	mu          sync.Mutex
 	tasks       map[id.ThreadID]thread.Thread
 	getCalls    []id.ThreadID
 	historyCall []thread.HistoryQuery
 	get         func(context.Context, tenancy.Scope, id.ThreadID) (thread.Thread, error)
 	history     func(context.Context, tenancy.Scope, id.ThreadID, thread.HistoryQuery) (thread.HistoryPage, error)
+}
+
+func (reader *fakeReader) ReadThreadReceipt(_ context.Context, key receipt.Key, content receipt.Content, _ identity.PrincipalKind) ([]byte, error) {
+	if reader.receipt != nil {
+		return reader.receipt(key, content)
+	}
+	return nil, nil
+}
+
+func (*fakeReader) Evidence(context.Context, thread.Thread, bool) (thread.Evidence, error) {
+	return thread.Evidence{}, nil
 }
 
 func (reader *fakeReader) Get(ctx context.Context, scope tenancy.Scope, threadID id.ThreadID) (thread.Thread, error) {
@@ -502,7 +515,6 @@ type fakePorts struct {
 	editFn     func(thread.EditUnit) (thread.EditResult, error)
 	startFn    func(thread.StartUnit) (thread.StartResult, error)
 	askFn      func(thread.AskUnit) (thread.AskResult, error)
-	replyFn    func(thread.ReplyUnit) (thread.ReplyResult, error)
 	cancelFn   func(thread.CancelUnit) (thread.CancelResult, error)
 	completeFn func(thread.CompleteUnit) (thread.CompleteResult, error)
 	progressFn func(thread.ProgressUnit) (thread.ProgressResult, error)
@@ -573,11 +585,7 @@ func (ports *fakePorts) Ask(_ context.Context, unit thread.AskUnit) (thread.AskR
 func (ports *fakePorts) Reply(_ context.Context, unit thread.ReplyUnit) (thread.ReplyResult, error) {
 	ports.mu.Lock()
 	ports.replies = append(ports.replies, unit)
-	callback := ports.replyFn
 	ports.mu.Unlock()
-	if callback != nil {
-		return callback(unit)
-	}
 	return thread.ReplyResult{
 		ExecutionID:      unit.NewExecutionID,
 		LifecycleVersion: unit.ExpectedLifecycleVersion + 1,
@@ -717,12 +725,6 @@ func (ports *fakePorts) setProgress(fn func(thread.ProgressUnit) (thread.Progres
 	ports.mu.Lock()
 	defer ports.mu.Unlock()
 	ports.progressFn = fn
-}
-
-func (ports *fakePorts) setReply(fn func(thread.ReplyUnit) (thread.ReplyResult, error)) {
-	ports.mu.Lock()
-	defer ports.mu.Unlock()
-	ports.replyFn = fn
 }
 
 func (ports *fakePorts) setAsk(fn func(thread.AskUnit) (thread.AskResult, error)) {

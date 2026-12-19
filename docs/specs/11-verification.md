@@ -54,6 +54,7 @@ Every AC requires both its local cases and the later real proof.
 | 19 Authorization/verification | Operation matrix, exact matching, secrecy; P03/P21 | I03, I05, Q02 local/remote parity and fresh revocation |
 | 20 Independent Git | Import boundary, rules, journal/retention; P23 | I03, I05, Q03 real journal replay/retention/restore, including `refs/kodema/keep/<sha>` |
 | 21 Installed thread workflow | Thread materialization, stage transition, restart and cursor cases | [TestE2E_AC21V06Capabilities](../../test/e2e/ac_v06_test.go): discovery, files, multi-stage handoff, supersession and SSE resume |
+| 22 Thread continuity | Service and container producers, cold restoration, evidence and protected delivery | [TestE2E_AC22ThreadWorkspace](../../test/e2e/ac_thread_workspace_test.go) and `TestReleaseSmoke/ReverseWorkspace` |
 
 ### Cross-operation scenarios
 
@@ -69,6 +70,28 @@ These are **required target cases**, not a list of passing tests. The [portable 
 | [GIT-01](09-userland.md#git-01) · 5, 19, 20 | Review and test `B→C`. Advance the target to `B′`. Integrate permitted disjoint `B′→C′`; crash after ref mutation before reporting. | One accepted report links both pairs and verifications; no second push, no claim that `C′` passed tests of `C`. Refuse an expired ID, ended service assignment or missing write grant on a new attempt. | R2 with real Git |
 | [TRG-01](08-operations-events.md#trg-01) · 14 | Stall tenant A's registry and submit B's healthy push. Grow the completed event history and repeat. | B starts while A is still deferred. A recovers once with its frozen selection. Record rows examined per pass, query count and time to admission. | R2 |
 | [OPS-01](10-production.md#ops-01) · 7, 20 | Restore PostgreSQL from before a protected push and revocation, with a newer Git journal. | No repeat push or reuse of uncertain authority. Prove reconciliation and resumed service, or report dispatch still fenced and the drill unsuccessful. | O1 |
+
+### Thread continuity
+
+Exercise both stores for transactional changes. The [fixtures](thread-continuity-contract.md#documentation-fixtures) specify inputs and expected observations. [AC22](../../test/e2e/ac_thread_workspace_test.go) and the reversed smoke case exercise the same installed journey with the producers swapped.
+
+| Invariant | Shortest adverse schedule → required observation | Required proof |
+|---|---|---|
+| [TC-01](thread-continuity.md#tc-01) | Apply specialized delivery, then Build without a pipeline. Race default replacement. → One authorized config and fresh inputs, never sticky delivery. Foreign project repo even with dual membership → no lookup disclosure, binding or execution. | U2 + R1 PostgreSQL |
+| [TC-01](thread-continuity.md#tc-01) | Alice starts, Bob selects the same agent, ask, revoke Bob, assigned reviewer replies. → No answer or run. Restore authority, change defaults, reply twice → one fresh run under Bob, original intent, fresh bound values, no dispatch before stop. Operator tries new intent → denied. | U2 + R2 REST/MCP |
+| [TC-01](thread-continuity.md#tc-01), [TC-04](thread-continuity.md#tc-04) | Race ask against a managed receive. → Pending receive or unpublished push prevents handoff without cancellation; ask winning fences late push. No waiting thread stranded by its own writer. | R2 Git/PostgreSQL |
+| [TC-01](thread-continuity.md#tc-01), [TC-02](thread-continuity.md#tc-02) | Lose a response; retry with Git offline, then change absent guard to `""`. → Original result, then changed-content error. Round-trip zero, Unicode limits and negative codes. Chat/Explore must not Build. | U1 + R2 |
+| [TC-02](thread-continuity.md#tc-02) | Upgrade partial, waiting, topic and active rows twice. Race two first writers, then move target and cycle C1→C2→C1. → No invented pin, one binding, B0 remains base, stale revision loses with no partial writes. | U2 + R1 migration/RLS |
+| [TC-01](thread-continuity.md#tc-01), [CMD-01](04-persistence.md#cmd-01) | Replay an ask while waiting or a reply after reopening, then switch to a new key. → Original result only for the replay; fresh command conflicts before admission. | U2 + R2 |
+| [Work order](03-admission.md#work-order) | Supply ordinary `work_commit`, `work_ref` and `instruction` values to a generic run. → Values remain data; no pin or implicit instruction. Replay an old snapshot with conflicting settlement aliases. → The previously resolved policy wins. | U2 |
+| [TC-02](thread-continuity.md#tc-02) | Verify at zero, spoof a bound key, edit definition after admission. → Missing/override errors, immutable inspect/files, no synthesized value or producer. Queue two agents at B0, publish C1, reclaim and submit stale plan. → Both see B0, plan CAS loses. | U2 + R1 |
+| [TC-02](thread-continuity.md#tc-02), [TC-03](thread-continuity.md#tc-03) | Move/delete public ref, GC, remove checkout and session. → Cold restore retained SHA or fail explicitly; no unauthorized fetch, dirty cache or fallback. Race creator and unexpected fast-forward after admission. → Exact old-tip compare wins once, stale/forged service and sandbox push denied. | R1 Git + R2 sandbox |
+| [TC-03](thread-continuity.md#tc-03) | Stage C2 then fail; report verification only; race actual success with cancel/restart/timeout. Repeat with assigned `pass`, duplicate reports and lost SQL response. → One complete settlement or none, no unverified successor, no repeat push. Later `revise` preserves published work. | U2 + R2 Git/PostgreSQL |
+| [TC-03](thread-continuity.md#tc-03) | Deliver an assigned service or sandbox push report after the parent exits; replay with matching `on.push`. → Parent correlation, actual actor retained, zero trigger starts. Ordinary matching human push still starts once. | U2 + R2 Git |
+| [TC-04](thread-continuity.md#tc-04) | Crash after push, lose success proof. → Reader sees C1, writer sees drift. Move observed tip or revoke repairer → no adoption/reset. Repair and replay → one human adoption or one rotation retaining divergent work, no approval. | R2 Git/PostgreSQL |
+| [TC-05](thread-continuity.md#tc-05) | Revise C1 twice, publish C2, pass stale C1 with base override, try reader decision. → One C1 note, no C2 inheritance or authorization. Prove [GIT-01](09-userland.md#git-01); hold a sibling active through delivery → no early close. | U2 + R2 Git |
+| [TC-05](thread-continuity.md#tc-05) | A command named `test` succeeds without a check declaration. → No passing evidence. With a declared earlier producer output, attribute to C2, not input C1. Defer C1 delivery behind a sibling, adopt C2 or rotate ref, then drain sibling. → Old delivery cannot close repaired work. | U2 + R1 PostgreSQL |
+| [TC-01 through TC-05](thread-continuity.md) | Replay [Alice → Bob](fixtures/thread-continuity/journey.json) across restart, reverse producers, inject [conflicts](fixtures/thread-continuity/conflicts.json) and [drift](fixtures/thread-continuity/repairs.json), deliver and reopen. → Both clients agree; standalone, trigger and generic runs still work. | A1 live companion, Git, PostgreSQL, two harnesses |
 
 ## 4. Evidence and gate validity
 

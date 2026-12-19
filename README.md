@@ -175,6 +175,17 @@ execution execution-a917c44ec73787377abaf074c6b6b61f succeeded
 The [quickstart](docs/runbooks/quickstart.md) continues with approvals, tasks,
 sign-in, Git and MCP.
 
+### Continue a teammate's change
+
+With [coding defaults](examples/sdlc/README.md) configured, Alice can run
+`kodema thread run --intent build --title 'Empty cart' --instruction 'Handle empty carts'`.
+Bob opens the returned thread with `kodema thread show "$T"` and runs
+`kodema thread build "$T" 'Add the regression test' --pipeline "$SECOND_BUILD"`.
+The one-shot pipeline selects another authorized producer. Bob starts from the
+published commit with matching feedback, even if a verifier succeeded later.
+No one needs Alice's workspace, provider session or credentials. A protected
+merge still requires review of the new candidate.
+
 ### Connect your AI harness as PM & Orchestrator (zero local app builds)
 
 The fastest way to build software with Kodema is to use your everyday AI harness

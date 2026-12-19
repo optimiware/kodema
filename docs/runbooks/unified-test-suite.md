@@ -75,9 +75,9 @@ reads a credential, so time spent queued is never measured.
 
 `test/e2e` reads only an installation descriptor, so the same proofs run on
 `kodema serve --profile test` under Podman and on a Kubernetes installation.
-The suite selects `^TestE2E_(AC|Parity$|InstallationAccess$)`: the 24 tests of
+The suite selects `^TestE2E_(AC|Parity$|InstallationAccess$)`: the 26 tests of
 `suite.PortableE2ETests`. `TestReleaseSmoke` is left out because the AC04, AC05,
-AC14, AC17 and AC18 tests run its five scenarios.
+AC14, AC17 and AC18 tests run its original five scenarios. AC22 runs the service-first journey; full smoke also reverses the producer order.
 
 Rules a new e2e test must follow (`TestPortableE2ESelectionMatchesThePackage`
 enforces them):
@@ -88,7 +88,7 @@ enforces them):
   `smokeRequireNoExecutionWithActions`.
 - A test that must assert on project-wide state omits `e2eParallel` and is
   listed in `suite.SerialE2ETests`. Go runs such tests alone, before any
-  parallel test starts. `TestE2E_Parity` is the only one: it compares the page
+  parallel test starts. AC22 replaces and restores project coding defaults. `TestE2E_Parity` compares the page
   after the project's event tail across the REST, MCP and CLI edges.
 - A test that advances a protected ref gets its repository from
   `requireProtectedRepository`. Scenarios spread over the installation's
@@ -99,7 +99,7 @@ enforces them):
 ### Podman
 
 With `--installation` the proofs run against that installation; export the
-four persona token files and `Q01_NATS_URL` yourself, because that lane runs
+five persona token files (including `Q01_BOB_TOKEN_FILE`) and `Q01_NATS_URL` yourself, because that lane runs
 `go test` directly. Without it,
 the lane installs a disposable one through `deploy/podman/smoke.sh`, runs the
 proofs through the verifying wrapper (a removed or skipped proof fails the
@@ -157,12 +157,21 @@ Without root, lower the pressure instead: `KODEMA_KIND_SLOTS=1` and
 
 ## Stage
 
+Before the portable proofs, provision a separate OAuthSonas persona `bob`
+and grant that identity the project Engineer role alongside `engineer`.
+The four baseline memberships alone do not cover AC22. Set `Q01_SUBJECT_BOB`
+if the OIDC subject differs from `bob`; a supplied descriptor must include
+that subject under `oauthsonas.personas.bob`. Build the [desktop SDK and
+prepare the protected repository](continuity-fixtures.md). For a loopback
+port-forward use the API certificate's DNS name as `Q01_TLS_SERVER_NAME`;
+the CLI and desktop SDK both verify the installation CA and server name.
+
 `scripts/test-suite --target=stage` is one stage session:
 
 1. It holds the host-wide stage lock (`KODEMA_STAGE_LOCK`, default `scw-stage`)
    for the whole run.
 2. `test/e2e/internal/harness/run-stage.sh` opens the port-forwards, acquires
-   the four persona token files, describes the installation, and removes all of
+   the five persona token files, describes the installation, and removes all of
    it on exit. Its inputs apply unchanged; without `--installation` or
    `Q01_INSTALLATION_FILE` the descriptor is generated (`Q01_STAGE_DESCRIPTOR=1`).
 3. The orchestrator runs the two waves and refreshes the token files every five

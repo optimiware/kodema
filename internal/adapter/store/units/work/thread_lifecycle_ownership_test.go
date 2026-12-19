@@ -452,6 +452,13 @@ func TestThreadCancel_RefusesUncoveredNonterminalExecution(t *testing.T) {
 		ExpectedExecutionVersion: readerPre.Version,
 		Commit:                   readerCommit,
 	}}
+	foreign := cancelUnit
+	foreign.AdditionalCancels = append(foreign.AdditionalCancels, thread.ExecutionCancel{ExecutionID: "unrelated"})
+	if _, err := f.thread.Cancel(ctx, foreign); err == nil {
+		t.Fatal("accepted an additional cancellation outside the thread")
+	} else if class, _ := fault.ClassOf(err); class != fault.VersionConflict {
+		t.Fatalf("unrelated cancellation: %v", err)
+	}
 	if _, err := f.thread.Cancel(ctx, cancelUnit); err != nil {
 		t.Fatalf("Cancel with all nonterminal executions: %v", err)
 	}

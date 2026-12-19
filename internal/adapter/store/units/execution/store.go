@@ -13,6 +13,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/fault"
@@ -22,8 +23,9 @@ import (
 // Store is the execution and request store adapter. It maps complete commit
 // units to exactly one store.Unit and reads only through the scoped seams.
 type Store struct {
-	executor store.Executor
-	scanner  store.Scanner
+	executor  store.Executor
+	scanner   store.Scanner
+	publisher thread.Publisher
 }
 
 var (
@@ -181,6 +183,10 @@ func aggregateFromRowWithAdmitted(ctx context.Context, source aggregateSource, r
 	if err != nil {
 		return engine.Execution{}, snapshotdoc.Admitted{}, nil, err
 	}
+	coding := admitted.Snapshot.WorkOrder.IsCoding()
+	if coding && row.Values["thread_id"] != string(admitted.Snapshot.ThreadID) {
+		return engine.Execution{}, snapshotdoc.Admitted{}, nil, fault.New(fault.InternalFailure, "execution thread differs from coding admission")
+	}
 	snapshot, err := definitionSnapshot(admitted)
 	if err != nil {
 		return engine.Execution{}, snapshotdoc.Admitted{}, nil, err
@@ -189,9 +195,22 @@ func aggregateFromRowWithAdmitted(ctx context.Context, source aggregateSource, r
 	if err != nil {
 		return engine.Execution{}, snapshotdoc.Admitted{}, nil, err
 	}
+	// Pipeline returns a deep copy. Each runtime action owns its declaration.
 	actions, current, assignments, err := actionsOf(ctx, source, id.ExecutionID(executionID), snapshot.Pipeline().Actions, id.WorkspaceID(workspace))
 	if err != nil {
 		return engine.Execution{}, snapshotdoc.Admitted{}, nil, err
+	}
+	// A missing successor must not turn producer success into terminal
+	// success. Both inspection and runtime recovery use this ordered read.
+	if coding {
+		if len(actions) != len(admitted.Actions) {
+			return engine.Execution{}, snapshotdoc.Admitted{}, nil, fault.New(fault.InternalFailure, "incomplete coding execution action set")
+		}
+		for i, action := range actions {
+			if action.Index != i {
+				return engine.Execution{}, snapshotdoc.Admitted{}, nil, fault.New(fault.InternalFailure, "coding execution actions are not contiguous")
+			}
+		}
 	}
 	cleanup, err := cleanupOf(ctx, source, id.ExecutionID(executionID))
 	if err != nil {
@@ -240,6 +259,9 @@ func actionsOf(ctx context.Context, source aggregateSource, executionID id.Execu
 			}
 			if !assignment.Valid() {
 				return nil, 0, nil, fault.New(fault.InternalFailure, "request action has no readable assignment")
+			}
+			if assignment.String() != action.Request.Definition.Assignment {
+				return nil, 0, nil, fault.New(fault.InternalFailure, "request assignment differs from admitted action")
 			}
 			assignments[action.ID] = assignment
 		}
@@ -350,7 +372,7 @@ func decodeAction(values map[string]any, definitions []definition.Action, worksp
 	switch action.Kind {
 	case definition.ActionKindContainer:
 		container := &engine.ContainerAction{
-			Definition:  cloneContainer(admitted.Container),
+			Definition:  *admitted.Container,
 			WorkloadID:  id.WorkloadID(workloadID),
 			WorkspaceID: workspace,
 		}
@@ -369,7 +391,7 @@ func decodeAction(values map[string]any, definitions []definition.Action, worksp
 		}
 		action.Container = container
 	case definition.ActionKindRequest:
-		requestAction := &engine.RequestAction{Definition: cloneRequest(admitted.Request)}
+		requestAction := &engine.RequestAction{Definition: *admitted.Request}
 		var subject definition.Subject
 		if err := decodeJSON(values["request_subject"], &subject); err != nil {
 			return engine.Action{}, err
@@ -419,37 +441,6 @@ func decodeAction(values map[string]any, definitions []definition.Action, worksp
 		return engine.Action{}, fault.New(fault.InternalFailure, fmt.Sprintf("action %q has unknown kind %q", actionIDText, kind))
 	}
 	return action, nil
-}
-
-func cloneContainer(value *definition.Container) definition.Container {
-	if value == nil {
-		return definition.Container{}
-	}
-	clone := *value
-	clone.Commands = append([]string(nil), value.Commands...)
-	clone.Env = append([]definition.EnvVar(nil), value.Env...)
-	clone.Secrets = append([]id.SecretName(nil), value.Secrets...)
-	clone.Outputs = append([]id.OutputKey(nil), value.Outputs...)
-	clone.Caches = append([]string(nil), value.Caches...)
-	clone.Scripts = append([]definition.ScriptMount(nil), value.Scripts...)
-	if value.Resources != nil {
-		resources := *value.Resources
-		clone.Resources = &resources
-	}
-	if value.Budget != nil {
-		budget := *value.Budget
-		clone.Budget = &budget
-	}
-	return clone
-}
-
-func cloneRequest(value *definition.Request) definition.Request {
-	if value == nil {
-		return definition.Request{}
-	}
-	clone := *value
-	clone.Outputs = append([]id.OutputKey(nil), value.Outputs...)
-	return clone
 }
 
 // cleanupOf reads the durable cleanup row. A missing row means no cleanup is owed.
@@ -514,7 +505,25 @@ func (s *Store) Inspect(ctx context.Context, scope tenancy.Scope, executionID id
 	if err != nil {
 		return execution.View{}, err
 	}
-	return view(scope, row, aggregate, admitted, assignments, decisionIDs)
+	result, err := view(scope, row, aggregate, admitted, assignments, decisionIDs)
+	if err != nil || !result.WorkOrder.IsCoding() {
+		return result, err
+	}
+	facts, err := s.projectFacts(ctx, scope, aggregate, admitted, decisionIDs, result.CreatedAt)
+	if err != nil {
+		return execution.View{}, err
+	}
+	reasons, err := s.staleness(ctx, scope, row, facts)
+	if err != nil {
+		return execution.View{}, err
+	}
+	for i, a := range result.Actions {
+		if fact, ok := reasons[a.ID]; ok {
+			result.Actions[i].ReviewStaleness = &fact.Check.StaleReason
+			result.Actions[i].ReviewPin = &fact.Pin
+		}
+	}
+	return result, nil
 }
 
 // approvalDecisionIDs reads any persisted immutable approval decision IDs for
@@ -663,20 +672,10 @@ func view(scope tenancy.Scope, row store.Row, aggregate engine.Execution, admitt
 		v := *admitted.Snapshot.WritesWorkRef
 		writesWorkRef = &v
 	}
-	var workOrder *pipeline.WorkOrder
-	if admitted.Snapshot.WorkOrder != nil {
-		cp := *admitted.Snapshot.WorkOrder
-		if len(cp.Metadata) > 0 {
-			meta := make(map[string]string, len(cp.Metadata))
-			for k, v := range cp.Metadata {
-				meta[k] = v
-			}
-			cp.Metadata = meta
-		}
-		if len(cp.References) > 0 {
-			cp.References = append([]string(nil), cp.References...)
-		}
-		workOrder = &cp
+	var completesThread *bool
+	if admitted.Snapshot.ThreadID != "" {
+		effective := admitted.Snapshot.CompletesThreadOnSuccess()
+		completesThread = &effective
 	}
 	projection := execution.View{
 		Owner:         scope,
@@ -688,13 +687,16 @@ func view(scope tenancy.Scope, row store.Row, aggregate engine.Execution, admitt
 		Trigger:       triggerView,
 		CreatedAt:     createdAt,
 		WritesWorkRef: writesWorkRef,
-		WorkOrder:     workOrder,
+		WorkOrder:     pipeline.CloneWorkOrder(admitted.Snapshot.WorkOrder),
 		State:         aggregate.State,
 		Version:       aggregate.Version,
 		CurrentAction: aggregate.CurrentAction,
 		WorkspaceID:   aggregate.WorkspaceID,
 		Cleanup:       aggregate.Cleanup,
 		Failure:       aggregate.Failure,
+
+		InputBindings:   maps.Clone(admitted.Snapshot.InputBindings),
+		CompletesThread: completesThread,
 	}
 	if aggregate.Snapshot != nil && projection.ThreadID == "" {
 		projection.ThreadID = aggregate.Snapshot.ThreadID()
@@ -702,6 +704,8 @@ func view(scope tenancy.Scope, row store.Row, aggregate engine.Execution, admitt
 	projection.Actions = make([]execution.ActionView, 0, len(aggregate.Actions))
 	for _, action := range aggregate.Actions {
 		actionView := execution.ActionView{
+			RevisionDeclarations: admitted.Actions[action.Index].RevisionDeclarations.Clone(),
+
 			ID:               action.ID,
 			Index:            action.Index,
 			Name:             action.Name,

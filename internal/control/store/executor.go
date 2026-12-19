@@ -141,35 +141,28 @@ func ValidateWrite(write Write) error {
 	if write.Insert && write.Delete {
 		return fault.New(fault.InvalidInput, "a write cannot be both an insert and a delete")
 	}
+	if err := validateCodingWrite(write); err != nil {
+		return err
+	}
+	// A complete coding-defaults replacement uses only its own CAS. Rename
+	// continues to compare and increment the ordinary project version.
+	if write.coding && write.Table == "projects" {
+		hasVersion = false
+	}
 	if write.Table == KVObjectsTable && !write.Insert {
 		return fault.New(fault.InvalidInput, "kv_objects is write-once immutable and does not allow updates or deletes")
 	}
-	if write.Delete {
-		if len(write.Values) > 0 {
-			return fault.New(fault.InvalidInput, "a delete cannot carry value columns")
-		}
-		switch {
-		case hasVersion && write.ExpectVersion == 0:
-			return fault.New(fault.InvalidInput, fmt.Sprintf("a delete from %q must carry its expected version", write.Table))
-		case !hasVersion && write.ExpectVersion != 0:
-			return fault.New(fault.InvalidInput, fmt.Sprintf("table %q has no version column", write.Table))
-		case !hasVersion && len(write.Expect) == 0:
-			return fault.New(fault.InvalidInput, fmt.Sprintf("a delete from %q must carry an explicit expected-column guard", write.Table))
-		}
-	}
-	if write.Insert && write.ExpectVersion != 0 {
+	switch {
+	case write.Delete && len(write.Values) > 0:
+		return fault.New(fault.InvalidInput, "a delete cannot carry value columns")
+	case write.Insert && write.ExpectVersion != 0:
 		return fault.New(fault.InvalidInput, "an insert cannot carry an expected version")
-	}
-	if !write.Insert && !write.Delete {
-		switch {
-		case hasVersion && write.ExpectVersion == 0:
-			return fault.New(fault.InvalidInput, fmt.Sprintf("an update to %q must carry its expected version", write.Table))
-		case !hasVersion && write.ExpectVersion != 0:
-			return fault.New(fault.InvalidInput, fmt.Sprintf("table %q has no version column", write.Table))
-		}
-		if write.Table == "threads" && len(write.Expect) == 0 {
-			return fault.New(fault.InvalidInput, "a task update must carry an explicit expected-column guard")
-		}
+	case !write.Insert && hasVersion && write.ExpectVersion == 0:
+		return fault.New(fault.InvalidInput, fmt.Sprintf("a mutation of %q must carry its expected version", write.Table))
+	case !hasVersion && write.ExpectVersion != 0:
+		return fault.New(fault.InvalidInput, fmt.Sprintf("table %q has no version column", write.Table))
+	case !write.Insert && !hasVersion && (write.Delete || write.Table == "threads") && len(write.Expect) == 0:
+		return fault.New(fault.InvalidInput, fmt.Sprintf("a mutation of %q must carry an explicit expected-column guard", write.Table))
 	}
 	if write.Table == "events" {
 		return validateEventPublishWrite(write)
@@ -326,6 +319,14 @@ type Lock struct {
 	ExpectVersion uint64
 	Expect        map[string]any
 	TenantWide    bool
+	// ExpectBindingCount is a positive cardinality guard on one locked
+	// project or resource. Together with the observed binding row locks it
+	// detects a newly inserted competing binding after selection. Zero omits it.
+	ExpectBindingCount int `json:"expect_binding_count,omitempty"`
+	// ReferenceOnly guards a service or resource observation against edits
+	// and deletion while permitting new foreign keys to reference its ID.
+	// A binding-count parent always requires the stronger insertion fence.
+	ReferenceOnly bool `json:"reference_only,omitempty"`
 	// Deadline asserts that the named timestamp column of the locked row is
 	// strictly after the transaction clock. A nil guard performs no deadline
 	// check; a failed guard is deadline_expired.
@@ -336,6 +337,14 @@ type Lock struct {
 	// AbsenceKeyColumns order. A nullable column such as a tenant-wide
 	// project_id is carried as an explicit nil, never omitted.
 	Key map[string]any `json:"key,omitempty"`
+}
+
+func (lock Lock) ValidateBindingCount(scope tenancy.Scope) error {
+	if lock.ExpectBindingCount != 0 && (lock.ExpectBindingCount < 0 || !scope.ProjectScoped() ||
+		lock.Table != "projects" && lock.Table != "resources" || len(lock.IDs) != 1 || lock.TenantWide || lock.ExpectAbsent) {
+		return fault.New(fault.InvalidInput, "binding count requires one scoped project or resource lock")
+	}
+	return nil
 }
 
 // HasAbsenceGuard reports whether the unit carries at least one absence guard.
@@ -379,6 +388,9 @@ type Write struct {
 	// strictly after the transaction clock before the write applies. A nil guard
 	// performs no deadline check; a failed guard is deadline_expired.
 	Deadline *DeadlineGuard
+	// Only the narrow continuity builders may supply authoritative columns.
+	// This is a shape restriction, not a grant of caller authority.
+	coding bool
 }
 
 // Row is one scoped row read through the seam. Values holds the adapter-decoded
