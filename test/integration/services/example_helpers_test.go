@@ -35,6 +35,9 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/dlclark/regexp2/v2"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/pipeline"
@@ -510,10 +513,17 @@ func exampleCollectSchemaViolations(schema map[string]any, value any, path strin
 			*violations = append(*violations, fmt.Sprintf("%s is %d bytes; at most %d are allowed", path, len(typed), maximum))
 		}
 		if pattern, ok := schema["pattern"].(string); ok {
-			compiled, err := regexp.Compile(pattern)
+			// JSON Schema patterns use ECMAScript, including lookaheads that
+			// Go's regexp does not support. Bound the backtracking matcher.
+			compiled, err := regexp2.Compile(pattern, regexp2.ECMAScript|regexp2.Unicode)
 			if err != nil {
 				*violations = append(*violations, fmt.Sprintf("%s has an uncompilable pattern %q: %v", path, pattern, err))
-			} else if !compiled.MatchString(typed) {
+				return
+			}
+			compiled.MatchTimeout = time.Second
+			if matched, err := compiled.MatchString(typed); err != nil {
+				*violations = append(*violations, fmt.Sprintf("%s failed to evaluate pattern %q: %v", path, pattern, err))
+			} else if !matched {
 				*violations = append(*violations, fmt.Sprintf("%s = %q does not match %q", path, typed, pattern))
 			}
 		}

@@ -14,11 +14,54 @@ package services
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/test/support/factory"
 )
+
+func TestExampleSchemaPatterns(t *testing.T) {
+	const operation = "project.coding_defaults.set"
+	raw, err := api.OperationInputSchema(operation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := exampleInputSchema(t, api.MCPTool{InputSchema: raw}, operation)
+	for _, tc := range []struct {
+		ref   string
+		valid bool
+	}{
+		{"refs/heads/main", true},
+		{"refs/heads/workbench/release-1.2", true},
+		{"refs/heads/HEAD", false},
+		{"refs/heads/internal/main", false},
+		{"refs/heads/work/task", false},
+		{"refs/heads/topic..name", false},
+		{"refs/heads/topic.lock/main", false},
+		{"refs/tags/main", false},
+	} {
+		value := map[string]any{
+			"project_id": "prj-1",
+			"coding_defaults": map[string]any{
+				"default_coding_pipeline_id": "service",
+				"default_target_ref":         tc.ref,
+			},
+		}
+		got := exampleSchemaViolations(input, value, operation+".input")
+		if tc.valid {
+			if len(got) != 0 {
+				t.Errorf("%q: unexpected violations: %v", tc.ref, got)
+			}
+		} else if len(got) != 1 || !strings.Contains(got[0], `default_target_ref = "`+tc.ref+`" does not match`) {
+			t.Errorf("%q: want a target ref pattern mismatch, got %v", tc.ref, got)
+		}
+	}
+	got := exampleSchemaViolations(map[string]any{"pattern": "["}, "value", "field")
+	if len(got) != 1 || !strings.Contains(got[0], "uncompilable pattern") {
+		t.Errorf("want an invalid pattern violation, got %v", got)
+	}
+}
 
 // TestExamplesMatchServedSchema validates every shipped and documented example
 // against the live catalog and the served codecs.
