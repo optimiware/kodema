@@ -7,7 +7,6 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
-	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
 	shellrequest "github.com/optimiware/kodema/internal/control/request"
@@ -150,7 +149,7 @@ func splitWorkRepository(req *api.VerifyRequest) (string, error) {
 	path := values["work_repository"]
 	thread, ok := strings.CutPrefix(values["ref"], "refs/heads/work/")
 	_, old := values["expected_base"]
-	if !ok || !id.Valid(thread) || !coding.ValidRepository(path) || req.WorkAttempt != nil ||
+	if !ok || !id.Valid(thread) || !api.ValidRepositoryName(path) || req.WorkAttempt != nil ||
 		req.Operation != "git.ref.update" || values["operation"] != req.Operation || values["resource"] != req.ResourceID ||
 		!old || values["candidate"] == "" || len(values) != 6 || len(req.Subject.Fields) != 6 {
 		return "", fault.New(fault.InvalidInput, "invalid work repository context")

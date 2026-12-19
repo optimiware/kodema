@@ -38,6 +38,11 @@ func TestOrdinaryWorkPathIsServiceContextOnly(t *testing.T) {
 	if len(v.attempts) != 1 || v.attempts[0].WorkRepository != "shop/cart" || len(v.attempts[0].Subject.Fields) != 5 {
 		t.Fatal("path entered effect subject or lost during routing")
 	}
+	admin := path
+	admin.Value = "admin"
+	if err := invoke(append(fields, admin)); err != nil || len(v.attempts) != 2 || v.attempts[1].WorkRepository != "admin" || v.attempts[1].WorkAttempt != nil {
+		t.Fatalf("ordinary admin branch did not reach normal verification: %v", err)
+	}
 	for _, extra := range [][]api.SubjectField{
 		{path, path}, {{Name: path.Name, Kind: "number", Value: "1"}}, {{Name: path.Name, Kind: "string", Value: "../outside"}},
 	} {
@@ -46,7 +51,7 @@ func TestOrdinaryWorkPathIsServiceContextOnly(t *testing.T) {
 		}
 	}
 	fields[2].Value = "refs/heads/main"
-	if err := invoke(append(fields, path)); err == nil || len(v.attempts) != 1 {
+	if err := invoke(append(fields, path)); err == nil || len(v.attempts) != 2 {
 		t.Fatal("path accepted on protected target")
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/adapter/store/units/workpush"
 	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/event"
@@ -149,8 +150,8 @@ func (adapter *RecordAdapter) guardWork(ctx context.Context, unit *verify.Record
 			// distinct physical repository permits the legacy path.
 			path := unit.WorkRepository
 			owner, _ := row.Values["repository"].(string)
-			if !coding.ValidRepository(path) || !coding.ValidRepository(owner) || owner == path ||
-				row.Values["tenant_id"] != string(unit.Owner.TenantID) || row.Values["repository_resource_id"] == string(r.ResourceID) {
+			if !api.ValidRepositoryName(path) || !coding.ValidRepository(owner) || owner == path ||
+				row.Values["tenant_id"] != string(unit.Owner.TenantID) {
 				return nil, fault.New(fault.Forbidden, "managed ref requires work attempt")
 			}
 			binding, err := adapter.executor.Read(ctx, unit.Owner, "resource_bindings", string(r.BindingID))
@@ -164,11 +165,15 @@ func (adapter *RecordAdapter) guardWork(ctx context.Context, unit *verify.Record
 				json.Unmarshal(data, &meta) != nil || meta["repository"] != path {
 				return nil, fault.New(fault.Forbidden, "repository path not confirmed")
 			}
-			lock, err := store.CodingBindingLock(binding)
-			if err != nil {
-				return nil, err
+			// This is an ordinary (possibly admin) binding, not a new coding
+			// selection. Pin its identity and path even across ID reuse.
+			version, err := intValue(binding, "version")
+			created, createdErr := timeValue(binding, "created_at")
+			if err != nil || version <= 0 || createdErr != nil || created.IsZero() {
+				return nil, fault.New(fault.Forbidden, "invalid repository binding")
 			}
-			return []store.Lock{lock}, nil
+			return []store.Lock{{Table: "resource_bindings", IDs: []string{string(r.BindingID)}, ExpectVersion: uint64(version),
+				Expect: map[string]any{"resource_id": string(r.ResourceID), "service_id": string(r.CallingService), "metadata": data, "created_at": created}}}, nil
 		}
 		if row.Values["project_id"] != string(unit.Owner.ProjectID) {
 			return nil, nil

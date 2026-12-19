@@ -135,12 +135,13 @@ func managedReceive(t *testing.T, mode string) {
 		{Name: "operation", Kind: "string", Value: "git.ref.update"}, {Name: "resource", Kind: "string", Value: "resource-1"},
 		{Name: "ref", Kind: "string", Value: ref}, {Name: "expected_base", Kind: "string", Value: old}, {Name: "candidate", Kind: "string", Value: candidate}}}
 	n := 0
+	servedPath := ""
 	check := func(principal identity.Principal, locator *api.WorkAttempt) (verify.Record, error) {
 		v, err := verify.New(verify.Config{Principals: platformPrincipals{principal}, Bindings: bindings, Records: records, Evidence: evidence, Clock: platformClock{},
 			NewID: func() (verify.VerificationID, error) { n++; return verify.VerificationID(fmt.Sprintf("v%d", n)), nil }})
 		must(err)
 		return v.Verify(ctx, verify.Attempt{Scope: scope, Service: platformService(), Credential: "token", ResourceID: "resource-1", Operation: "git.ref.update",
-			Subject: subject, ActionID: action, WorkAttempt: locator})
+			Subject: subject, ActionID: action, WorkAttempt: locator, WorkRepository: servedPath})
 	}
 	if _, err := check(actor, nil); err == nil {
 		t.Fatal("unbound receive")
@@ -295,6 +296,26 @@ func managedReceive(t *testing.T, mode string) {
 	q.Lease.WorkAttempt.ExpectedActionVersion = 0
 	if got, ok, err := evidence.RecoverStagedWorkUpdate(ctx, q, 4); err != nil || !ok || got != proof {
 		t.Fatalf("lost original attempt: %+v %v", got, err)
+	}
+	if mode == "service" {
+		// A deleted/replaced binding may reuse the resource ID. Only an
+		// independently verified different physical path is ordinary.
+		sql(`UPDATE resource_bindings SET metadata='{"repository":"shop/replacement"}', version=2 WHERE id='binding-1'`)
+		for _, path := range []string{"", "shop/cart", "shop/unbound"} {
+			servedPath = path
+			if _, err := check(actor, nil); err == nil {
+				t.Fatalf("unproven distinct path %q", path)
+			}
+		}
+		servedPath = "shop/replacement"
+		if _, err := check(actor, nil); err != nil {
+			t.Fatalf("ordinary replacement repository: %v", err)
+		}
+		hooked.hook = func() { sql(`UPDATE resource_bindings SET metadata='{"repository":"shop/cart"}' WHERE id='binding-1'`) }
+		if _, err := check(actor, nil); err == nil {
+			t.Fatal("accepted path changed before commit")
+		}
+		hooked.hook = nil
 	}
 }
 

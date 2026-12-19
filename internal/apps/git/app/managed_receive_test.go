@@ -74,7 +74,17 @@ func (v *managedVerifier) Report(ctx context.Context, req api.ReportRequest) (ap
 	return v.httpShellVerifier.Report(ctx, req)
 }
 
-func (v *managedVerifier) Verify(_ context.Context, req api.VerifyRequest) (api.VerifyResponse, error) {
+func (v *managedVerifier) VerifyWorkPath(ctx context.Context, req api.VerifyRequest, path string) (api.VerifyResponse, error) {
+	if path != "admin" || req.ResourceID != "res-admin" || len(req.Subject.Fields) != 5 {
+		return api.VerifyResponse{}, git.ErrResourceMismatch
+	}
+	return v.httpShellVerifier.Verify(ctx, req)
+}
+
+func (v *managedVerifier) Verify(ctx context.Context, req api.VerifyRequest) (api.VerifyResponse, error) {
+	if req.ResourceID == "res-admin" && req.Operation == "git.read" {
+		return v.httpShellVerifier.Verify(ctx, req)
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.nextID++
@@ -246,4 +256,15 @@ func TestManagedNativeReceive(t *testing.T) {
 	if err := s.settled(t.Context(), "shop/web", ref); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("ordinary-admin-policy", func(t *testing.T) {
+		admin := t.TempDir()
+		mustHTTPGit(t, "", "admin-token", "clone", "-q", http.URL+"/admin", admin)
+		mustHTTPGit(t, admin, "admin-token", "push", "origin", "HEAD:"+ref)
+		if _, err := runHTTPGit(t, admin, "exec-1-token", "push", "origin", "HEAD:refs/heads/work/another"); err == nil {
+			t.Fatal("ordinary work ref bypassed admin policy")
+		}
+		if _, err := runHTTPGit(t, admin, "admin-token", "push", "-o", "kodema.work=parent:a:2", "origin", "HEAD:refs/heads/work/managed"); err == nil {
+			t.Fatal("managed receive accepted on admin")
+		}
+	})
 }
