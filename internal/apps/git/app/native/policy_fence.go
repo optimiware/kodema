@@ -70,14 +70,31 @@ func PolicyFenced(tenant string) bool {
 	return err != nil || len(entries) > 0
 }
 
-func acquirePolicyMutationLock(ctx context.Context, tenant string) (func(), error) {
-	release, err := acquireProvisionLock(ctx, tenant)
+func acquireProvisionLock(ctx context.Context, tenant string) (func(), error) {
+	file, err := acquireProvisionFile(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = file.Close() }, nil
+}
+
+func acquirePolicyMutationLock(ctx context.Context, tenant string) (*os.File, error) {
+	file, err := acquireProvisionFile(ctx, tenant)
 	if err != nil {
 		return nil, err
 	}
 	if PolicyFenced(tenant) {
-		release()
+		_ = file.Close()
 		return nil, fault.New(fault.DependencyUnavailable, "Git policy is fenced by a repair")
 	}
-	return release, nil
+	return file, nil
+}
+
+type policyUpdateLockKey struct{}
+
+// PolicyUpdateLock is borrowed by the app executor only for the trusted
+// policy CAS. Its duplicate must outlive a lost provisioner until Git exits.
+func PolicyUpdateLock(ctx context.Context) *os.File {
+	file, _ := ctx.Value(policyUpdateLockKey{}).(*os.File)
+	return file
 }

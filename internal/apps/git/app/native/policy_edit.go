@@ -111,11 +111,11 @@ func GrantRepositoryPolicy(ctx context.Context, config PolicyGrantConfig) (Polic
 	if err := validateRepositoryProvisionAdmin(ctx, adminRepositoryPath, config.Executor); err != nil {
 		return PolicyGrantResult{}, err
 	}
-	release, err := acquirePolicyMutationLock(ctx, tenantDirectory)
+	lock, err := acquirePolicyMutationLock(ctx, tenantDirectory)
 	if err != nil {
 		return PolicyGrantResult{}, fmt.Errorf("lock tenant policy mutation: %w", err)
 	}
-	defer release()
+	defer lock.Close()
 
 	if err := validateRepositoryProvisionAdmin(ctx, adminRepositoryPath, config.Executor); err != nil {
 		return PolicyGrantResult{}, err
@@ -161,7 +161,7 @@ func GrantRepositoryPolicy(ctx context.Context, config PolicyGrantConfig) (Polic
 	if refs == "" {
 		commitMsg = fmt.Sprintf("grant %s %s on %s", perm, principal, repository)
 	}
-	commit, err := committedPolicy.installCommittedPolicyWithMessage(ctx, parent, candidate, commitMsg)
+	commit, err := committedPolicy.installCommittedPolicyWithMessage(ctx, lock, parent, candidate, commitMsg)
 	if err != nil {
 		return PolicyGrantResult{}, err
 	}
@@ -220,11 +220,11 @@ func ProtectRepositoryPolicy(ctx context.Context, config PolicyProtectConfig) (P
 	if err := validateRepositoryProvisionAdmin(ctx, adminRepositoryPath, config.Executor); err != nil {
 		return PolicyProtectResult{}, err
 	}
-	release, err := acquirePolicyMutationLock(ctx, tenantDirectory)
+	lock, err := acquirePolicyMutationLock(ctx, tenantDirectory)
 	if err != nil {
 		return PolicyProtectResult{}, fmt.Errorf("lock tenant policy mutation: %w", err)
 	}
-	defer release()
+	defer lock.Close()
 
 	if err := validateRepositoryProvisionAdmin(ctx, adminRepositoryPath, config.Executor); err != nil {
 		return PolicyProtectResult{}, err
@@ -267,7 +267,7 @@ func ProtectRepositoryPolicy(ctx context.Context, config PolicyProtectConfig) (P
 		}, nil
 	}
 	commitMsg := fmt.Sprintf("protect refs/heads/%s on %s (reviewer=%s)", branch, repository, reviewer)
-	commit, err := committedPolicy.installCommittedPolicyWithMessage(ctx, parent, candidate, commitMsg)
+	commit, err := committedPolicy.installCommittedPolicyWithMessage(ctx, lock, parent, candidate, commitMsg)
 	if err != nil {
 		return PolicyProtectResult{}, err
 	}

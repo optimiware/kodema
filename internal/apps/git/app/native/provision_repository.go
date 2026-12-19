@@ -357,11 +357,11 @@ func ProvisionRepository(ctx context.Context, config RepositoryProvisionConfig) 
 	if !info.IsDir() {
 		return RepositoryProvisionResult{}, fmt.Errorf("%w: tenant directory %q is not a directory", ErrRepositoryProvisionContainment, tenantDirectory)
 	}
-	release, err := acquirePolicyMutationLock(ctx, tenantDirectory)
+	lock, err := acquirePolicyMutationLock(ctx, tenantDirectory)
 	if err != nil {
 		return RepositoryProvisionResult{}, fmt.Errorf("lock tenant repository provisioning: %w", err)
 	}
-	defer release()
+	defer lock.Close()
 
 	// Recheck the trusted policy under the lock: an accepted admin push may
 	// have landed while this attempt waited.
@@ -432,7 +432,7 @@ func ProvisionRepository(ctx context.Context, config RepositoryProvisionConfig) 
 		}, nil
 	}
 	candidate := appendRepositoryPolicyWithResourceBranchAndPreset(accepted, repository, config.ResourceID, defaultBranch, preset)
-	if _, err := policy.installCommittedPolicy(ctx, parent, candidate, repository); err != nil {
+	if _, err := policy.installCommittedPolicyWithMessage(ctx, lock, parent, candidate, repositoryPolicyCommitMessage(repository)); err != nil {
 		return RepositoryProvisionResult{
 			RepositoryPath: repositoryPath,
 			Repository:     repository,
@@ -924,15 +924,11 @@ func appendRepositoryPolicyWithResourceBranchAndPreset(accepted []byte, reposito
 	return []byte(builder.String())
 }
 
-// installCommittedPolicy writes the candidate policy as one commit whose parent
+// installCommittedPolicyWithMessage writes the candidate policy as one commit whose parent
 // is the accepted commit and moves the trusted ref with a compare-and-swap. It
 // uses the same bounded plumbing and explicit service identity tenant
 // provisioning uses, and proves the committed blob before reporting success.
-func (policy *CommittedPolicy) installCommittedPolicy(ctx context.Context, parent string, candidate []byte, repository string) (string, error) {
-	return policy.installCommittedPolicyWithMessage(ctx, parent, candidate, repositoryPolicyCommitMessage(repository))
-}
-
-func (policy *CommittedPolicy) installCommittedPolicyWithMessage(ctx context.Context, parent string, candidate []byte, message string) (string, error) {
+func (policy *CommittedPolicy) installCommittedPolicyWithMessage(ctx context.Context, lock *os.File, parent string, candidate []byte, message string) (string, error) {
 	// The candidate is checked before anything becomes durable, and in
 	// particular before the trusted ref moves: a policy that is too large or
 	// does not parse, or that would lock the admin role out of its own policy
@@ -1002,7 +998,10 @@ func (policy *CommittedPolicy) installCommittedPolicyWithMessage(ctx context.Con
 	if !validPolicyCommit(commit) {
 		return "", fmt.Errorf("repository policy commit id %q is not an object id", commit)
 	}
-	if _, err := runRequiredCommand(ctx, policy.executor, "--git-dir="+repositoryPath,
+	// This is the only child capable of moving the accepted policy. Keep the
+	// file close-on-exec for all other plumbing and ordinary Git commands.
+	updateCtx := context.WithValue(ctx, policyUpdateLockKey{}, lock)
+	if _, err := runRequiredCommand(updateCtx, policy.executor, "--git-dir="+repositoryPath,
 		"update-ref", CommittedPolicyRef, commit, parent); err != nil {
 		return "", fmt.Errorf("point %s at the repository policy commit: %w", CommittedPolicyRef, err)
 	}

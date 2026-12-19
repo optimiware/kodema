@@ -5,11 +5,12 @@ package native
 import (
 	"context"
 	"fmt"
+	"os"
 )
 
-// acquireProvisionLock reports that tenant provisioning needs an advisory
+// acquireProvisionFile reports that tenant provisioning needs an advisory
 // directory lock this platform does not provide. Provisioning refuses rather
 // than publishing without cross-process serialization.
-func acquireProvisionLock(ctx context.Context, tenantDirectory string) (func(), error) {
+func acquireProvisionFile(ctx context.Context, tenantDirectory string) (*os.File, error) {
 	return nil, fmt.Errorf("tenant provisioning needs a Unix advisory lock, which this platform does not provide")
 }

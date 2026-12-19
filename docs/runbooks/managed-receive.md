@@ -199,7 +199,13 @@ in-flight admin receive blocks repair; after acquiring the fences Git
 checks policy again. While the repair is outstanding, admin pushes and
 policy-changing provisioning, grants and protection must retry later. This
 includes the local provisioner: upgrade it with the worker. The tenant
-storage directory `.repair-@policy/` holds one durable marker per repair;
+provisioning lock stays held by a native policy `git update-ref` until it
+exits, even if the provisioner dies. If repair cannot acquire the lock,
+confirm the native process has finished and inspect the committed policy
+before retrying. Never unlink the tenant provisioning lock file.
+
+The tenant storage directory `.repair-@policy/` holds one durable marker
+per repair;
 its name is the lowercase SHA-256 of the journal `decision-` marker's
 suffix (no newline). A worker restart preserves both. Reconcile the exact
 binding and guard ID before retrying the authenticated `finish` operation,
