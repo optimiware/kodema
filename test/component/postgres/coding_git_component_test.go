@@ -376,12 +376,28 @@ func TestCodingGitApprovalOnlyPostgreSQL(t *testing.T) {
 		(id,tenant_id,project_id,execution_id,action_id,assignment,operation,resource_id,subject,approver,resolved_at,expires_at,version)
 		SELECT 'display-decision',tenant_id,project_id,execution_id,'display-only',assignment,operation,NULL,'{}',
 			approver,resolved_at,expires_at,1 FROM approval_decisions WHERE id=$1`, string(result.DecisionID))
+	// A NULL resource does not imply a subject without literal pins.
+	unowned := strings.Repeat("7", 40)
+	value, err := json.Marshal(definition.NewSubject(map[string]definition.SubjectValue{
+		"candidate": {Kind: definition.SubjectLiteral, Literal: unowned},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql(`UPDATE approval_decisions SET subject=$1::jsonb WHERE id='display-decision'`, value)
+	sets, err = reader.RetainedGit(ctx, owner, repos, env.now)
+	if err != nil || !sets.UnmappedApproval || !slices.Equal(sets.Unmapped, []string{unowned}) || !slices.Equal(sets.Repositories[repos[0]].Required, pins) {
+		t.Fatalf("lost literal without a resource: %+v %v", sets, err)
+	}
+	sql(`UPDATE approval_decisions SET subject='{}' WHERE id='display-decision'`)
 	// Without trustworthy original path + worker, even optional evidence
 	// prevents destructive reconciliation on a reassigned repository.
 	shard.SeedService(ctx, scope, "replacement", "replacement", "viewer")
 	for _, change := range []string{
 		`UPDATE resource_bindings SET service_id='replacement'`,
 		`UPDATE resource_bindings SET service_id='git',metadata='{"repository":"another/path"}',version=2`,
+		`UPDATE resource_bindings SET version=1,metadata='{"repository":""}'`,
+		`UPDATE resource_bindings SET metadata='{"repository":"not a path"}'`,
 		`UPDATE resource_bindings SET version=1,metadata='{}'`,
 		`DELETE FROM resource_bindings`,
 	} {

@@ -11,7 +11,7 @@ import (
 type Command struct {
 	Name  string   `json:"name"`
 	Args  []string `json:"args,omitempty"`
-	Stdin string   `json:"-"` // internally constructed update-ref transaction
+	Stdin string   `json:"-"` // internally constructed object probes or ref transaction
 }
 
 // CommandResult is one native command outcome.

@@ -182,6 +182,7 @@ func (store *KeepRefStore) reconcile(ctx context.Context, tenant id.TenantID, re
 		}
 		result.Kept = append(result.Kept, commit)
 	}
+	var probes []string
 	for _, oid := range attempts {
 		if wanted[oid] {
 			continue
@@ -192,22 +193,13 @@ func (store *KeepRefStore) reconcile(ctx context.Context, tenant id.TenantID, re
 		ref := KeepRefPrefix + oid
 		// Preserve existing protection even on an absent or corrupt attempt.
 		wanted[oid] = true
-		if existing[ref] == oid {
-			continue
+		if existing[ref] != oid {
+			probes = append(probes, oid)
 		}
-		r, err := store.executor.Run(ctx, Command{Name: "git", Args: []string{"--no-replace-objects", "--git-dir", path, "rev-parse", "--verify", "--quiet", oid + "^{commit}"}})
-		if err != nil {
+	}
+	if len(probes) > 0 {
+		if err := store.protectAttempts(ctx, path, probes); err != nil {
 			return result, err
-		}
-		if r.ExitCode == 1 && len(r.Stderr) == 0 {
-			continue
-		}
-		if r.ExitCode != 0 || strings.TrimSuffix(string(r.Stdout), "\n") != oid {
-			incomplete = errors.New("verification object lookup failed")
-			continue
-		}
-		if err := store.updateRef(ctx, path, true, ref, oid); err != nil {
-			incomplete = err
 		}
 	}
 	if incomplete != nil || !prune {
@@ -230,6 +222,54 @@ func (store *KeepRefStore) reconcile(ctx context.Context, tenant id.TenantID, re
 	sort.Strings(result.Missing)
 	sort.Strings(result.Invalid)
 	return result, nil
+}
+
+// A pathless pass may probe thousands of objects per repository. Batch the
+// validated, unique OIDs so even the last repository gets a turn within the
+// companion deadline. Only exact commit matches can become keep refs.
+func (store *KeepRefStore) protectAttempts(ctx context.Context, path string, probes []string) error {
+	result, err := store.executor.Run(ctx, Command{Name: "git", Args: []string{
+		"--no-replace-objects", "--git-dir", path, "cat-file", "--batch-check=%(objectname) %(objecttype)", "--buffer",
+	}, Stdin: strings.Join(probes, "\n") + "\n"})
+	if err != nil {
+		return err
+	}
+	output := string(result.Stdout)
+	var updates strings.Builder
+	var incomplete error
+	if result.ExitCode != 0 || len(result.Stderr) != 0 {
+		incomplete = errors.New("verification object lookup failed")
+	}
+	for _, oid := range probes {
+		line, rest, ok := strings.Cut(output, "\n")
+		if !ok {
+			return errors.New("incomplete verification object lookup")
+		}
+		output = rest
+		switch line {
+		case oid + " missing":
+			continue // unaccepted proposal or object in another repository
+		case oid + " commit":
+			fmt.Fprintf(&updates, "update %s%s %s\n", KeepRefPrefix, oid, oid)
+		default:
+			incomplete = errors.New("unexpected verification object")
+		}
+	}
+	if output != "" {
+		return errors.New("unexpected verification object lookup output")
+	}
+	if updates.Len() != 0 {
+		result, err = store.executor.Run(ctx, Command{Name: "git", Args: []string{
+			"--git-dir", path, "-c", "core.fsync=reference", "update-ref", "--no-deref", "--stdin",
+		}, Stdin: updates.String()})
+		if err != nil {
+			return err
+		}
+		if result.ExitCode != 0 {
+			return errors.New("verification keep update failed")
+		}
+	}
+	return incomplete
 }
 
 // commitExists reports whether the commit name resolves to a commit object.

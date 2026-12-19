@@ -91,7 +91,7 @@ func TestHTTPCompanionProtectsUnmappedObjectsAdditively(t *testing.T) {
 		return res.RepositoryPath
 	}
 	current := provision(f.repo.Repository, f.repo.ResourceID)
-	pathless := provision("shop/old", "git-old")
+	pathless := provision("shop/.archive", "git-old")
 	run := func(dir string, args ...string) string {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.test"}, args...)...)
@@ -168,7 +168,7 @@ func TestHTTPCompanionProtectsUnmappedObjectsAdditively(t *testing.T) {
 		r.Body = io.NopCloser(bytes.NewReader(raw))
 		reply := httptest.NewRecorder()
 		worker.Handler().ServeHTTP(reply, r)
-		if bytes.Contains(reply.Body.Bytes(), []byte(a)) || bytes.Contains(reply.Body.Bytes(), []byte(b)) || strings.Contains(reply.Body.String(), "shop/old") {
+		if bytes.Contains(reply.Body.Bytes(), []byte(a)) || bytes.Contains(reply.Body.Bytes(), []byte(b)) || strings.Contains(reply.Body.String(), "shop/.archive") {
 			t.Error("worker disclosed object or repository discovery")
 		}
 		w.WriteHeader(reply.Code)

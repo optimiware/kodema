@@ -23,6 +23,68 @@ import (
 
 type projectBindings struct{ repo api.GitRepository }
 
+type probeExecutor struct {
+	git.CommandExecutor
+	calls    int
+	truncate bool
+}
+
+func (e *probeExecutor) Run(ctx context.Context, c git.Command) (git.CommandResult, error) {
+	e.calls++
+	res, err := e.CommandExecutor.Run(ctx, c)
+	if e.truncate && strings.Contains(strings.Join(c.Args, " "), "cat-file") && len(res.Stdout) != 0 {
+		res.Stdout = res.Stdout[:len(res.Stdout)-1]
+	}
+	return res, err
+}
+
+func TestLegacyProtectionBatchesObjectDiscovery(t *testing.T) {
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			root := t.TempDir()
+			storage, err := git.NewLocalStorage(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			executor, err := NewExecutor(ExecutorConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			native := &probeExecutor{CommandExecutor: executor}
+			keeper, err := git.NewKeepRefStore(storage, native)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bare := filepath.Join(root, "north", "archive")
+			mustHTTPGit(t, root, "", "init", "--bare", "--object-format="+format, bare)
+			local := func(args ...string) string {
+				t.Helper()
+				return mustHTTPGit(t, bare, "", append([]string{"-c", "user.name=Fixture", "-c", "user.email=a@example.test"}, args...)...)
+			}
+			tree := local("mktree")
+			first := local("commit-tree", tree, "-m", "first")
+			last := local("commit-tree", tree, "-m", "last")
+			objects := make([]string, git.MaxKeepRefs)
+			for i := range objects {
+				objects[i] = fmt.Sprintf("%0*x", len(first), i+1)
+			}
+			objects[0], objects[len(objects)-1] = first, last
+			if err := keeper.ProtectEvidence(t.Context(), "north", "archive", []string{}, objects); err != nil {
+				t.Fatal(err)
+			}
+			if native.calls > 4 || local("rev-parse", git.KeepRefPrefix+first) != first || local("rev-parse", git.KeepRefPrefix+last) != last {
+				t.Fatalf("incomplete or unbounded sweep: %d commands", native.calls)
+			}
+			// Never interpret a truncated response as permission to prune.
+			native.truncate = true
+			if err := keeper.KeepEvidence(t.Context(), "north", "archive", []string{}, objects[1:3]); err == nil ||
+				local("rev-parse", git.KeepRefPrefix+last) != last {
+				t.Fatal("uncertain object discovery allowed a destructive sweep")
+			}
+		})
+	}
+}
+
 // Let the worker lose contact after starting a real compare-and-delete.
 // stdin is held until a second worker attempts to reacquire the same pin.
 type orphanDelete struct {

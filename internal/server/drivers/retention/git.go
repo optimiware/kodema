@@ -43,14 +43,22 @@ func (a *RetentionStore) GitRepositories(ctx context.Context, scope installation
 	}
 	defer func() { _ = rows.Close() }()
 	var repos []api.GitRepository
-	for rows.Next() {
+	for count := 0; rows.Next(); count++ {
+		if count == store.MaxQueryLimit {
+			return nil, invalidInventory()
+		}
 		r := api.GitRepository{TenantID: scope.TenantID, ProjectID: scope.ProjectID}
 		var version int64
 		if err := rows.Scan(&r.BindingID, &r.ServiceID, &r.ResourceID, &version, &r.Repository); err != nil {
 			return nil, err
 		}
 		r.RepositoryBindingVersion = uint64(version)
-		if !r.Valid() || len(repos) == store.MaxQueryLimit {
+		// A manual binding can have unusable path metadata. It cannot
+		// authorize a sweep; its evidence still needs the additive pass.
+		if !coding.ValidRepository(r.Repository) {
+			continue
+		}
+		if !r.Valid() {
 			return nil, fault.New(fault.DependencyUnavailable, "invalid or over-limit Git repository inventory")
 		}
 		repos = append(repos, r)
@@ -89,8 +97,8 @@ SELECT 'revision',subject_id,convert_from(data,'UTF8'),type FROM events
 WHERE tenant_id=$1 AND project_id=$2 AND source_kind='shell'
   AND type IN ('thread.revision.published','thread.revision.adopted','thread.revision.reset')
 UNION ALL
-SELECT 'approval',resource_id,subject::text,'' FROM approval_decisions
-WHERE tenant_id=$1 AND project_id=$2 AND operation='git.ref.update' AND resource_id IS NOT NULL
+SELECT 'approval',coalesce(resource_id,''),subject::text,'' FROM approval_decisions
+WHERE tenant_id=$1 AND project_id=$2 AND operation='git.ref.update'
 UNION ALL
 SELECT 'report',e.subject_id,coalesce(b.id,''),coalesce(v.subject::text,'')
 FROM events e
@@ -296,6 +304,11 @@ func (i *gitInventory) add(kind, key, body, extra string) bool {
 	switch kind {
 	case "binding":
 		r = i.bindings[key]
+		if !coding.ValidRepository(body) {
+			// A previously usable row losing its path during the scan
+			// invalidates the ticket instead of silently changing owners.
+			return r.BindingID == ""
+		}
 		var values []any
 		if json.Unmarshal([]byte(extra), &values) != nil || len(values) != 3 || r.Repository != body ||
 			values[0] != r.ServiceID || values[1] != r.ResourceID || values[2] != float64(r.RepositoryBindingVersion) {

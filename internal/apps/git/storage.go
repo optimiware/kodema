@@ -110,7 +110,10 @@ func (storage *LocalStorage) repositories(ctx context.Context, tenant id.TenantI
 		if !entry.IsDir() || path == base {
 			return nil
 		}
-		if strings.HasPrefix(entry.Name(), ".") {
+		// Provisioning stages are private siblings under the tenant root.
+		// Other dot-prefixed segments (e.g. shop/.archive) are legal names.
+		if filepath.Dir(path) == base && (strings.HasPrefix(entry.Name(), ".provision-admin-") ||
+			strings.HasPrefix(entry.Name(), ".provision-repository-") || strings.HasPrefix(entry.Name(), ".seed-initial-")) {
 			return filepath.SkipDir
 		}
 		if !bareRepositoryDirectory(path) {
