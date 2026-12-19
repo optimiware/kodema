@@ -87,9 +87,16 @@ func ReviewPin(w *pipeline.WorkOrder, d pipeline.AdmittedAction, target request.
 	return pin
 }
 
+type ReviewGuard struct {
+	ThreadID id.ThreadID
+	Pin      api.CodingPin
+	Target   request.GitRefUpdateSubject
+	Lock     store.Lock
+}
+
 // ReviewLock is shared by request settlement and both verifier paths.
 // allow_stale can acknowledge target movement, never a changed work tuple.
-func ReviewLock(ctx context.Context, db store.Executor, scanner store.Scanner, scope tenancy.Scope, row store.Row, action id.ActionID, verifying bool) (*store.Lock, error) {
+func ReviewLock(ctx context.Context, db store.Executor, scanner store.Scanner, scope tenancy.Scope, row store.Row, action id.ActionID, verifying bool) (*ReviewGuard, error) {
 	if row.Values["thread_id"] == nil {
 		return nil, nil
 	}
@@ -160,7 +167,7 @@ func ReviewLock(ctx context.Context, db store.Executor, scanner store.Scanner, s
 		expect := PinExpectation(*pin)
 		expect["state"] = "open"
 		expect["purged_at"] = nil
-		return &store.Lock{Table: "threads", IDs: []string{w.ThreadID}, Expect: expect}, nil
+		return &ReviewGuard{ThreadID: id.ThreadID(w.ThreadID), Pin: *pin, Target: target, Lock: store.Lock{Table: "threads", IDs: []string{w.ThreadID}, Expect: expect}}, nil
 	}
 	return nil, stale
 }

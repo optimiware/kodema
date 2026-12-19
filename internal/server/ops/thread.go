@@ -39,7 +39,16 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			return respond(call, taskReadResult(current))
+			result := taskReadResult(current)
+			targets := reviewTargets{}
+			for i, c := range result.Checks {
+				if c.Kind == "review" && c.Current {
+					reason, _ := targets.status(ctx, deps.ReviewGit, call, current.ID, current.CodingPin(), c.ExpectedBase)
+					result.Checks[i].Current = reason == ""
+					result.Checks[i].StaleReason = reason
+				}
+			}
+			return respond(call, result)
 		}),
 		"thread.list": handlerFunc(func(ctx context.Context, call ops.AuthorizedCall) (api.Result, error) {
 			request, err := decodeRequest[api.ThreadListRequest](call)
@@ -446,7 +455,13 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				return api.Result{}, err
 			}
 			result := api.ThreadInboxResult{NextCursor: committed.NextCursor}
+			targets := reviewTargets{}
 			for _, item := range committed.Items {
+				if item.ReviewPin != nil && !item.Stale {
+					target, _ := shellrequest.ExtractGitRefUpdateSubject(item.Subject)
+					item.StaleReason, item.CurrentRefCommit = targets.status(ctx, deps.ReviewGit, call, item.ThreadID, item.ReviewPin, target.ExpectedBase)
+					item.Stale = item.StaleReason != ""
+				}
 				mapped, err := inboxItem(item)
 				if err != nil {
 					return api.Result{}, err

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/optimiware/kodema/api"
-	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
 	"github.com/optimiware/kodema/internal/control/execution"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/log"
@@ -43,27 +42,16 @@ func executionHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
+			targets := reviewTargets{}
 			for i, a := range view.Actions {
 				if a.ReviewStaleness == nil || *a.ReviewStaleness != "" {
 					continue
 				}
-				target, ok := shellrequest.ExtractGitRefUpdateSubject(a.Subject)
-				if !ok || deps.Scanner == nil {
-					return api.Result{}, fault.New(fault.DependencyUnavailable, "review target unavailable")
-				}
-				reader, err := readers.NewRefHeadReader(deps.Scanner)
-				if err != nil {
-					return api.Result{}, err
-				}
-				head, err := reader.LatestRefHead(ctx, view.Owner, target.Resource, target.Ref)
-				if err != nil {
-					return api.Result{}, err
-				}
-				if stale, tip, _ := shellrequest.EvaluateGitRefStaleness(target, head); stale {
-					result.Actions[i].Stale = &stale
-					result.Actions[i].StaleReason = "target_moved"
-					result.Actions[i].CurrentRefCommit = tip
-				}
+				target, _ := shellrequest.ExtractGitRefUpdateSubject(a.Subject)
+				reason, tip := targets.status(ctx, deps.ReviewGit, call, view.ThreadID, a.ReviewPin, target.ExpectedBase)
+				result.Actions[i].Stale = new(reason != "")
+				result.Actions[i].StaleReason = reason
+				result.Actions[i].CurrentRefCommit = tip
 			}
 			if deps.Scanner != nil && view.ExecutionID != "" {
 				usageScope := view.Owner

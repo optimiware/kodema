@@ -238,7 +238,6 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 		ref      string
 	}
 	type pendingTarget struct {
-		coding     bool
 		entryIndex int
 		target     request.GitRefUpdateSubject
 	}
@@ -312,17 +311,19 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 			if err != nil {
 				return nil, err
 			}
-			reason, present := reasons[item.ActionID]
+			fact, present := reasons[item.ActionID]
+			reason := fact.Check.StaleReason
 			if !present {
 				reason = "unavailable"
 			}
+			item.ReviewPin = &fact.Pin
 			item.Stale, item.StaleReason = reason != "", reason
 		}
 		entryIndex := len(entries)
 		entries = append(entries, inboxEntry{item: item, identity: string(item.ActionID)})
-		if adapter.refHeads != nil && !item.Stale {
+		if adapter.refHeads != nil && !coding {
 			if target, ok := request.ExtractGitRefUpdateSubject(subject); ok {
-				pending = append(pending, pendingTarget{entryIndex: entryIndex, target: target, coding: coding})
+				pending = append(pending, pendingTarget{entryIndex: entryIndex, target: target})
 				refSet, seenResource := refsByResource[target.Resource]
 				if !seenResource {
 					refSet = make(map[string]struct{})
@@ -364,9 +365,6 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 		for _, p := range pending {
 			head := refHeads[refHeadKey{resource: p.target.Resource, ref: p.target.Ref}]
 			if stale, currentCommit, reason := request.EvaluateGitRefStaleness(p.target, head); stale {
-				if p.coding {
-					reason = "target_moved"
-				}
 				entries[p.entryIndex].item.Stale = true
 				entries[p.entryIndex].item.CurrentRefCommit = currentCommit
 				entries[p.entryIndex].item.StaleReason = reason

@@ -7,6 +7,7 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/coding/observation"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/execution"
 	"github.com/optimiware/kodema/internal/control/identity"
@@ -40,6 +41,7 @@ import (
 // adapters for the three principal-bound optional surfaces); tests bind the
 // real services over the memory-store adapters.
 type Dependencies struct {
+	ReviewGit observation.Reader
 	// Tenancy is the real tenancy administration service.
 	Tenancy TenancyAdmin
 	// Bindings is the real resource-binding service.

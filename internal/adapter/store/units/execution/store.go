@@ -548,8 +548,9 @@ func (s *Store) Inspect(ctx context.Context, scope tenancy.Scope, executionID id
 		return execution.View{}, err
 	}
 	for i, a := range result.Actions {
-		if reason, ok := reasons[a.ID]; ok {
-			result.Actions[i].ReviewStaleness = &reason
+		if fact, ok := reasons[a.ID]; ok {
+			result.Actions[i].ReviewStaleness = &fact.Check.StaleReason
+			result.Actions[i].ReviewPin = &fact.Pin
 		}
 	}
 	return result, nil

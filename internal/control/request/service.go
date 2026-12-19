@@ -633,15 +633,8 @@ func (s *Service) resolveLoaded(ctx context.Context, command ResolveCommand, op 
 	}
 	if !answered && command.Decision == DecisionPass && !command.AllowStale && s.refHeads != nil {
 		if target, ok := ExtractGitRefUpdateSubject(action.Request.Subject); ok {
-			head, err := s.refHeads.LatestRefHead(ctx, command.Scope, target.Resource, target.Ref)
-			if err != nil {
+			if err := s.checkLegacyTarget(ctx, command, target); err != nil {
 				return ResolveResult{}, err
-			}
-			if stale, _, reason := EvaluateGitRefStaleness(target, head); stale {
-				return ResolveResult{}, fault.New(
-					fault.VersionConflict,
-					fmt.Sprintf("cannot approve stale git.ref.update request: %s; pass allow_stale=true (or --allow-stale) to override", reason),
-				)
 			}
 		}
 	}
@@ -766,6 +759,7 @@ func (s *Service) resolveLoaded(ctx context.Context, command ResolveCommand, op 
 	}
 	unit := ResolveUnit{
 		Respondent:               command.Actor,
+		AllowStale:               command.AllowStale,
 		Owner:                    command.Scope,
 		ExecutionID:              command.ExecutionID,
 		ActionID:                 command.ActionID,
@@ -797,6 +791,27 @@ func (s *Service) resolveLoaded(ctx context.Context, command ResolveCommand, op 
 		return ResolveResult{}, err
 	}
 	return s.resolutions.Resolve(ctx, unit)
+}
+
+// Coding settlement checks the candidate first and holds a live Git
+// observation through the commit. Report arrival order is legacy-only.
+func (s *Service) checkLegacyTarget(ctx context.Context, command ResolveCommand, target GitRefUpdateSubject) error {
+	if resolver, ok := s.resolutions.(interface {
+		CodingReview(context.Context, tenancy.Scope, id.ExecutionID) (bool, error)
+	}); ok {
+		coding, err := resolver.CodingReview(ctx, command.Scope, command.ExecutionID)
+		if err != nil || coding {
+			return err
+		}
+	}
+	head, err := s.refHeads.LatestRefHead(ctx, command.Scope, target.Resource, target.Ref)
+	if err != nil {
+		return err
+	}
+	if stale, _, reason := EvaluateGitRefStaleness(target, head); stale {
+		return fault.New(fault.VersionConflict, fmt.Sprintf("cannot approve stale git.ref.update request: %s; pass allow_stale=true (or --allow-stale) to override", reason))
+	}
+	return nil
 }
 
 // requestResolvedEventData is the bounded JSON payload emitted on

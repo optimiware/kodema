@@ -337,12 +337,13 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	if err != nil {
 		return nil, err
 	}
-	admissionRefHeads.Coding = &readers.CodingGit{
+	codingGit := &readers.CodingGit{
 		DB: notifyingStore, Scanner: environment.scanner, Principals: identityAdapter, Now: clock.Now, Live: companion,
 		CleanupFailure: func(err error) {
 			logger.Warn("Git observation guard requires reconciliation", "class", loopFailureDetail(err))
 		},
 	}
+	admissionRefHeads.Coding = codingGit
 	admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
 		Resolver:     environment.registry,
 		Reader:       pipelinesAdapter,
@@ -814,6 +815,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		associated: tenantDerivationAssociated(cfg.InstallationID, environment.keyVersion),
 	}
 	bindings, err := opsapp.Bindings(opsapp.Dependencies{
+		ReviewGit:       codingGit,
 		Tenancy:         tenancyAdmin,
 		Bindings:        bindingService,
 		Pipelines:       pipelineManagement,

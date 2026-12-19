@@ -231,17 +231,28 @@ actions:
 			ThreadID: start.ThreadID, PipelineID: pipelineID, ThreadRunOptions: api.ThreadRunOptions{Intent: "stage"},
 		}, &old.LifecycleVersion, "start-"+name))
 		req := actionByName(t, h.waitActionRunning(t, stage.ExecutionID, "review"), "review")
-		answer := decodeResult[api.ExecutionRequestResolveResult](h.Harness, h.MustREST(h.ReviewerToken, "execution.request.resolve", api.ExecutionRequestResolveRequest{
+		pass := api.ExecutionRequestResolveRequest{
 			ExecutionID: stage.ExecutionID, ActionID: req.ActionID, ExpectedActionVersion: req.Version, Decision: "pass",
-		}, nil, "approve-"+name))
+		}
+		if name == "reader" {
+			checkLiveReview(t, h, read, pass, thread.BaseCommit, candidate)
+			pass.AllowStale = true
+		}
+		answer := decodeResult[api.ExecutionRequestResolveResult](h.Harness, h.MustREST(h.ReviewerToken, "execution.request.resolve", pass, nil, "approve-"+name))
+		if name == "reader" {
+			g.SetRef(t, g.ProjectRepository, gitMainRef, thread.BaseCommit)
+			// An authorized receipt hit never re-evaluates the changed target.
+			h.MustREST(h.ReviewerToken, "execution.request.resolve", pass, nil, "approve-"+name)
+		}
 		h.waitExecutionSucceeded(t, stage.ExecutionID)
 		if answer.DecisionID == "" || read().State != "open" {
 			t.Fatal("intermediate review incorrectly settled or lost its decision")
 		}
 		return api.VerifyRequest{ActorCredential: token, ResourceID: g.ProjectResourceID, Operation: "git.ref.update", Subject: *req.Subject, Approval: "role/reviewer", DecisionID: answer.DecisionID}
 	}
-	eligible := approve("eligible", governed.PipelineID)
 	ineligible := approve("reader", advisory.PipelineID)
+	// Reports still name the moved target. Live Git is back at the base.
+	eligible := approve("eligible", governed.PipelineID)
 	gitToken := reportReplayServiceToken(t, h)
 	old := read()
 	pendingReview := decodeResult[api.ThreadStartResult](h.Harness, h.MustREST(h.engineerToken, "thread.start", api.ThreadStartRequest{
@@ -319,12 +330,19 @@ actions:
 	if len(inbox.Items) != 1 || inbox.Items[0].ActionID != stale.ActionID || inbox.Items[0].StaleReason != "stale_candidate" || !inbox.Items[0].Stale {
 		t.Fatalf("inbox: %+v", inbox)
 	}
-	if _, err := h.REST(h.ReviewerToken, "execution.request.resolve", api.ExecutionRequestResolveRequest{
-		ExecutionID: pendingReview.ExecutionID, ActionID: stale.ActionID, ExpectedActionVersion: stale.Version, Decision: "pass", AllowStale: true,
-	}, nil, "override"); err.Code != api.CodeVersionConflict || err.Details == nil || err.Details.Reason != "stale_candidate" ||
-		err.Details.WorkRevision == nil || *err.Details.WorkRevision != 2 || err.Details.RecordedWorkCommit == nil || *err.Details.RecordedWorkCommit != read().WorkCommit {
-		t.Fatalf("stale pass: %+v", err)
+	for _, tip := range []string{thread.BaseCommit, candidate} {
+		g.SetRef(t, g.ProjectRepository, gitMainRef, tip)
+		for _, allow := range []bool{false, true} {
+			if _, err := h.REST(h.ReviewerToken, "execution.request.resolve", api.ExecutionRequestResolveRequest{
+				ExecutionID: pendingReview.ExecutionID, ActionID: stale.ActionID, ExpectedActionVersion: stale.Version, Decision: "pass", AllowStale: allow,
+			}, nil, "override"); err.Code != api.CodeVersionConflict || err.Details == nil || err.Details.Reason != "stale_candidate" ||
+				err.Details.CurrentRefCommit != "" || err.Details.WorkRevision == nil || *err.Details.WorkRevision != 2 || err.Details.RecordedWorkCommit == nil || *err.Details.RecordedWorkCommit != read().WorkCommit {
+				t.Fatalf("stale pass: %+v", err)
+			}
+		}
 	}
+	g.SetRef(t, g.ProjectRepository, gitMainRef, thread.BaseCommit)
+	currentApproval := approve("current", governed.PipelineID)
 	old = read()
 	fresh := decodeResult[api.ThreadStartResult](h.Harness, h.MustREST(h.engineerToken, "thread.start", api.ThreadStartRequest{
 		ThreadID: start.ThreadID, PipelineID: terminal.PipelineID, ThreadRunOptions: api.ThreadRunOptions{Intent: "build", Instruction: "inspect C2", AgentServiceID: agent},
@@ -335,8 +353,72 @@ actions:
 	if _, err := h.REST(gitToken, "actor.verify", eligible, nil, "obsolete"); err.Code != api.CodeVersionConflict && err.Code != api.CodeForbidden {
 		t.Fatalf("obsolete decision: %v", err.Code)
 	}
+	if result := decodeResult[api.VerifyResponse](h.Harness, h.MustREST(gitToken, "actor.verify", currentApproval, nil, "current")); !result.Approval {
+		t.Fatal("current C2 review refused")
+	}
+	binding := h.readBinding(t, g.ProjectBindingID)
+	binding.Metadata["repository"] = "project-i04/remapped"
+	h.MustREST(h.ProjectToken, "resource.binding.update", api.ResourceBindingUpdateRequest{
+		BindingID: binding.BindingID, ResourceID: binding.ResourceID, EnforcingService: binding.EnforcingService, TrustedOrigins: binding.TrustedOrigins,
+		Operations: binding.Operations, ReportableEvents: binding.ReportableEvents, Metadata: binding.Metadata,
+	}, &binding.Version, "remap")
+	if _, err := h.REST(gitToken, "actor.verify", currentApproval, nil, "remapped"); err.Code != api.CodeVersionConflict && err.Code != api.CodeForbidden {
+		t.Fatalf("remapped approval: %v", err.Code)
+	}
 	g.SetRef(t, g.ProjectRepository, thread.WorkRef, thread.BaseCommit)
 	if pass() != first || read().WorkRevision != 2 {
 		t.Fatal("lost service receipt or repeated publication")
+	}
+}
+
+func checkLiveReview(t *testing.T, h *gitHarness, read func() api.ThreadReadResult, pass api.ExecutionRequestResolveRequest, base, candidate string) {
+	t.Helper()
+	g := h.git
+	gitToken := reportReplayServiceToken(t, h)
+	move := func(old, next, key string) api.ReportRequest {
+		t.Helper()
+		subject := api.Subject{Fields: []api.SubjectField{
+			{Name: "operation", Kind: "string", Value: "git.ref.update"}, {Name: "resource", Kind: "string", Value: g.ProjectResourceID},
+			{Name: "ref", Kind: "string", Value: gitMainRef}, {Name: "expected_base", Kind: "string", Value: old}, {Name: "candidate", Kind: "string", Value: next},
+		}}
+		proof := decodeResult[api.VerifyResponse](h.Harness, h.MustREST(gitToken, "actor.verify", api.VerifyRequest{
+			ResourceID: g.ProjectResourceID, Operation: "git.ref.update", Subject: subject, ActorCredential: h.engineerToken,
+		}, nil, "observe-"+key))
+		g.SetRef(t, g.ProjectRepository, gitMainRef, next)
+		return api.ReportRequest{VerificationID: proof.VerificationID, ResourceID: g.ProjectResourceID, SourceEventID: key, Operation: "git.ref.update", Subject: subject, EventType: "git.ref.updated"}
+	}
+	first := move(base, candidate, "forward")
+	second := move(candidate, base, "backward")
+	for _, report := range []api.ReportRequest{second, first, first} {
+		h.MustREST(gitToken, "resource.report", report, nil, report.SourceEventID)
+	}
+	assert := func(reason, tip string) {
+		t.Helper()
+		a := actionByName(t, h.waitActionRunning(t, pass.ExecutionID, "review"), "review")
+		if a.Stale == nil || *a.Stale != (reason != "") || a.StaleReason != reason || a.CurrentRefCommit != tip {
+			t.Fatalf("inspection: %+v", a)
+		}
+		inbox := decodeResult[api.ThreadInboxResult](h.Harness, h.MustREST(h.ReviewerToken, "thread.inbox", api.ThreadInboxRequest{ProjectID: factory.ProjectID}, nil, ""))
+		if len(inbox.Items) != 1 || inbox.Items[0].ActionID != a.ActionID || inbox.Items[0].StaleReason != reason || inbox.Items[0].CurrentRefCommit != tip {
+			t.Fatalf("inbox: %+v", inbox)
+		}
+		if !slices.ContainsFunc(read().Checks, func(c api.CandidateCheck) bool {
+			return c.ExecutionID == pass.ExecutionID && c.Current == (reason == "") && c.StaleReason == reason && c.ExpectedBase == base
+		}) {
+			t.Fatalf("thread missing %q review", reason)
+		}
+	}
+	assert("", "")
+	g.SetRef(t, g.ProjectRepository, gitMainRef, strings.Repeat("0", 40))
+	assert("unavailable", "")
+	pass.AllowStale = true
+	if _, err := h.REST(h.ReviewerToken, "execution.request.resolve", pass, nil, "offline"); err.Code != api.CodeDependencyUnavailable || err.Details != nil {
+		t.Fatalf("unavailable: %+v", err)
+	}
+	g.SetRef(t, g.ProjectRepository, gitMainRef, candidate)
+	assert("target_moved", candidate)
+	pass.AllowStale = false
+	if _, err := h.REST(h.ReviewerToken, "execution.request.resolve", pass, nil, "moved"); err.Code != api.CodeVersionConflict || err.Details == nil || err.Details.Reason != "target_moved" || err.Details.CurrentRefCommit != candidate {
+		t.Fatalf("moved: %+v", err)
 	}
 }

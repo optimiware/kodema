@@ -11,9 +11,7 @@ import (
 	"github.com/optimiware/kodema/api"
 	executionstore "github.com/optimiware/kodema/internal/adapter/store/units/execution"
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
-	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
 	"github.com/optimiware/kodema/internal/control/event"
-	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/fault"
@@ -47,16 +45,7 @@ func (adapter *Task) Evidence(ctx context.Context, t thread.Thread, feedbackOnly
 	source := executionstore.New(adapter.executor, adapter.scanner)
 	row := store.Row{Values: store.WorkExpectation(t.Pin)}
 	row.Values["state"] = string(t.State)
-	var head request.RefHead
 	if !feedbackOnly {
-		reader, err := readers.NewRefHeadReader(adapter.scanner)
-		if err != nil {
-			return thread.Evidence{}, err
-		}
-		head, err = reader.LatestRefHead(ctx, t.Scope, t.RepositoryResourceID, t.TargetRef)
-		if err != nil {
-			return thread.Evidence{}, err
-		}
 		if err := adapter.revisions(ctx, t, &page); err != nil {
 			return thread.Evidence{}, err
 		}
@@ -98,10 +87,6 @@ func (adapter *Task) Evidence(ctx context.Context, t thread.Thread, feedbackOnly
 					if c.DecisionID != "" {
 						reviews[c.DecisionID] = c
 					}
-				}
-				if stale, _, _ := request.EvaluateGitRefStaleness(request.GitRefUpdateSubject{ExpectedBase: c.ExpectedBase}, head); stale && c.Current {
-					c.Current = false
-					c.StaleReason = "target_moved"
 				}
 			}
 			page.addCheck(c)

@@ -51,7 +51,7 @@ func (s *Store) reviewConflict(ctx context.Context, scope tenancy.Scope, executi
 	return &api.Error{Code: api.CodeVersionConflict, Message: "Candidate changed.", Details: &api.ContinuityErrorDetails{Reason: "stale_candidate", WorkRevision: &version, RecordedWorkCommit: &sha}}
 }
 
-func (s *Store) ReviewStaleness(ctx context.Context, scope tenancy.Scope, row store.Row) (map[id.ActionID]string, error) {
+func (s *Store) ReviewStaleness(ctx context.Context, scope tenancy.Scope, row store.Row) (map[id.ActionID]RevisionFacts, error) {
 	facts, err := s.RevisionFacts(ctx, scope, row)
 	if err != nil {
 		return nil, err
@@ -59,8 +59,8 @@ func (s *Store) ReviewStaleness(ctx context.Context, scope tenancy.Scope, row st
 	return s.staleness(ctx, scope, row, facts)
 }
 
-func (s *Store) staleness(ctx context.Context, scope tenancy.Scope, row store.Row, facts []RevisionFacts) (map[id.ActionID]string, error) {
-	var reasons map[id.ActionID]string
+func (s *Store) staleness(ctx context.Context, scope tenancy.Scope, row store.Row, facts []RevisionFacts) (map[id.ActionID]RevisionFacts, error) {
+	var reasons map[id.ActionID]RevisionFacts
 	var current store.Row
 	for _, f := range facts {
 		if f.Check.Kind != "review" {
@@ -73,9 +73,10 @@ func (s *Store) staleness(ctx context.Context, scope tenancy.Scope, row store.Ro
 			if err != nil {
 				return nil, err
 			}
-			reasons = make(map[id.ActionID]string)
+			reasons = make(map[id.ActionID]RevisionFacts)
 		}
-		reasons[f.ActionID] = f.StaleReason(current)
+		f.Check.StaleReason = f.StaleReason(current)
+		reasons[f.ActionID] = f
 	}
 	return reasons, nil
 }

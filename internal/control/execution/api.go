@@ -91,6 +91,7 @@ type View struct {
 // for a container action and for a request action that is not answerable yet.
 type ActionView struct {
 	ReviewStaleness *string
+	ReviewPin       *api.CodingPin
 	pipeline.RevisionDeclarations
 	ID               id.ActionID
 	Index            int

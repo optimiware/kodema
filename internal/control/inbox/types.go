@@ -10,6 +10,7 @@ package inbox
 import (
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -72,6 +73,7 @@ type Query struct {
 // the request fields empty; a failed-task item's Version is already its
 // lifecycle version.
 type Item struct {
+	ReviewPin        *api.CodingPin      `json:"-"`
 	Kind             Kind                `json:"kind"`
 	ThreadID         id.ThreadID         `json:"thread_id,omitempty"`
 	ExecutionID      id.ExecutionID      `json:"execution_id,omitempty"`

@@ -284,6 +284,8 @@ func (decision ApprovalDecision) Validate() error {
 // required or applied, so an identical retry returns the original result
 // instead of a second settlement.
 type ResolveUnit struct {
+	// AllowStale acknowledges a moved target only, never a changed candidate.
+	AllowStale bool `json:"-"`
 	// Respondent preserves the credential version authenticated for this
 	// call. It is never reconstructed from the current service row.
 	Respondent               authorize.Principal       `json:"-"`

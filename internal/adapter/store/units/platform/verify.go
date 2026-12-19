@@ -85,11 +85,11 @@ func (adapter *RecordAdapter) Record(ctx context.Context, unit verify.RecordUnit
 		if err != nil {
 			return verify.RecordResult{}, err
 		}
-		lock, err := snapshotdoc.ReviewLock(ctx, adapter.executor, adapter.scanner, unit.Owner, source, action, true)
+		review, err := snapshotdoc.ReviewLock(ctx, adapter.executor, adapter.scanner, unit.Owner, source, action, true)
 		if err != nil {
 			return verify.RecordResult{}, err
 		}
-		if lock != nil {
+		if review != nil {
 			// A partial subject may be useful to other services but can never
 			// describe the Git effect authorized by a coding review.
 			for _, name := range []string{"ref", "expected_base", "candidate"} {
@@ -98,8 +98,20 @@ func (adapter *RecordAdapter) Record(ctx context.Context, unit verify.RecordUnit
 					return verify.RecordResult{}, fault.New(fault.Forbidden, "incomplete coding approval subject")
 				}
 			}
-			lock.Expect["repository_binding_id"] = string(r.BindingID)
-			workLocks = append(workLocks, *lock)
+			f, err := workpush.BindingFence(ctx, adapter.executor, unit.Owner, review.ThreadID, review.Pin)
+			if err != nil {
+				return verify.RecordResult{}, err
+			}
+			if f.Pin.RepositoryBindingID != string(r.BindingID) || f.Pin.RepositoryResourceID != string(r.ResourceID) || f.Binding.Values["service_id"] != string(r.CallingService) {
+				return verify.RecordResult{}, fault.New(fault.Forbidden, "review belongs to another Git binding")
+			}
+			binding, err := store.CodingBindingLock(f.Binding)
+			if err != nil {
+				return verify.RecordResult{}, err
+			}
+			review.Lock.Expect["repository_binding_id"] = f.Pin.RepositoryBindingID
+			review.Lock.Expect["repository_binding_sha256"] = f.Pin.RepositoryBindingSHA256[:]
+			workLocks = append(workLocks, binding, review.Lock)
 		}
 	}
 	values, err := verificationRowValues(unit.Record)
