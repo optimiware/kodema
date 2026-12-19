@@ -401,6 +401,13 @@ func (h *Harness) buildControllerConfig(ctx context.Context) (server.Config, fun
 			ClaimProvisioner:   claimProvisioner,
 		},
 	}
+	if g := h.Git; g != nil && g.provisionFile != "" {
+		config.GitCompanion = &server.GitCompanionConfig{
+			AdminURL: g.HostURL, ServiceID: g.ServiceID, TokenFile: g.provisionFile,
+			CAFile: h.TLS.CACertFile(), PublicGitURL: g.HostURL,
+			TrustedOrigins: []string{g.HostURL, g.WorkloadURL},
+		}
+	}
 	// The controller owns these pools now; stopController closes them after the
 	// App has joined. The harness helpers read runtimeDB/publisherDB, so keep
 	// them pointing at the current controller's connections.

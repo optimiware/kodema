@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -197,6 +198,7 @@ func TestHarnessEnvironmentOverridesDescriptor(t *testing.T) {
 		string(InputImage):                pinnedToolsImage,
 		string(InputAdminTokenFile):       writeTempFile(t, "env-admin-token"),
 		string(InputEngineerTokenFile):    writeTempFile(t, "env-engineer-token"),
+		string(InputBobTokenFile):         writeTempFile(t, "env-bob-token"),
 	}
 	config, err := LoadConfig(envGetter(env))
 	if err != nil {
@@ -213,6 +215,9 @@ func TestHarnessEnvironmentOverridesDescriptor(t *testing.T) {
 	}
 	if secret, ok := config.PersonaToken(PersonaEngineer); !ok || secret.Reveal() != "env-engineer-token" {
 		t.Fatal("environment engineer token file did not override the descriptor credential")
+	}
+	if secret, ok := config.PersonaToken(PersonaBob); !ok || secret.Reveal() != "env-bob-token" || !slices.Contains(config.PersonaSecrets(), secret) {
+		t.Fatal("optional second engineer is missing from the redaction set")
 	}
 }
 

@@ -266,6 +266,39 @@ func smokeEnv(t *testing.T, run string) map[string]string {
 	}
 }
 
+func TestContinuityCompanionUsesPrivateStableFile(t *testing.T) {
+	env := shellEnv(t, "live")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "provision")
+	script := `set -eu
+source "$1"
+git_credential_dir=$2
+GIT_PORT=27081 SERVICE=live-worker
+GIT_PUBLIC_URL=https://localhost:27445 GIT_WORKLOAD_URL=https://host.containers.internal:27445
+server_common=() companion_args=()
+configure_companion
+printf '%s\n' "${server_common[@]}" "${companion_args[@]}"`
+	var previous string
+	for range 2 {
+		out, stderr, code := runBash(t, env, script, filepath.Join(bundleRoot(t), "continuity.sh"), dir)
+		value, err := os.ReadFile(path)
+		info, statErr := os.Stat(path)
+		if code != 0 || err != nil || statErr != nil || info.Mode().Perm() != 0600 || len(strings.TrimSpace(string(value))) != 64 {
+			t.Fatal("expected a private 256-bit provision credential")
+		}
+		if strings.Contains(out+stderr, strings.TrimSpace(string(value))) || previous != "" && previous != string(value) {
+			t.Fatal("provision credential exposed or changed on reinstall")
+		}
+		previous = string(value)
+		for _, item := range []string{"KODEMA_GIT_ADMIN_URL=http://127.0.0.1:27081", "KODEMA_GIT_SERVICE_ID=live-worker",
+			"KODEMA_GIT_PROVISION_TOKEN_FILE=" + path, "--provision-token-file\n" + path} {
+			if !strings.Contains(out, item+"\n") {
+				t.Fatalf("missing companion configuration %q", item)
+			}
+		}
+	}
+}
+
 func TestSmokeRequiresAnEmptyStateDirectory(t *testing.T) {
 	lib := filepath.Join(bundleRoot(t), "lib.sh")
 	env := shellEnv(t, "fresh-state")
