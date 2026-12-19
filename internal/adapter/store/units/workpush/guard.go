@@ -30,11 +30,25 @@ func denied() error {
 	return fault.New(fault.Forbidden, "no active work producer for this attempt")
 }
 
+// Fence the version authenticated by the credential resolver, not the latest
+// version we happened to read. The parent of a child push need not itself have
+// a workload token (it is waiting for a service response).
+func credentialLock(row store.Row, actor identity.Principal) (store.Lock, error) {
+	nonce, _ := row.Values["token_nonce"].([]byte)
+	version, _ := row.Values["version"].(int64)
+	key, _ := row.Values["id"].(string)
+	if version <= 0 || uint64(version) != actor.Version || len(nonce) != 32 || key == "" {
+		return store.Lock{}, denied()
+	}
+	return store.Lock{Table: row.Table, IDs: []string{key}, ExpectVersion: actor.Version,
+		Expect: map[string]any{"token_nonce": nonce}, Deadline: &store.DeadlineGuard{Column: "token_expires_at"}}, nil
+}
+
 // Guard resolves the locator only in authenticated scope. The execution
 // version also fences cancellation and replacement of the assigned child.
 func Guard(ctx context.Context, db store.Executor, scope tenancy.Scope, a api.WorkAttempt, actor identity.Principal, action id.ActionID) (Reservation, error) {
 	var zero Reservation
-	if a.Validate() != nil || !scope.ProjectScoped() || actor.Scope != scope || !actor.Enabled {
+	if a.Validate() != nil || !scope.ProjectScoped() || actor.Scope != scope || !actor.Enabled || actor.Version == 0 {
 		return zero, denied()
 	}
 	parent, err := db.Read(ctx, scope, "executions", a.ExecutionID)
@@ -111,6 +125,11 @@ func Guard(ctx context.Context, db store.Executor, scope tenancy.Scope, a api.Wo
 				parent.Values["principal_id"] != string(actor.ID) {
 				return zero, denied()
 			}
+			lock, err := credentialLock(parent, actor)
+			if err != nil {
+				return zero, err
+			}
+			r.Locks = append(r.Locks, lock)
 			return r, nil
 		}
 		if d.Request == nil {
@@ -147,12 +166,25 @@ func Guard(ctx context.Context, db store.Executor, scope tenancy.Scope, a api.Wo
 		}
 		r.Locks = append(r.Locks, store.Lock{Table: "services", IDs: []string{svc}, ExpectVersion: uint64(sv), Expect: map[string]any{"state": "enabled"}})
 		if actor.Kind == identity.KindService && string(actor.ID) == svc && action == "" {
+			lock, err := credentialLock(service, actor)
+			if err != nil {
+				return zero, err
+			}
+			r.Locks = append(r.Locks, lock)
 			return r, nil
 		}
 		if actor.Kind != identity.KindExecution || child == "" || string(actor.ExecutionID) != child || action == "" {
 			return zero, denied()
 		}
-		r.Locks = append(r.Locks,
+		currentChild, err := db.Read(ctx, scope, "executions", child)
+		if err != nil {
+			return zero, err
+		}
+		lock, err := credentialLock(currentChild, actor)
+		if err != nil {
+			return zero, err
+		}
+		r.Locks = append(r.Locks, lock,
 			store.Lock{Table: "executions", IDs: []string{child}, Expect: map[string]any{"principal_id": string(actor.ID), "thread_id": nil, "pipeline_id": nil, "state": "running"}},
 			store.Lock{Table: "actions", IDs: []string{string(action)}, Expect: map[string]any{"execution_id": child, "kind": "container", "state": "running"}, Deadline: &store.DeadlineGuard{Column: "deadline"}})
 		return r, nil

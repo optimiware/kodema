@@ -123,6 +123,7 @@ type Reader interface {
 // StartUnit is the complete atomic thread-free execution-start commit unit.
 type StartUnit struct {
 	WorkAttempt             *api.WorkAttempt
+	SandboxActor            authorize.Principal
 	Owner                   tenancy.Scope
 	PipelineID              pipeline.PipelineID
 	ExpectedPipelineVersion uint64

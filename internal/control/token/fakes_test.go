@@ -93,6 +93,7 @@ func (fake *fakeResolver) ResolveDerivationKey(_ context.Context, key token.Tena
 type fakeCredentials struct {
 	mu       sync.Mutex
 	fact     token.CredentialFact
+	next     *token.CredentialFact
 	err      error
 	calls    int
 	requests []token.CredentialRequest
@@ -103,6 +104,9 @@ func (fake *fakeCredentials) ReadCredential(_ context.Context, request token.Cre
 	defer fake.mu.Unlock()
 	fake.calls++
 	fake.requests = append(fake.requests, request)
+	if fake.next != nil && fake.calls > 1 {
+		return *fake.next, fake.err
+	}
 	return fake.fact, fake.err
 }
 

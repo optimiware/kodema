@@ -97,8 +97,10 @@ func (s *Store) Start(ctx context.Context, unit execution.StartUnit) (execution.
 		if unit.PipelineID != "" || unit.Snapshot.ThreadID != "" || !unit.Snapshot.WritesWorkRefEnabled() {
 			return execution.StartResult{}, fault.New(fault.Forbidden, "invalid sandbox admission")
 		}
-		actor := identity.Principal{ID: unit.Initiator, Kind: identity.KindService, Scope: scope, Enabled: true}
-		reservation, err := workpush.Guard(ctx, s.executor, scope, *a, actor, "")
+		if unit.SandboxActor.Kind != identity.KindService || unit.SandboxActor.ID != unit.Initiator {
+			return execution.StartResult{}, fault.New(fault.Forbidden, "sandbox requires its authenticated initiator")
+		}
+		reservation, err := workpush.Guard(ctx, s.executor, scope, *a, unit.SandboxActor, "")
 		if err != nil {
 			return execution.StartResult{}, err
 		}

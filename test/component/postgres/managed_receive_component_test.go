@@ -19,8 +19,10 @@ import (
 	"github.com/optimiware/kodema/internal/control/execution"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
+	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/verify"
+	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 	"github.com/optimiware/kodema/test/support/infrastructure/postgres"
 )
@@ -47,7 +49,7 @@ func managedReceive(t *testing.T, mode string) {
 	}
 	shard.SeedProject(ctx, "tenant-1", "other")
 	shard.SeedService(ctx, scope, "agent-a", "agent-a", "engineer")
-	sql(`UPDATE services SET capabilities='["agent"]' WHERE id='agent-a'`)
+	sql(`UPDATE services SET capabilities='["agent"]',token_nonce=decode(repeat('aa',32),'hex'),token_expires_at=now()+interval '10 minutes' WHERE id='agent-a'`)
 	sql(`UPDATE resource_bindings SET operations='["git.read","git.ref.update"]',reportable_events='["git.ref.updated"]',metadata='{"repository":"shop/cart"}'`)
 	base, candidate, ref := strings.Repeat("a", 40), strings.Repeat("1", 40), "refs/heads/work/t1"
 	pin := api.CodingPin{RepositoryResourceID: "resource-1", Repository: "shop/cart", WorkRef: ref,
@@ -116,12 +118,14 @@ func managedReceive(t *testing.T, mode string) {
 	action := id.ActionID("")
 	if mode == "container" {
 		actor.ID, actor.Kind, actor.ExecutionID, action = "producer", identity.KindExecution, "e1", id.ActionID(a.ActionID)
+		sql(`UPDATE executions SET token_nonce=decode(repeat('aa',32),'hex'),token_expires_at=now()+interval '10 minutes' WHERE id='e1'`)
 	} else {
 		data, err := snapshotdoc.RequestAssignment(plan.Actions[0])
 		must(err)
 		sql(`UPDATE actions SET kind='request',request_assignment=$1::jsonb`, string(data))
 	}
-	records, err := platform.NewRecordAdapter(db, db)
+	hooked := &hookedStore{Store: db}
+	records, err := platform.NewRecordAdapter(hooked, db)
 	must(err)
 	evidence, err := platform.NewEvidenceReader(db)
 	must(err)
@@ -164,17 +168,52 @@ func managedReceive(t *testing.T, mode string) {
 		if _, err := check(actor, nil); err == nil {
 			t.Fatal("retired ref")
 		}
+		for _, project := range []string{"project-1", "other"} {
+			other := pgtest.Scope("tenant-1", project)
+			resourceID, serviceID, bindingID := "res-"+project, "git-"+project, "binding-"+project
+			shard.SeedService(ctx, other, serviceID, serviceID, "engineer")
+			shard.SeedResource(ctx, other, resourceID)
+			shard.SeedBinding(ctx, other, bindingID, resourceID, serviceID)
+			svc := platformService()
+			svc.Scope, svc.ID = other, id.PrincipalID(serviceID)
+			v, err := verify.New(verify.Config{Principals: platformPrincipals{svc}, Bindings: bindings, Records: records, Evidence: evidence, Clock: platformClock{},
+				NewID: func() (verify.VerificationID, error) {
+					n++
+					return verify.VerificationID(fmt.Sprintf("remap%d", n)), nil
+				}})
+			must(err)
+			subject.Fields[1].Value = resourceID
+			for _, tc := range []struct {
+				bound, served string
+				allow         bool
+			}{
+				{"shop/cart", "shop/cart", false}, {"shop/other", "shop/cart", false}, {"shop/cart", "shop/other", false},
+				{"shop/other", "", false}, {"shop/other", "shop/other", true},
+			} {
+				sql(`UPDATE resource_bindings SET metadata=jsonb_build_object('repository',$1::text),operations='["git.ref.update"]' WHERE id=$2`, tc.bound, bindingID)
+				_, err := v.Verify(ctx, verify.Attempt{Scope: other, Service: svc, Credential: "test", ResourceID: resource.ResourceID(resourceID),
+					Operation: "git.ref.update", Subject: subject, WorkRepository: tc.served})
+				if (err == nil) != tc.allow {
+					t.Fatalf("remapped %s %+v: %v", project, tc, err)
+				}
+			}
+			subject.Fields[1].Value = "resource-1"
+		}
 		subject.Fields[2].Value = ref
 	}
 	if mode == "sandbox" {
 		child, err := admission.Admit(ctx, pipeline.AdmitRequest{Scope: scope, DefaultTimeout: time.Minute, Definition: pipeline.Definition{
 			YAML: []byte("actions: [{name: sandbox, image: example.com/sandbox:1, commands: [run]}]\n")}})
 		must(err)
-		for _, key := range []string{"c1", "c2"} {
-			_, err := executionstore.New(db, db).Start(ctx, execution.StartUnit{Owner: scope, WorkAttempt: &a, Initiator: "agent-a",
+		startChild := func(key string) error {
+			_, err := executionstore.New(hooked, db).Start(ctx, execution.StartUnit{Owner: scope, WorkAttempt: &a, Initiator: "agent-a", SandboxActor: actor,
 				ExecutionPrincipal: id.PrincipalID("principal-" + key), NewExecutionID: id.ExecutionID(key), Snapshot: child.Snapshot, Actions: child.Actions, At: time.Now().UTC()})
-			must(err)
-			sql(`UPDATE executions SET state='running' WHERE id=$1`, key)
+			return err
+		}
+		credentialRaces(t, hooked, sql, actor, func() error { return startChild("denied") })
+		for _, key := range []string{"c1", "c2"} {
+			must(startChild(key))
+			sql(`UPDATE executions SET state='running',token_nonce=decode(repeat('aa',32),'hex'),token_expires_at=now()+interval '10 minutes' WHERE id=$1`, key)
 			sql(`UPDATE actions SET state='running',deadline=now()+interval '10 minutes' WHERE execution_id=$1`, key)
 		}
 		actor.ID, actor.Kind, actor.ExecutionID, action = "principal-c1", identity.KindExecution, "c1", snapshotdoc.DeriveActionID("c1", 0)
@@ -183,6 +222,7 @@ func managedReceive(t *testing.T, mode string) {
 		}
 		actor.ID, actor.ExecutionID, action = "principal-c2", "c2", snapshotdoc.DeriveActionID("c2", 0)
 	}
+	credentialRaces(t, hooked, sql, actor, func() error { _, err := check(actor, &a); return err })
 	record, err := check(actor, &a)
 	must(err)
 	if record.WorkPush.OldTip != old || record.WorkPush.CheckoutCommit != pin.CheckoutCommit || record.WorkPush.WorkRevision != pin.WorkRevision {
@@ -255,5 +295,46 @@ func managedReceive(t *testing.T, mode string) {
 	q.Lease.WorkAttempt.ExpectedActionVersion = 0
 	if got, ok, err := evidence.RecoverStagedWorkUpdate(ctx, q, 4); err != nil || !ok || got != proof {
 		t.Fatalf("lost original attempt: %+v %v", got, err)
+	}
+}
+
+// Each independent race starts at the same authenticated version. The hook
+// fires after all preparation reads and just before the SQL transaction.
+func credentialRaces(t *testing.T, db *hookedStore, sql func(string, ...any), actor identity.Principal, attempt func() error) {
+	t.Helper()
+	table, key := "services", string(actor.ID)
+	if actor.Kind == identity.KindExecution {
+		table, key = "executions", string(actor.ExecutionID)
+	}
+	update := func(set string) { sql("UPDATE "+table+" SET "+set+" WHERE id=$1", key) }
+	restore := func() {
+		update(`version=1,token_nonce=decode(repeat('aa',32),'hex'),token_expires_at=now()+interval '10 minutes'`)
+	}
+	for _, race := range []struct {
+		name, set  string
+		beforeRead bool
+	}{
+		{"rotation before read", `version=2,token_nonce=decode(repeat('bb',32),'hex')`, true},
+		{"revoked before read", `version=2,token_nonce=NULL,token_expires_at=NULL`, true},
+		{"rotation before commit", `version=2,token_nonce=decode(repeat('bb',32),'hex')`, false},
+		{"revoked before commit", `version=2,token_nonce=NULL,token_expires_at=NULL`, false},
+		{"transaction expiry", `token_expires_at=now()-interval '1 minute'`, false},
+	} {
+		fired := false
+		change := func() { fired = true; update(race.set) }
+		if race.beforeRead {
+			change()
+		} else {
+			db.hook = change
+		}
+		err := attempt()
+		db.hook = nil
+		restore()
+		if !fired || err == nil {
+			t.Fatalf("%s accepted or did not reach the intended window: %v", race.name, err)
+		}
+		if class, _ := fault.ClassOf(err); race.name == "transaction expiry" && class != fault.DeadlineExpired {
+			t.Fatalf("expiry guard: %v", err)
+		}
 	}
 }

@@ -453,6 +453,9 @@ func (s *Service) Start(ctx context.Context, command StartCommand) (StartResult,
 			{Kind: event.PostDispatch},
 		},
 	}
+	if command.WorkAttempt != nil {
+		unit.SandboxActor = command.Actor
+	}
 	return s.starts.Start(ctx, unit)
 }
 
