@@ -446,7 +446,7 @@ forwarder_san() {
 # values and paths: no token, CA private key, database URL or socket path.
 installation_descriptor_json() {
 	local revision=$1 server_digest=$2 repositories
-	local admin engineer reviewer operator
+	local admin engineer reviewer operator bob=""
 	repositories="$(
 		IFS=',' read -r -a mappings <<<"$GIT_RESOURCES"
 		for mapping in "${mappings[@]}"; do
@@ -458,6 +458,9 @@ installation_descriptor_json() {
 	engineer="$(principal_id "$OIDC_ISSUER" engineer)" || return 1
 	reviewer="$(principal_id "$OIDC_ISSUER" reviewer)" || return 1
 	operator="$(principal_id "$OIDC_ISSUER" operator)" || return 1
+	if [ "${KODEMA_SMOKE_CONTINUITY:-0}" = 1 ]; then
+		bob="$(principal_id "$OIDC_ISSUER" bob)" || return 1
+	fi
 
 	jq -n \
 		--argjson schema_version 1 \
@@ -483,6 +486,7 @@ installation_descriptor_json() {
 		--arg engineer_principal "$engineer" \
 		--arg reviewer_principal "$reviewer" \
 		--arg operator_principal "$operator" \
+		--arg bob_principal "$bob" \
 		--arg git_url "$GIT_PUBLIC_URL" \
 		--arg git_workload_url "$GIT_WORKLOAD_URL" \
 		--arg git_token_file "$git_token_file" \
@@ -516,12 +520,14 @@ installation_descriptor_json() {
 				redirect_uri: $redirect_uri,
 				resolve: "",
 				access_code_file: $access_code_file,
-				personas: {
+				personas: ({
 					admin: {id: "admin", subject: "admin", principal_id: $admin_principal},
 					engineer: {id: "engineer", subject: "engineer", principal_id: $engineer_principal},
 					reviewer: {id: "reviewer", subject: "reviewer", principal_id: $reviewer_principal},
 					operator: {id: "operator", subject: "operator", principal_id: $operator_principal}
-				}
+				} + (if $bob_principal == "" then {} else
+					{bob: {id: "bob", subject: "bob", principal_id: $bob_principal}}
+				end))
 			},
 			credentials: {
 				admin_file: "",

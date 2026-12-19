@@ -140,6 +140,12 @@ log "host ${host_ip}: Kodema https ${HTTPS_PORT}, OAuthSonas https ${OIDC_PORT},
 
 # ---- state directory and markers ------------------------------------------
 
+if [ "${KODEMA_SMOKE_CONTINUITY:-0}" = 1 ]; then
+	[ -n "${KODEMA_SMOKE_RUN:-}" ] && [ -n "${KODEMA_SLOT:-}" ] &&
+		[ "$(cat -- "$(smoke_marker_path "$STATE_DIR")" 2>/dev/null)" = "run=${KODEMA_SMOKE_RUN}" ] ||
+		die "continuity requires a disposable smoke-owned installation"
+fi
+
 if [ -e "$STATE_DIR" ]; then
 	[ -d "$STATE_DIR" ] || die "state path exists and is not a directory: ${STATE_DIR}"
 	check_state_dir "$STATE_DIR" "$PREFIX" install ||
@@ -285,6 +291,12 @@ server_common=(
 	"KODEMA_WORKLOAD_GIT_URL=${GIT_WORKLOAD_URL}"
 	"KODEMA_ADDRESS=0.0.0.0:${HTTPS_PORT}"
 )
+companion_args=()
+if [ "${KODEMA_SMOKE_CONTINUITY:-0}" = 1 ]; then
+	# shellcheck source=continuity.sh
+	. "${bundle_dir}/continuity.sh"
+	configure_companion
+fi
 # OAuthSonas carries one string claim (org_id). The final server maps it to the
 # project as well as the tenant, so humans and project commands are project-
 # scoped and the project is named like the tenant. The tenant-wide form is used
@@ -360,6 +372,16 @@ personas:
     organization_id: ${TENANT}
     roles: [operator]
 EOF
+if [ "${KODEMA_SMOKE_CONTINUITY:-0}" = 1 ]; then
+	cat >>"$oauth_config" <<EOF
+  - id: bob
+    name: Bob
+    email: bob@localhost.test
+    subject: bob
+    organization_id: ${TENANT}
+    roles: [engineer]
+EOF
+fi
 umask 077
 chmod 644 "$oauth_config"
 
@@ -605,7 +627,7 @@ wait_server_ready() {
 
 start_git() {
 	local hash resource_args=()
-	hash="$(config_hash "$KODEMA_IMAGE" "$kodema_image_id" "$(cat "$git_env")" "$GIT_RESOURCES")"
+	hash="$(config_hash "$KODEMA_IMAGE" "$kodema_image_id" "$(cat "$git_env")" "$GIT_RESOURCES" "${companion_args[@]}")"
 	container_current "$container_git" "$hash" && return 0
 	log "starting kodema git serve"
 	remove_container "$container_git"
@@ -630,6 +652,7 @@ start_git() {
 		--journal-dir "$git_journal" \
 		--base-url "$PUBLIC_URL" \
 		--credential-file "$git_token_file" \
+		"${companion_args[@]}" \
 		"${resource_args[@]}" >/dev/null
 	local deadline=$((SECONDS + 30)) git_ready=""
 	while [ "$SECONDS" -lt "$deadline" ]; do
@@ -895,6 +918,10 @@ operator_principal="$(principal_id "$OIDC_ISSUER" operator)" || die "cannot deri
 personas_fingerprint="$(config_hash "$OIDC_ISSUER" "$PROJECT" \
 	"$engineer_principal" engineer "$reviewer_principal" reviewer "$operator_principal" operator)"
 personas_current=0
+if [ "${KODEMA_SMOKE_CONTINUITY:-0}" = 1 ]; then
+	bob_principal="$(principal_id "$OIDC_ISSUER" bob)"
+	personas_fingerprint="$(config_hash "$personas_fingerprint" "$bob_principal")"
+fi
 if [ -s "$personas_marker" ] && [ "$(cat -- "$personas_marker")" = "$personas_fingerprint" ]; then
 	personas_current=1
 fi
@@ -948,6 +975,9 @@ if [ "$personas_current" -eq 0 ]; then
 	grant_persona_membership "$engineer_principal" '["engineer"]' engineer
 	grant_persona_membership "$reviewer_principal" '["reviewer"]' reviewer
 	grant_persona_membership "$operator_principal" '["operator"]' operator
+	if [ "${KODEMA_SMOKE_CONTINUITY:-0}" = 1 ]; then
+		grant_persona_membership "$bob_principal" '["engineer"]' bob
+	fi
 	write_private_file "$personas_marker" "$personas_fingerprint"
 	log "persona memberships confirmed"
 else
