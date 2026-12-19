@@ -85,12 +85,34 @@ func (a *admissionFlags) resolve(seen map[string]bool, in io.Reader) error {
 	return nil
 }
 
-// Only guard observations made for this command. Explicit guards are never
-// rewritten; an explicit lifecycle allows a receipt replay without any read.
-func (a *admissionFlags) guard(t api.ThreadReadResult) {
-	if a.Intent == "" && a.ExpectedWorkCommit == nil && a.ExpectedWorkRevision == nil {
-		return
+// Inspect only the lifecycle target to distinguish coding continuations from
+// generic readers on a bound thread. Its admission pin may predate publication;
+// the guard must come from thread.read, never from this WorkOrder.
+func codingRestart(ctx context.Context, ports Ports, t api.ThreadReadResult) (bool, error) {
+	target := t.CurrentExecution
+	if t.WriterExecutionID != "" {
+		target = t.WriterExecutionID
 	}
+	for target != "" {
+		ex, err := fetchExecutionInspect(ctx, ports, target)
+		if err != nil {
+			return false, err
+		}
+		if ex.ExecutionID != target || ex.ThreadID != t.ThreadID || ex.effectiveState() == "" {
+			return false, fmt.Errorf("cannot identify interrupted execution %q", target)
+		}
+		if target != t.CurrentExecution && isActionTerminal(ex.effectiveState()) {
+			target = t.CurrentExecution
+			continue
+		}
+		return ex.WorkOrder != nil && ex.WorkOrder.Intent != "", nil
+	}
+	return false, nil
+}
+
+// Fill only missing comparisons; an explicit lifecycle allows exact replay
+// without refreshing either guard.
+func (a *admissionFlags) guard(t api.ThreadReadResult) {
 	if a.ExpectedWorkCommit == nil {
 		a.ExpectedWorkCommit = &t.WorkCommit
 	}
@@ -103,14 +125,32 @@ func (a *admissionFlags) guard(t api.ThreadReadResult) {
 	}
 }
 
-func watchAdmission(ctx context.Context, config Config, ports Ports, deps CommandDeps, result api.Result, format OutputFormat) int {
-	var r struct {
-		ExecutionID string `json:"execution_id"`
+func watchAdmission(ctx context.Context, config Config, ports Ports, deps CommandDeps, result api.Result, format OutputFormat, threadID string) int {
+	// The first record is the committed receipt, even if the first poll fails.
+	receipt := struct {
+		ThreadID string `json:"thread_id"`
+		api.ThreadRestartResult
+	}{ThreadID: threadID}
+	if json.Unmarshal(result.Body, &receipt) != nil || receipt.ExecutionID == "" || receipt.ThreadID == "" {
+		return failure(ports.Err, fmt.Errorf("admission succeeded but returned incomplete identifiers; inspect the thread before resubmitting"))
 	}
-	if json.Unmarshal(result.Body, &r) != nil || r.ExecutionID == "" {
-		return failure(ports.Err, fmt.Errorf("admission returned no execution ID"))
+	var err error
+	if format == OutputJSON {
+		err = json.NewEncoder(ports.Out).Encode(receipt)
+	} else {
+		_, err = fmt.Fprintf(ports.Out, "thread_id\t%s\nexecution_id\t%s\nlifecycle_version\t%d\n", receipt.ThreadID, receipt.ExecutionID, receipt.LifecycleVersion)
+		if err == nil && receipt.SupersededExecution != "" {
+			_, err = fmt.Fprintf(ports.Out, "superseded_execution\t%s\n", receipt.SupersededExecution)
+		}
 	}
-	return runWatch(ctx, config, []string{r.ExecutionID, "--output", string(format), "--until", "request"}, ports, deps)
+	if err != nil {
+		return failure(ports.Err, fmt.Errorf("admitted thread %s execution %s; cannot print receipt: %w", receipt.ThreadID, receipt.ExecutionID, err))
+	}
+	status := runWatch(ctx, config, []string{receipt.ExecutionID, "--output", string(format), "--until", "request"}, ports, deps)
+	if status != ExitSuccess {
+		fmt.Fprintf(ports.Err, "watch failed after admission of thread %s execution %s; use 'kodema watch %s' instead of resubmitting\n", receipt.ThreadID, receipt.ExecutionID, receipt.ExecutionID)
+	}
+	return status
 }
 
 func continuityHint(err error) string {

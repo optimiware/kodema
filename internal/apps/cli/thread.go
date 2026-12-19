@@ -259,7 +259,7 @@ func runTaskCreate(ctx context.Context, config Config, args []string, ports Port
 		return failure(ports.Err, err)
 	}
 	if admission.watch {
-		return watchAdmission(ctx, config, ports, deps, result, format)
+		return watchAdmission(ctx, config, ports, deps, result, format, "")
 	}
 	if format == OutputJSON {
 		if err := renderResult(ports.Out, OutputJSON, result); err != nil {
@@ -965,17 +965,27 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 	}
 
 	var readView api.ThreadReadResult
-	if expectedVer == nil || len(outputRefs) > 0 || (seen["--expected-base-from-ref"] && len(inputPairs) == 0) {
+	forwarding := len(outputRefs) > 0 || (seen["--expected-base-from-ref"] && len(inputPairs) == 0)
+	if expectedVer == nil || forwarding {
 		_, fetched, readErr := fetchTaskRead(ctx, ports, threadID)
 		if readErr != nil {
 			return failure(ports.Err, readErr)
 		}
 		readView = fetched
-		if readView.CodingRevision != nil && (len(outputRefs) > 0 || seen["--expected-base-from-ref"]) {
-			return usage(ports.Err, "bound threads use explicit stage or delivery intent and thread bindings, not legacy forwarding")
+		guard := admission.Intent != "" || admission.ExpectedWorkCommit != nil || admission.ExpectedWorkRevision != nil
+		if restart && readView.CodingRevision != nil && !guard {
+			guard, err = codingRestart(ctx, ports, readView)
+			if err != nil {
+				return failure(ports.Err, err)
+			}
 		}
-		if expectedVer == nil {
-			if admission.Intent != "" && (readView.ThreadID != threadID || readView.LifecycleVersion == 0 || readView.LifecycleVersion > api.MaxSafeRevision) {
+		// Only an explicit generic selection may forward outputs on a bound
+		// thread. Control enforces the non-writing, non-completing policy.
+		if readView.CodingRevision != nil && forwarding && (pipelineTarget == "" || guard) {
+			return usage(ports.Err, "legacy forwarding requires an explicit generic pipeline, not a coding continuation")
+		}
+		if expectedVer == nil && guard {
+			if readView.ThreadID != threadID || readView.LifecycleVersion == 0 || readView.LifecycleVersion > api.MaxSafeRevision {
 				return failure(ports.Err, fmt.Errorf("missing or invalid admission snapshot"))
 			}
 			admission.guard(readView)
@@ -1068,17 +1078,18 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 			if retryStatus != ExitSuccess {
 				return retryStatus
 			}
-			result, err = ports.Client.Invoke(ctx, retryInv)
+			invocation = retryInv
+			result, err = ports.Client.Invoke(ctx, invocation)
 		}
 	}
 	if err != nil {
-		if admission.HasRunOptions() {
+		if admission.HasRunOptions() || restart {
 			return admissionFailure(ports.Err, err, invocation.Request, admission.ThreadRunOptions)
 		}
 		return failure(ports.Err, err)
 	}
 	if admission.watch {
-		return watchAdmission(ctx, config, ports, deps, result, format)
+		return watchAdmission(ctx, config, ports, deps, result, format, threadID)
 	}
 	if format == OutputJSON {
 		if err := renderResult(ports.Out, OutputJSON, result); err != nil {

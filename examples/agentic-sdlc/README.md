@@ -311,6 +311,7 @@ kodema services --kind opencode \
   --tenant tenant-local \
   --project project-local \
   --base-url "$KODEMA_URL" \
+  --git-url "${KODEMA_GIT_URL:-${KODEMA_URL}/git}" \
   --ca-file "$KODEMA_CA_FILE" \
   --credential-file /var/run/kodema/opencode-shop-cred \
   --state-dir /var/lib/kodema/opencode-shop \

@@ -271,6 +271,13 @@ func TestCodingInspectionAndWatch(t *testing.T) {
 			if code := cli.Run(t.Context(), testConfig(), strings.Fields(tc.cmd), ports); code != 0 {
 				t.Fatalf("%d %s", code, stderr)
 			}
+			if strings.Contains(tc.cmd, "--watch") {
+				lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+				if len(lines) != 2 || !json.Valid([]byte(lines[0])) || !json.Valid([]byte(lines[1])) ||
+					!strings.Contains(lines[0], `"thread_id":"t1"`) || !strings.Contains(lines[1], `"state":"succeeded"`) {
+					t.Fatalf("expected receipt followed by inspection as NDJSON: %s", out)
+				}
+			}
 			for _, want := range tc.want {
 				if !strings.Contains(out.String(), want) {
 					t.Fatalf("missing %q in %s", want, out)
@@ -308,5 +315,155 @@ func TestCodingApprovalTargetOnly(t *testing.T) {
 				t.Fatalf("%d %s", code, stderr)
 			}
 		})
+	}
+}
+
+func TestImplicitRestartGuardsPublishedRevision(t *testing.T) {
+	for _, tc := range []struct {
+		name, replacement string
+		unborn            bool
+	}{
+		{"before-first-publication", "", true}, {"replacement-after-publication", "Retry only the tests", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := codingView()
+			view.WriterExecutionID = "writer"
+			// A reader is current, but restart targets the live writer. Its immutable
+			// admission is older than thread.read, and another publication can race us
+			// without changing the lifecycle version.
+			initial := &api.CodingRevision{RepositoryBindingVersion: 3, TargetRef: view.TargetRef, BaseCommit: view.BaseCommit, CheckoutCommit: view.BaseCommit, WorkRefUnborn: true}
+			if tc.unborn {
+				view.CodingRevision = initial
+				view.WorkCommit = ""
+				view.SummaryRef = ""
+				view.Checks = nil
+			}
+			work := api.ExecutionWorkOrder{Version: 2, ThreadID: view.ThreadID, Title: view.Title, Instruction: "Original", Intent: api.IntentBuild, CodingRevision: initial, WorkRef: view.WorkRef, Repository: view.Repository, RepositoryResourceID: view.RepositoryResourceID, Metadata: map[string]string{}}
+			tr := &scriptedTransport{respond: func(_ context.Context, i int, inv api.Invocation) (api.Result, error) {
+				switch inv.Operation {
+				case "thread.read":
+					body, _ := json.Marshal(view)
+					return api.Result{Body: body}, nil
+				case "execution.inspect":
+					var req api.ExecutionInspectRequest
+					if json.Unmarshal(inv.Request.Input, &req) != nil || req.ExecutionID != "writer" {
+						t.Fatalf("wrong predecessor %s", inv.Request.Input)
+					}
+					body, err := json.Marshal(map[string]any{"execution_id": "writer", "thread_id": "t1", "state": "running", "work_order": work})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return api.Result{Body: body}, nil
+				case "thread.restart":
+					var req api.ThreadRestartRequest
+					if i != 2 || json.Unmarshal(inv.Request.Input, &req) != nil || req.Intent != "" || req.Instruction != tc.replacement || req.ExpectedWorkCommit == nil || *req.ExpectedWorkCommit != view.WorkCommit || req.ExpectedWorkRevision == nil || *req.ExpectedWorkRevision != view.WorkRevision || inv.Request.ExpectedVersion == nil || *inv.Request.ExpectedVersion != view.LifecycleVersion {
+						t.Fatalf("lost guard or changed selection: %s", inv.Request.Input)
+					}
+					next := strings.Repeat("2", 40)
+					revision := view.WorkRevision + 1
+					return api.Result{}, &api.Error{Code: api.CodeVersionConflict, Message: "candidate changed", Details: &api.ContinuityErrorDetails{Reason: "stale_candidate", WorkRevision: &revision, RecordedWorkCommit: &next}}
+				default:
+					t.Fatalf("unexpected %s", inv.Operation)
+					return api.Result{}, nil
+				}
+			}}
+			ports, _, stderr := testPorts(tr)
+			args := []string{"thread", "restart", "t1"}
+			if tc.replacement != "" {
+				args = append(args, "--instruction", tc.replacement)
+			}
+			code := cli.Run(t.Context(), testConfig(), args, ports)
+			calls := tr.recorded()
+			if code != cli.ExitFailure || len(calls) != 3 || !strings.Contains(stderr.String(), "stale_candidate") || calls[2].Request.IdempotencyKey == "" || !strings.Contains(stderr.String(), "--idempotency-key "+calls[2].Request.IdempotencyKey) {
+				t.Fatalf("%d %s", code, stderr)
+			}
+
+			// Supplying a generic pipeline cannot convert this coding restart
+			// into a history scan for forwarded inputs.
+			before := len(calls)
+			code = cli.Run(t.Context(), testConfig(), append(args, "--pipeline", "reader", "--input-from-output", "report=report.digest"), ports)
+			if code != cli.ExitUsage || len(tr.recorded()) != before+2 {
+				t.Fatalf("coding restart forwarded outputs: %d %s", code, stderr)
+			}
+		})
+	}
+}
+
+func TestRestartExactReplaySkipsObservation(t *testing.T) {
+	tr := &scriptedTransport{}
+	ports, _, stderr := testPorts(tr)
+	args := []string{"thread", "restart", "t1", "--expected-version", "8", "--expected-work-commit", "none", "--expected-work-revision", "0", "--idempotency-key", "replay"}
+	code := cli.Run(t.Context(), testConfig(), args, ports)
+	calls := tr.recorded()
+	if code != 0 || len(calls) != 1 || calls[0].Operation != "thread.restart" || calls[0].Request.IdempotencyKey != "replay" {
+		t.Fatalf("replay changed: %+v %s", calls, stderr)
+	}
+	var req api.ThreadRestartRequest
+	if json.Unmarshal(calls[0].Request.Input, &req) != nil || req.Intent != "" ||
+		req.ExpectedWorkCommit == nil || *req.ExpectedWorkCommit != "" || req.ExpectedWorkRevision == nil || *req.ExpectedWorkRevision != 0 {
+		t.Fatalf("lost explicit restart guards: %s", calls[0].Request.Input)
+	}
+}
+
+func TestBoundGenericReaderAndForwarding(t *testing.T) {
+	for _, cmd := range []string{"start", "restart"} {
+		t.Run(cmd, func(t *testing.T) {
+			view := codingView()
+			body, _ := json.Marshal(view)
+			tr := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
+				switch inv.Operation {
+				case "thread.read":
+					return api.Result{Body: body}, nil
+				case "execution.inspect":
+					return api.Result{Body: json.RawMessage(`{"thread_id":"t1","execution_id":"unrelated","state":"succeeded","writes_work_ref":false,"completes_thread":false,"actions":[{"index":0,"name":"report","state":"succeeded","outputs":{"digest":"report-1"}}]}`)}, nil
+				case "thread." + cmd:
+					var req api.ThreadRestartRequest
+					if json.Unmarshal(inv.Request.Input, &req) != nil || req.HasRunOptions() || req.PipelineID != "generic-reader" || !reflect.DeepEqual(req.Inputs, map[string]string{"report": "report-1"}) {
+						t.Fatalf("unexpected generic selection: %s", inv.Request.Input)
+					}
+					return api.Result{Body: json.RawMessage(`{"execution_id":"e2","lifecycle_version":9}`)}, nil
+				default:
+					t.Fatalf("unexpected operation %s", inv.Operation)
+					return api.Result{}, nil
+				}
+			}}
+			ports, _, stderr := testPorts(tr)
+			if code := cli.Run(t.Context(), testConfig(), []string{"thread", cmd, "t1", "--pipeline", "generic-reader", "--input-from-output", "report=report.digest"}, ports); code != 0 {
+				t.Fatalf("%d %s", code, stderr)
+			}
+		})
+	}
+}
+
+func TestWatchFailureAfterAdmission(t *testing.T) {
+	for _, tc := range []struct{ cmd, op, body string }{
+		{"thread run --title Cart --intent build --instruction Go", "thread.create_and_start", `{"thread_id":"t1","execution_id":"e2","lifecycle_version":9}`},
+		{"thread start t1 --intent build --instruction Go --expected-version 8", "thread.start", `{"execution_id":"e2","lifecycle_version":9}`},
+	} {
+		for _, format := range []string{"table", "json"} {
+			t.Run(tc.op+"/"+format, func(t *testing.T) {
+				tr := &scriptedTransport{}
+				ports, out, stderr := testPorts(tr)
+				tr.respond = func(_ context.Context, i int, inv api.Invocation) (api.Result, error) {
+					if i == 0 && inv.Operation == tc.op {
+						return api.Result{Body: json.RawMessage(tc.body)}, nil
+					}
+					if i != 1 || inv.Operation != "execution.inspect" || !strings.Contains(out.String(), "t1") || !strings.Contains(out.String(), "e2") {
+						t.Fatalf("unexpected call before receipt: %s stdout=%s", inv.Operation, out)
+					}
+					return api.Result{}, errors.New("disconnected")
+				}
+				code := cli.Run(t.Context(), testConfig(), append(strings.Fields(tc.cmd), "--watch", "--output", format), ports)
+				if code != cli.ExitFailure || len(tr.recorded()) != 2 || !strings.Contains(stderr.String(), "watch failed after admission") || !strings.Contains(stderr.String(), "kodema watch e2") || strings.Contains(stderr.String(), "retry only") {
+					t.Fatalf("%d %s", code, stderr)
+				}
+				if format == "json" {
+					var receipt api.ThreadCreateAndStartResult
+					if json.Unmarshal(out.Bytes(), &receipt) != nil || receipt.ThreadID != "t1" || receipt.ExecutionID != "e2" || receipt.LifecycleVersion != 9 {
+						t.Fatalf("bad receipt %s", out)
+					}
+				}
+			})
+		}
 	}
 }

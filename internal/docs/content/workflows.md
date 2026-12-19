@@ -29,7 +29,12 @@ and `--target-ref`; subsequent Builds restore the binding. `--agent-service-id`
 asserts the fixed service of the pipeline. `--reference` passes ordered KV pointers.
 `--stdin` preserves newlines. `thread run --intent build --title ... --instruction ...`
 creates and admits atomically. Only `thread restart` supersedes work; operator retry
-uses `thread start` without overrides. Avoid `--input-from-output` for coding.
+uses `thread start` without overrides. An implicit coding restart guards the
+observed thread revision even when the interrupted execution began on an older
+commit. On bound threads `--input-from-output` requires an explicitly selected
+generic read-only, non-completing stage. `--watch` prints the committed IDs
+first (one JSON record per line with `--output json`). If watching fails,
+resume with `kodema watch <execution-id>` instead of submitting work again.
 
 On uncertain delivery replay identical input, `--expected-version`, both guards
 (`none` and `0` before publication) and `--idempotency-key`. On stale candidate

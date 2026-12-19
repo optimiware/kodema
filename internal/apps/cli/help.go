@@ -23,11 +23,12 @@ Admission options:
   --expected-work-commit <sha|none>  Candidate guard (alias --expected-candidate)
   --expected-work-revision <n>       Revision guard, including 0 (alias --expected-revision)
   --idempotency-key <key>            Replay only identical input, lifecycle and guards after uncertain delivery
-  --watch                            Watch through terminal state or a request; --output json streams JSON
+  --watch                            Print receipt, then watch until terminal or a request (JSON: NDJSON)
 Use both guards to detect a return to the same SHA. Existing-thread coding commands
 read lifecycle and candidate once if --expected-version is omitted. To replay without a
 read supply that version and the original guards. No automatic restart or guard retry.
-Legacy --input-from-output and --expected-base-from-ref are generic only.`
+Legacy forwarding on bound threads requires an explicit generic reader pipeline.
+After admission, resume a disconnected watch with kodema watch <execution-id>.`
 
 const repairHelp = `After revision_drift inspect thread show and the exact observed commit in Git.
 Human Engineer/Admin only; stop writers and reconcile receives first. Supply all guards:
