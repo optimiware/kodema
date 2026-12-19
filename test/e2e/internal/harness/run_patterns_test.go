@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-// documentedLiveTests are the seven existing live e2e tests a release run must
+// documentedLiveTests are the eight existing live e2e tests a release run must
 // select. The test below confirms each one exists in the e2e package source.
 var documentedLiveTests = []string{
 	"TestE2E_AC01InstalledPipeline",
@@ -20,10 +20,10 @@ var documentedLiveTests = []string{
 	"TestE2E_AC11Materialization",
 	"TestE2E_AC12Outputs",
 	"TestE2E_AC13OrderedActions",
-	"TestE2E_AC16PlannedWait",
+	"TestE2E_AC16PlannedWait", "TestE2E_AC22ThreadWorkspace",
 }
 
-// documentedSmokeSubtests are the five release-smoke scenarios a default run
+// documentedSmokeSubtests are the six release-smoke scenarios a default run
 // must really execute. A subtest that is deleted or skipped is a missing
 // proof, not a pass, so each name is an explicit expected result.
 var documentedSmokeSubtests = []string{
@@ -31,7 +31,7 @@ var documentedSmokeSubtests = []string{
 	"TestReleaseSmoke/OperatorRetry",
 	"TestReleaseSmoke/ConversationHandoff",
 	"TestReleaseSmoke/ProtectedTask",
-	"TestReleaseSmoke/HumanPush",
+	"TestReleaseSmoke/HumanPush", "TestReleaseSmoke/ReverseWorkspace",
 }
 
 // TestHarnessDocumentedRunPatternsMatchTests proves every documented live

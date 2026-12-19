@@ -128,12 +128,16 @@ func liveScope(t *testing.T, instance *live) (tenant, project string) {
 // grant, so connection and grant share one scope. The token is never rendered.
 func liveSubscriberToken(ctx context.Context, t *testing.T, instance *live, label string) harness.Secret {
 	t.Helper()
+	return installedServiceToken(ctx, t, instance, label, "q01-sub-"+label+"-"+instance.runID, nil)
+}
+
+func installedServiceToken(ctx context.Context, t *testing.T, instance *live, label, serviceID string, capabilities []string) harness.Secret {
+	t.Helper()
 	admin := instance.smokeToken(t, harness.PersonaAdmin)
-	serviceID := "q01-sub-" + label + "-" + instance.runID
 	createdResult := instance.smokeCall(ctx, t, admin, api.MethodPost, "service.create", api.ServiceCreateRequest{
 		ProjectID: instance.projectID,
 		ServiceID: serviceID,
-		Roles:     []string{"engineer"},
+		Roles:     []string{"engineer"}, Capabilities: capabilities,
 	}, instance.key("ac14-service-"+label), nil)
 	created := decodeResult[api.ServiceCreateResult](t, createdResult)
 	issuedResult := instance.smokeCall(ctx, t, admin, api.MethodPost, "service.credential.issue",

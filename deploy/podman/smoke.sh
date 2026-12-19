@@ -147,6 +147,7 @@ export Q01_EVIDENCE_DIR="${Q01_EVIDENCE_DIR:-/tmp/oc/evidence/smoke-${run}}"
 # A narrowed selection is a diagnostic, never release evidence. Record it in
 # the summary and announce it loudly at the start and the end of the run.
 selection=full
+export KODEMA_SMOKE_CONTINUITY=1
 if [ "$preflight" -eq 1 ]; then
 	selection=preflight
 elif [ -n "${KODEMA_SMOKE_TEST_RUN:-}" ] || [ -n "${KODEMA_SMOKE_EXPECT:-}" ]; then
@@ -177,11 +178,13 @@ expected=(
 	TestE2E_AC12Outputs
 	TestE2E_AC13OrderedActions
 	TestE2E_AC16PlannedWait
+	TestE2E_AC22ThreadWorkspace
 	TestReleaseSmoke/RequestWait
 	TestReleaseSmoke/OperatorRetry
 	TestReleaseSmoke/ConversationHandoff
 	TestReleaseSmoke/ProtectedTask
 	TestReleaseSmoke/HumanPush
+	TestReleaseSmoke/ReverseWorkspace
 )
 if [ -n "${KODEMA_SMOKE_EXPECT:-}" ]; then
 	read -r -a expected <<<"$KODEMA_SMOKE_EXPECT"
@@ -216,7 +219,7 @@ selection_arguments() {
 		Q01_EVIDENCE_DIR="$Q01_EVIDENCE_DIR" \
 		"$verifier" "${expect_args[@]}" -- \
 		go test -race -tags=e2e -count=1 -timeout=30m -json \
-		-run "${KODEMA_SMOKE_TEST_RUN:-^(TestE2E_AC(01|02|09|11|12|13|16)|TestReleaseSmoke)}" ./test/e2e/
+		-run "${KODEMA_SMOKE_TEST_RUN:-^(TestE2E_AC(01|02|09|11|12|13|16|22)|TestReleaseSmoke)}" ./test/e2e/
 }
 
 if [ "$print_selection" -eq 1 ]; then

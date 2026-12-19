@@ -647,7 +647,7 @@ func TestReleaseSmokePreflightMatchesTheTest(t *testing.T) {
 }
 
 // TestReleaseSmokeScenarioListMatchesTheSmokeSelection proves the runbook and
-// the wrapper name the same 12-test release selection.
+// the wrapper name the same 14-test release selection.
 func TestReleaseSmokeScenarioListMatchesTheSmokeSelection(t *testing.T) {
 	smoke := readFile(t, filepath.Join(bundleRoot(t), "smoke.sh"))
 	// The wrapper builds one expected-name array for the release selection and
@@ -660,10 +660,10 @@ func TestReleaseSmokeScenarioListMatchesTheSmokeSelection(t *testing.T) {
 	want := map[string]bool{
 		"TestE2E_AC01InstalledPipeline": true, "TestE2E_AC02ImmutableAdmission": true,
 		"TestE2E_AC09CleanupAttributable": true, "TestE2E_AC11Materialization": true,
-		"TestE2E_AC12Outputs": true, "TestE2E_AC13OrderedActions": true, "TestE2E_AC16PlannedWait": true,
+		"TestE2E_AC12Outputs": true, "TestE2E_AC13OrderedActions": true, "TestE2E_AC16PlannedWait": true, "TestE2E_AC22ThreadWorkspace": true,
 		"TestReleaseSmoke/RequestWait": true, "TestReleaseSmoke/OperatorRetry": true,
 		"TestReleaseSmoke/ConversationHandoff": true, "TestReleaseSmoke/ProtectedTask": true,
-		"TestReleaseSmoke/HumanPush": true,
+		"TestReleaseSmoke/HumanPush": true, "TestReleaseSmoke/ReverseWorkspace": true,
 	}
 	if len(expected) != len(want) {
 		t.Fatalf("smoke.sh expects %d names; want %d", len(expected), len(want))
@@ -679,8 +679,8 @@ func TestReleaseSmokeScenarioListMatchesTheSmokeSelection(t *testing.T) {
 			t.Fatalf("the release-smoke runbook does not name the selected test %s", name)
 		}
 	}
-	if !strings.Contains(runbook, "12 selected") {
-		t.Fatal("the release-smoke runbook does not state the 12-test default selection")
+	if !strings.Contains(runbook, "14 selected") {
+		t.Fatal("the release-smoke runbook does not state the 14-test default selection")
 	}
 }
 
@@ -809,9 +809,9 @@ func TestSmokePreflightSelectionGoesThroughTheVerifier(t *testing.T) {
 	}
 	for _, name := range []string{
 		"TestE2E_AC01InstalledPipeline", "TestE2E_AC02ImmutableAdmission", "TestE2E_AC09CleanupAttributable",
-		"TestE2E_AC11Materialization", "TestE2E_AC12Outputs", "TestE2E_AC13OrderedActions", "TestE2E_AC16PlannedWait",
+		"TestE2E_AC11Materialization", "TestE2E_AC12Outputs", "TestE2E_AC13OrderedActions", "TestE2E_AC16PlannedWait", "TestE2E_AC22ThreadWorkspace",
 		"TestReleaseSmoke/RequestWait", "TestReleaseSmoke/OperatorRetry", "TestReleaseSmoke/ConversationHandoff",
-		"TestReleaseSmoke/ProtectedTask", "TestReleaseSmoke/HumanPush",
+		"TestReleaseSmoke/ProtectedTask", "TestReleaseSmoke/HumanPush", "TestReleaseSmoke/ReverseWorkspace",
 	} {
 		if !strings.Contains(stdout, "--expect\n"+name+"\n") {
 			t.Fatalf("the full selection omits %s:\n%s", name, stdout)
