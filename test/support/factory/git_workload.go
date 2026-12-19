@@ -241,25 +241,37 @@ func (fixture *GitFixture) WorkloadRepositoryURL(repository string) string {
 // the execution token is read from its product mount for each Git
 // authentication and supplied only through --config-env.
 func (fixture *GitFixture) WorkloadClonePushCommands(t testing.TB, ref string) ([]string, error) {
+	return fixture.workloadPushCommands(t, ref, false)
+}
+
+// WorkloadContinuationCommands starts from the exact service output even if
+// the remote default branch moved. No checkout is shared with the responder.
+func (fixture *GitFixture) WorkloadContinuationCommands(t testing.TB, ref string) ([]string, error) {
+	return fixture.workloadPushCommands(t, ref, true)
+}
+
+func (fixture *GitFixture) workloadPushCommands(t testing.TB, ref string, continuation bool) ([]string, error) {
 	t.Helper()
 	if fixture == nil || fixture.h == nil || fixture.h.TLS == nil {
 		return nil, errors.New("workload Git commands need the private-CA TLS fixture")
 	}
 	return workloadClonePushCommands(workloadGitSpec{
-		URL:       fixture.WorkloadRepositoryURL(GitProjectRepository),
-		CAPEM:     fixture.h.TLS.CAPEM,
-		WorkRef:   ref,
-		Directory: gitWorkloadRepository,
+		URL:          fixture.WorkloadRepositoryURL(GitProjectRepository),
+		CAPEM:        fixture.h.TLS.CAPEM,
+		WorkRef:      ref,
+		Directory:    gitWorkloadRepository,
+		Continuation: continuation,
 	})
 }
 
 // workloadGitSpec is the complete authored-command input. It carries no
 // credential: the commands read the mounted execution token themselves.
 type workloadGitSpec struct {
-	URL       string
-	CAPEM     []byte
-	WorkRef   string
-	Directory string
+	Continuation bool
+	URL          string
+	CAPEM        []byte
+	WorkRef      string
+	Directory    string
 }
 
 // workloadClonePushCommands renders the exact fail-fast command list. The
@@ -304,23 +316,36 @@ func workloadClonePushCommands(spec workloadGitSpec) ([]string, error) {
 			"  " + gitWorkloadAuthEnv + "=\"Authorization: Basic $(printf 'kodema:%s' \"$(cat " + shellQuote(gitWorkloadTokenPath) + ")\" | base64 -w0)\" \\\n" +
 			"  git -c http.followRedirects=false --config-env=http.extraHeader=" + gitWorkloadAuthEnv + " \"$@\"\n" +
 			"}",
-		"rm -rf -- " + directory,
-		"git_kodema clone --quiet " + shellQuote(spec.URL) + " " + directory,
-		"cd " + directory,
-		"printf 'git workload commit for %s\\n' " + shellQuote(spec.WorkRef) + " > workload-commit.txt",
+	}
+	if spec.Continuation {
+		commands = append(commands,
+			"test ! -e "+directory,
+			"git init -q "+directory,
+			"cd "+directory,
+			"git remote add origin "+shellQuote(spec.URL),
+			`candidate="$(cat /kodema/outputs/implement/candidate)"`,
+			`git_kodema fetch --no-tags origin "$candidate"`,
+			`git checkout -q --detach FETCH_HEAD`,
+			`test "$(git rev-parse HEAD)" = "$candidate"`)
+	} else {
+		commands = append(commands, "rm -rf -- "+directory,
+			"git_kodema clone --quiet "+shellQuote(spec.URL)+" "+directory, "cd "+directory)
+	}
+	commands = append(commands,
+		"printf 'git workload commit for %s\\n' "+shellQuote(spec.WorkRef)+" > workload-commit.txt",
 		"git add -- workload-commit.txt",
 		"git -c user.name=kodema -c user.email=kodema@example.invalid commit --quiet -m 'G6-B workload push'",
-		"git_kodema push --quiet origin " + shellQuote("HEAD:"+spec.WorkRef),
+		"git_kodema push --quiet origin "+shellQuote("HEAD:"+spec.WorkRef),
 		// The same mounted execution credential may not move the protected
 		// main ref without the committed approval. The managed hook must
 		// refuse it; an accepted push is the authority defect this guard
 		// exists for.
-		"if git_kodema push --quiet origin " + shellQuote("HEAD:"+gitWorkloadProtectedRef) + " >/dev/null 2>&1; then\n" +
-			"  printf 'protected-ref-accepted\\n' >&2\n" +
-			"  exit 1\n" +
+		"if git_kodema push --quiet origin "+shellQuote("HEAD:"+gitWorkloadProtectedRef)+" >/dev/null 2>&1; then\n"+
+			"  printf 'protected-ref-accepted\\n' >&2\n"+
+			"  exit 1\n"+
 			"fi",
 		"printf 'protected-ref-refused\\n'",
-	}
+	)
 	// The scan runs last, over the whole workspace the workload can write. A
 	// hit or a scan error returns non-zero through the pipeline, so the
 	// fail-fast action stops before printing its positive control.

@@ -252,6 +252,7 @@ type Options struct {
 	// GitService enables the optional host Git composition. It implies the
 	// private-CA TLS edge; see WithGitService.
 	GitService bool
+	liveGit    bool
 	// ModelFixture, when set, enables the optional configured model gateway
 	// against the deterministic upstream provider. The default factory stays
 	// model-disabled; see WithModelFixture.
@@ -901,6 +902,11 @@ func start(t *testing.T, variant runtimeVariant, options ...Option) *Harness {
 	// credential, bindings and listener; Close joins it before the Shell.
 	if opts.GitService {
 		startGitService(t, h)
+		if opts.liveGit {
+			// The worker needs the served API to register its bindings. Its
+			// ephemeral TLS endpoint is now known for controller composition.
+			h.RestartController()
+		}
 	}
 
 	return h

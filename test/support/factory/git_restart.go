@@ -92,6 +92,7 @@ func (fixture *GitFixture) Restart(t testing.TB) {
 		t.Fatalf("factory: plan the restarted Git service: %v", err)
 	}
 
+	plan.config.ProvisionTokenFile = fixture.provisionFile
 	ready := func(checkCtx context.Context) error {
 		_, stderr, code, runErr := fixture.client.run(checkCtx, fixture.h.AdminToken, "",
 			"ls-remote", "--quiet", fixture.client.repositoryURL(GitAdminRepository), "refs/heads/main")
