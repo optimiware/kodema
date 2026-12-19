@@ -2,6 +2,10 @@ kind: template
 name: kodema/merge-main@v1
 description: Check out a candidate change and merge it into the target ref via kodema step checkout and kodema step merge.
 params:
+  - name: coding
+    type: bool
+    default: false
+    description: Fast-forward the WorkOrder v2 delivery target from the admitted expected base to the published commit.
   - name: image
     type: string
     required: true
@@ -16,8 +20,8 @@ params:
     description: Optional repository name or path passed to kodema step checkout and merge --repo.
   - name: target_ref
     type: string
-    default: refs/heads/main
-    description: Target Git ref passed to kodema step merge --target-ref.
+    default: "@default"
+    description: Omit for the coding target or standalone refs/heads/main. An explicit empty string retains standalone input lookup.
   - name: from
     type: string
     default: ""
@@ -54,6 +58,7 @@ action:
   commands:
     - |
       set -- kodema step checkout "$STEP_WORKDIR"
+      if [ "{{ params.coding }}" = true ]; then set -- "$@" --coding; fi
       if [ -n "$STEP_REPO" ]; then set -- "$@" --repo "$STEP_REPO"; fi
       if [ -n "$STEP_FROM" ]; then set -- "$@" --from "$STEP_FROM"; fi
       if [ -n "$STEP_BRANCH" ]; then set -- "$@" --branch "$STEP_BRANCH"; fi
@@ -61,6 +66,12 @@ action:
       "$@"
     - |
       set -- kodema step merge "$STEP_WORKDIR"
+      if [ "{{ params.coding }}" = true ]; then
+        set -- "$@" --coding
+        if [ "$STEP_TARGET_REF" = "@default" ]; then STEP_TARGET_REF=; fi
+      elif [ "$STEP_TARGET_REF" = "@default" ]; then
+        STEP_TARGET_REF=refs/heads/main
+      fi
       if [ -n "$STEP_REPO" ]; then set -- "$@" --repo "$STEP_REPO"; fi
       if [ -n "$STEP_TARGET_REF" ]; then set -- "$@" --target-ref "$STEP_TARGET_REF"; fi
       if [ -n "$STEP_FROM" ]; then set -- "$@" --from "$STEP_FROM"; fi

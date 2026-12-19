@@ -27,6 +27,7 @@ const (
 // runStepCheckout clones/fetches/checks out a repository from $KODEMA_GIT_URL
 // into <dir>.
 func runStepCheckout(ctx context.Context, args []string, ports Ports, deps CommandDeps) int {
+	var coding bool
 	var (
 		repoFlag   string
 		fromFlag   string
@@ -37,6 +38,7 @@ func runStepCheckout(ctx context.Context, args []string, ports Ports, deps Comma
 		rootFlag   string
 	)
 	spec := newArgSpec()
+	spec.boolFlag(&coding, "--coding")
 	spec.stringFlag(&repoFlag, "--repo")
 	spec.stringFlag(&fromFlag, "--from")
 	spec.stringFlag(&branchFlag, "--branch")
@@ -60,6 +62,12 @@ func runStepCheckout(ctx context.Context, args []string, ports Ports, deps Comma
 		return usage(ports.Err, err.Error())
 	}
 
+	if coding {
+		if seen["--repo"] || seen["--branch"] || seen["--commit"] || seen["--ref"] || seen["--depth"] || seen["--from"] && fromFlag == "" {
+			return usage(ports.Err, "coding checkout accepts only --from <producer> and --root")
+		}
+		return runCodingStep(ctx, ports, deps, root, dir, "checkout", fromFlag, "")
+	}
 	depth := 0
 	if seen["--depth"] {
 		parsed, parseErr := strconv.Atoi(strings.TrimSpace(depthRaw))
@@ -268,6 +276,8 @@ func runStepCheckout(ctx context.Context, args []string, ports Ports, deps Comma
 // runStepPushWork validates HEAD, pushes HEAD:<target-ref> to the resolved
 // repository, and writes `branch` and `commit` outputs unless --no-outputs.
 func runStepPushWork(ctx context.Context, args []string, ports Ports, deps CommandDeps) int {
+	var coding bool
+	var summary string
 	var (
 		repoFlag   string
 		branchFlag string
@@ -275,6 +285,8 @@ func runStepPushWork(ctx context.Context, args []string, ports Ports, deps Comma
 		rootFlag   string
 	)
 	spec := newArgSpec()
+	spec.boolFlag(&coding, "--coding")
+	spec.stringFlag(&summary, "--summary-ref")
 	spec.stringFlag(&repoFlag, "--repo")
 	spec.stringFlag(&branchFlag, "--branch")
 	spec.boolFlag(&noOutputs, "--no-outputs")
@@ -298,6 +310,15 @@ func runStepPushWork(ctx context.Context, args []string, ports Ports, deps Comma
 		return usage(ports.Err, err.Error())
 	}
 
+	if coding {
+		if seen["--repo"] || seen["--branch"] || seen["--no-outputs"] || seen["--summary-ref"] && summary == "" {
+			return usage(ports.Err, "coding push-work accepts only --summary-ref <key> and --root")
+		}
+		return runCodingStep(ctx, ports, deps, root, dir, "push-work", "", summary)
+	}
+	if seen["--summary-ref"] {
+		return usage(ports.Err, "--summary-ref requires --coding")
+	}
 	var action string
 	if !noOutputs {
 		action, err = resolveStepAction(deps)
@@ -356,6 +377,7 @@ func runStepPushWork(ctx context.Context, args []string, ports Ports, deps Comma
 // fast-forward merge or --rebase, pushes to target_ref (carrying
 // `-o kodema.decision_id=<id>` when resolved), and writes `commit` output.
 func runStepMerge(ctx context.Context, args []string, ports Ports, deps CommandDeps) int {
+	var coding bool
 	var (
 		repoFlag       string
 		targetRefFlag  string
@@ -368,6 +390,7 @@ func runStepMerge(ctx context.Context, args []string, ports Ports, deps CommandD
 		rootFlag       string
 	)
 	spec := newArgSpec()
+	spec.boolFlag(&coding, "--coding")
 	spec.stringFlag(&repoFlag, "--repo")
 	spec.stringFlag(&targetRefFlag, "--target-ref")
 	spec.stringFlag(&fromFlag, "--from")
@@ -394,6 +417,15 @@ func runStepMerge(ctx context.Context, args []string, ports Ports, deps CommandD
 	root, err := resolveStepRoot(rootFlag, seen["--root"])
 	if err != nil {
 		return usage(ports.Err, err.Error())
+	}
+	if coding {
+		if seen["--repo"] || seen["--target-ref"] || seen["--from"] || seen["--branch"] || seen["--commit"] || seen["--rebase"] || seen["--no-outputs"] {
+			return usage(ports.Err, "coding merge accepts only --decision-id and --root")
+		}
+		if seen["--decision-id"] && validateStepDecisionID(decisionIDFlag) != nil {
+			return usage(ports.Err, "invalid decision ID")
+		}
+		return runCodingStep(ctx, ports, deps, root, dir, "merge", "", decisionIDFlag)
 	}
 	if seen["--target-ref"] && strings.TrimSpace(targetRefFlag) == "" {
 		return usage(ports.Err, "--target-ref requires a non-empty value")
