@@ -83,6 +83,7 @@ func isHarnessExecValueFlag(flagName string) bool {
 }
 
 type harnessExecOptions struct {
+	coding    bool
 	serverURL string
 	caFile    string
 	caFlagSet bool
@@ -104,6 +105,11 @@ func parseHarnessExecArgs(args []string) (harnessExecOptions, error) {
 		}
 		name, value, hasEq := strings.Cut(arg, "=")
 		switch name {
+		case "--coding":
+			if hasEq {
+				return opts, errors.New("--coding takes no value")
+			}
+			opts.coding = true
 		case "--server", "--server-url", "--url":
 			if !hasEq {
 				if i+1 >= len(args) {
@@ -266,6 +272,18 @@ func runHarnessExec(ctx context.Context, config Config, args []string, ports Por
 
 	proxyOrigin := "http://" + listener.Addr().String()
 	childEnv := buildHarnessChildEnv(collectHarnessParentEnv(deps), proxyOrigin, localKey)
+	if opts.coding {
+		step, err := loadCodingStep(ctx, ports, deps, defaultStepRoot, ".")
+		if err != nil {
+			return failure(ports.Err, err)
+		}
+		path, err := step.writeContext(ctx)
+		if err != nil {
+			return failure(ports.Err, err)
+		}
+		defer os.Remove(path)
+		childEnv = append(childEnv, "KODEMA_CODING_CONTEXT="+path)
+	}
 
 	cmd := exec.Command(opts.cmdArgs[0], opts.cmdArgs[1:]...)
 	cmd.Env = childEnv

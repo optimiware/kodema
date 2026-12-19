@@ -1131,10 +1131,10 @@ Flags:
 		description: `Subcommands:
   in         kodema step in <key|action.key> [--default <val>] [--root <dir>]
   out        kodema step out <key> [value] [--from-file <path>] [--stdin] [--kv] [--content-type <type>] [--root <dir>]
-  checkout   kodema step checkout <dir> [--repo <name>] [--from <action>] [--branch <ref>] [--commit <sha>] [--ref <ref>] [--depth <n>] [--root <dir>]
+  checkout   kodema step checkout <dir> [--coding] [--repo <name>] [--from <action>] [--branch <ref>] [--commit <sha>] [--ref <ref>] [--depth <n>] [--root <dir>]
   capture    kodema step capture <output-key> [--workdir <dir>] [--content-type <type>] [--max-bytes <n>] [--root <dir>] -- <cmd...>
-  push-work  kodema step push-work [dir] [--repo <name>] [--branch <ref>] [--no-outputs] [--root <dir>]
-  merge      kodema step merge [dir] [--repo <name>] [--target-ref <ref>] [--from <action>] [--branch <ref>] [--commit <sha>] [--decision-id <id>] [--rebase] [--no-outputs] [--root <dir>]`,
+  push-work  kodema step push-work [dir] [--coding [--summary-ref <key>]] [--repo <name>] [--branch <ref>] [--no-outputs] [--root <dir>]
+  merge      kodema step merge [dir] [--coding] [--repo <name>] [--target-ref <ref>] [--from <action>] [--branch <ref>] [--commit <sha>] [--decision-id <id>] [--rebase] [--no-outputs] [--root <dir>]`,
 	},
 	"step in": {
 		usage:   "kodema step in <key|action.key> [--default <val>] [--root <dir>]",
@@ -1162,11 +1162,16 @@ Flags:
   --root <dir>            Materialized runtime root directory (default: /kodema)`,
 	},
 	"step checkout": {
-		usage:   "kodema step checkout <dir> [--repo <name>] [--from <action>] [--branch <ref>] [--commit <sha>] [--ref <ref>] [--depth <n>] [--root <dir>]",
+		usage:   "kodema step checkout <dir> [--coding] [--repo <name>] [--from <action>] [--branch <ref>] [--commit <sha>] [--ref <ref>] [--depth <n>] [--root <dir>]",
 		summary: "Clone, fetch, and check out a repository from $KODEMA_GIT_URL into <dir>",
 		description: `Resolves the repository from --repo or <root>/inputs/repository against $KODEMA_GIT_URL,
 resolves target branch/commit/ref from explicit flags, --from <action> outputs (branch,
 commit/candidate), or <root>/inputs/{ref,target_ref}, and checks out into <dir>.
+
+With --coding, require /kodema/thread/work_order.json v2 matching execution.inspect.
+Check out its exact detached commit in an empty or matching clean directory.
+After a producer, --from <producer> is required and selects its declared commit
+output. No repository, branch, commit, ref or depth overrides.
 
 Flags:
   --repo <name>       Repository path under $KODEMA_GIT_URL (default: <root>/inputs/repository)
@@ -1193,11 +1198,18 @@ Flags:
   --root <dir>            Materialized runtime root directory (default: /kodema)`,
 	},
 	"step push-work": {
-		usage:   "kodema step push-work [dir] [--repo <name>] [--branch <ref>] [--no-outputs] [--root <dir>]",
+		usage:   "kodema step push-work [dir] [--coding [--summary-ref <key>]] [--repo <name>] [--branch <ref>] [--no-outputs] [--root <dir>]",
 		summary: "Push HEAD to a work branch and emit branch and commit outputs",
 		description: `Validates HEAD in [dir] (default: .), pushes HEAD:<branch-ref> to $KODEMA_GIT_URL/<repo>
 (defaulting branch to refs/heads/work/$KODEMA_THREAD), and writes branch and commit to
 <root>/outputs/$KODEMA_ACTION/{branch,commit} unless --no-outputs is set.
+
+With --coding, only the running WorkOrder v2 producer can push. Saves the
+proposal in project KV before pushing with the admitted exact lease and
+action version, then writes the publishes_revision
+commit output and optional --summary-ref (project KV key) to their mapped keys.
+No repository, branch or output overrides. Settlement publishes the revision.
+Never retry an uncertain push.
 
 Flags:
   --repo <name>     Repository path under $KODEMA_GIT_URL (default: <root>/inputs/repository)
@@ -1206,13 +1218,16 @@ Flags:
   --root <dir>      Materialized runtime root directory (default: /kodema)`,
 	},
 	"step merge": {
-		usage:   "kodema step merge [dir] [--repo <name>] [--target-ref <ref>] [--from <action>] [--branch <ref>] [--commit <sha>] [--decision-id <id>] [--rebase] [--no-outputs] [--root <dir>]",
+		usage:   "kodema step merge [dir] [--coding] [--repo <name>] [--target-ref <ref>] [--from <action>] [--branch <ref>] [--commit <sha>] [--decision-id <id>] [--rebase] [--no-outputs] [--root <dir>]",
 		summary: "Fast-forward merge or rebase a candidate onto target_ref and push with decision_id",
 		description: `Fetches target_ref (default: <root>/inputs/target_ref or refs/heads/main) and the
 candidate from --branch/--commit/--from <action>, performs a fast-forward merge (or
 rebases candidate onto target_ref with --rebase), pushes to target_ref with
 -o kodema.decision_id=<id> when a decision ID is resolved, and writes the resulting
 commit SHA to <root>/outputs/$KODEMA_ACTION/commit unless --no-outputs is set.
+
+With --coding, fast-forward only the WorkOrder v2 delivery target at its
+expected_base to the published commit. Only --decision-id and --root may accompany it.
 
 Flags:
   --repo <name>         Repository path under $KODEMA_GIT_URL (default: <root>/inputs/repository)
@@ -1232,11 +1247,15 @@ Flags:
   exec   kodema harness exec [--server <url>] [--ca-file <path>] [--token-file <path>] -- <cmd...>`,
 	},
 	"harness exec": {
-		usage:   "kodema harness exec [--server <url>] [--ca-file <path>] [--token-file <path>] -- <cmd...>",
+		usage:   "kodema harness exec [--coding] [--server <url>] [--ca-file <path>] [--token-file <path>] -- <cmd...>",
 		summary: "Run a child command with a loopback LLM reverse proxy that handles TLS CA trust and live token rotation",
 		description: `Starts an ephemeral loopback-only HTTP reverse proxy on 127.0.0.1:0 for the
 lifetime of <cmd...>, forwarding /llm/<provider>/* to $KODEMA_URL/llm/<provider>/*
 over TLS trusting --ca-file ($KODEMA_CA_FILE).
+
+Use --coding from the producer's clean detached checkout. The child receives
+KODEMA_CODING_CONTEXT, a temporary JSON file with instruction, separate handoff
+answer, feedback data and verified project KV text (256 KiB total reference limit).
 
 On every upstream request, the proxy reads the current execution token fresh from
 --token-file (default $KODEMA_TOKEN_FILE or /kodema/secrets/KODEMA_TOKEN) so live
