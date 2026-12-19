@@ -622,6 +622,37 @@ func TestMigration0021ThreadContinuityUpgrade(t *testing.T) {
 	}
 }
 
+// Pre-upgrade approved verifications must never become managed receive proof.
+func TestMigration0022ManagedReceiveUpgrade(t *testing.T) {
+	ctx := t.Context()
+	shard := pgtest.Start(t)
+	runner := pgtest.NewMigrationRunner(shard)
+	if applied, err := runner.Apply(ctx, 21); err != nil || len(applied) != 21 {
+		t.Fatalf("apply through 0021: %v %v", applied, err)
+	}
+	scope := seedVerifiedBinding(ctx, t, shard)
+	shard.SeedReceipt(ctx, scope, "receipt", "principal-1", "thread.start", "start", "legacy", `{"execution_id":"legacy"}`)
+	before := fullRow(ctx, t, shard, "verifications", "verification-1")
+	receipt := fullRow(ctx, t, shard, "receipts", "receipt")
+	if applied, err := runner.Apply(ctx, 22); err != nil || len(applied) != 1 || applied[0].Name != "0022_managed_receive.sql" {
+		t.Fatalf("upgrade from 0021: %v %v", applied, err)
+	}
+	if again, err := runner.Apply(ctx, 22); err != nil || len(again) != 0 {
+		t.Fatalf("0022 replay: %v %v", again, err)
+	}
+	after, err := pgtest.ScalarString(ctx, shard.Admin(), `SELECT
+		(to_jsonb(v)-'actor_kind'-'work_parent_id'-'work_push'-'work_source_id'-'work_event_id')::text
+		FROM verifications v WHERE id='verification-1' AND actor_kind IS NULL AND work_parent_id IS NULL
+		AND work_push IS NULL AND work_source_id IS NULL AND work_event_id IS NULL`)
+	if err != nil || before != after || receipt != fullRow(ctx, t, shard, "receipts", "receipt") {
+		t.Fatalf("0022 changed historical verification or receipt: %v", err)
+	}
+	_, err = pgtest.ExecSQL(ctx, shard.Admin(), `UPDATE verifications SET work_source_id='source', work_event_id='event' WHERE id='verification-1'`)
+	if pgErr := pgtest.RequireSQLState(t, err, "23514", "report without verified attempt"); pgErr.ConstraintName != "verifications_work_pair" {
+		t.Fatalf("unexpected managed report constraint %q", pgErr.ConstraintName)
+	}
+}
+
 // Exercise the SQL constraints directly, bypassing the Go builders.
 func TestMigration0021CodingConstraints(t *testing.T) {
 	ctx := t.Context()

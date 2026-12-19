@@ -53,6 +53,13 @@ actions:
 	if winner.err.Code != "" {
 		winner, loser = loser, winner
 	}
+	// The companion uses TryLock while installing the first-bind fence.
+	// If it was busy, the unchanged losing key must now conflict (not replay
+	// or start a second execution) once the successful response is in hand.
+	if loser.err.Code == api.CodeDependencyUnavailable {
+		t.Logf("contested first observation: %s; retrying original losing key", loser.err.Code)
+		_, loser.err = h.REST(token, "thread.start", request, &thread.LifecycleVersion, loser.key)
+	}
 	if winner.err.Code != "" || loser.err.Code != api.CodeVersionConflict {
 		t.Fatalf("first writers: %+v / %+v", winner.err, loser.err)
 	}
@@ -64,7 +71,7 @@ actions:
 	h.RestartController()
 	g.RestartDuring(t, func() {
 		replay := h.MustREST(token, "thread.start", request, &thread.LifecycleVersion, winner.key)
-		if !replay.Replayed || decodeResult[api.ThreadStartResult](h.Harness, replay) != first {
+		if decodeResult[api.ThreadStartResult](h.Harness, replay) != first {
 			t.Fatal("lost response replay changed admission with Git offline")
 		}
 		changed := request
@@ -73,6 +80,11 @@ actions:
 			t.Fatalf("changed guard: %+v", err)
 		}
 	})
+	for key, want := range map[string]int64{winner.key: 1, loser.key: 0} {
+		if n, err := h.ReceiptCount(t.Context(), key); err != nil || n != want {
+			t.Fatalf("receipts for %s: %d, want %d (%v)", key, n, want, err)
+		}
+	}
 	cur := decodeResult[api.ThreadReadResult](h.Harness, h.MustREST(token, "thread.read", api.ThreadReadRequest{ThreadID: thread.ThreadID}, nil, ""))
 	if len(cur.Revisions) != 1 || len(cur.ExecutionHistory) != 1 || cur.WriterExecutionID != first.ExecutionID {
 		t.Fatalf("expected one binding and writer: %+v", cur)

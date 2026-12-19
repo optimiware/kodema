@@ -215,6 +215,7 @@ selection_arguments() {
 	done
 	printf '%s\n' bash "$runner" -- env \
 		KODEMA_REQUIRE_INFRA=1 Q01_REQUIRE_INSTALLATION=1 \
+		Q01_NATS_URL="nats://127.0.0.1:${NATS_PORT}" \
 		Q01_INSTALLATION_FILE="$installation_file" \
 		Q01_EVIDENCE_DIR="$Q01_EVIDENCE_DIR" \
 		"$verifier" "${expect_args[@]}" -- \
@@ -249,11 +250,16 @@ token_dir="$(mktemp -d "${TMPDIR:-/tmp}/kodema-smoke-${run}.XXXXXX")"
 chmod 700 "$token_dir"
 
 install_attempted=0
+restart_pid=
 cleanup_done=0
 cleanup_status=0
 cleanup() {
 	local status=$?
 	trap - EXIT INT TERM
+	if [ -n "${restart_pid:-}" ]; then
+		kill "$restart_pid" 2>/dev/null || true
+		wait "$restart_pid" 2>/dev/null || true
+	fi
 	if [ "$cleanup_done" -eq 0 ]; then
 		cleanup_done=1
 		if [ "$install_attempted" -eq 1 ]; then
@@ -560,6 +566,10 @@ if [ "${KODEMA_SMOKE_CONTINUITY:-0}" = 1 ]; then
 	# shellcheck source=continuity.sh
 	. "${bundle_dir}/continuity.sh"
 	continuity_probe
+	mkfifo -m 600 "$token_dir/restart"
+	continuity_restarts &
+	restart_pid=$!
+	export KODEMA_SMOKE_CHECKPOINT="$token_dir/restart"
 fi
 
 {

@@ -58,7 +58,7 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 		return i.smokeApplyPipeline(ctx, t, alice, label+"-"+i.runID, []byte(yaml), i.key("apply-"+label)).PipelineID
 	}
 	first := apply("service", fmt.Sprintf(serviceBuild, agent))
-	second := apply("container", fmt.Sprintf(containerBuild, i.image, summary))
+	second := apply("container", fmt.Sprintf(containerBuild, i.image, i.projectID, summary))
 	if reverse {
 		first, second = second, first
 	}
@@ -121,6 +121,30 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	b1, c1 := build(created.ExecutionID, base, firstInstruction, harness.PersonaEngineer, !reverse, 1)
 	if b1.PipelineID != first || !b1.WorkOrder.WorkRefUnborn {
 		t.Fatal("defaults or first checkout not honored")
+	}
+	if pipe := os.Getenv("KODEMA_SMOKE_CHECKPOINT"); pipe != "" {
+		phase := "forward"
+		if reverse {
+			phase = "reverse"
+		}
+		f, err := os.OpenFile(pipe, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = fmt.Fprintln(f, phase)
+		if closeErr := f.Close(); err != nil || closeErr != nil {
+			t.Fatalf("restart signal: %v %v", err, closeErr)
+		}
+		_, _, err = smoke.Wait(ctx, 250*time.Millisecond, 3*time.Minute, "component restart", func(context.Context) (bool, error) {
+			_, err := os.Stat(filepath.Join(filepath.Dir(pipe), phase+".ready"))
+			if os.IsNotExist(err) {
+				return false, nil
+			}
+			return err == nil, err
+		}, func(ready bool) bool { return ready })
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	if create() != created {
 		t.Fatal("lost-response replay changed admission")
@@ -228,7 +252,17 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	if reverse {
 		name, probe = "ReverseWorkspace", "TestReleaseSmoke-ReverseWorkspace"
 	}
-	i.recordScenario(t, name, probe, &final, started, time.Now().UTC(), map[string]any{"thread_id": id, "base": base, "c1": c1.WorkCommit, "c2": c2.WorkCommit, "first_actor": c1.WorkActor, "second_actor": c2.WorkActor, "first_execution": b1.ExecutionID, "second_execution": b2.ExecutionID, "verification_id": report.CausationID, "report_id": report.ID})
+	for n, run := range []api.ExecutionInspectResult{b1, b2} {
+		pin := []api.ThreadReadResult{c1, c2}[n]
+		i.recordScenario(t, fmt.Sprintf("%sC%d", name, n+1), probe, &run, started, time.Now().UTC(), map[string]any{
+			"thread_id": id, "candidate": pin.WorkCommit, "expected_base": run.WorkOrder.CheckoutCommit,
+			"actor": pin.WorkActor.ID, "action_id": actionByName(t, run, "implement").ActionID,
+		})
+	}
+	i.recordScenario(t, name, probe, &final, started, time.Now().UTC(), map[string]any{
+		"thread_id": id, "expected_base": base, "candidate": c2.WorkCommit, "target_ref": protectedTargetRef,
+		"verification_id": report.CausationID, "report_id": report.ID,
+	})
 }
 
 func workspaceRefusal(t *testing.T, err error, status int, reason string) {
@@ -289,7 +323,19 @@ func (i *live) servicePublish(ctx context.Context, t *testing.T, token harness.S
 	w := view.WorkOrder
 	a := actionByName(t, view, "implement")
 	g := i.serviceCheckout(ctx, t, token, url, w.CheckoutCommit)
-	candidate := g.commit(ctx, t, g.dir, "cart-"+execution, w.Instruction+"\n", w.Instruction)
+	file, content := "cart-"+w.ThreadID+".sh", `if [ "$#" = 0 ]; then echo empty; else echo items; fi`+"\n"
+	if w.WorkRevision == 1 {
+		if len(w.Feedback) != 1 || w.Feedback[0].Note != revisionNote {
+			t.Fatal("service did not receive review")
+		}
+		obj, err := client.KVGet(ctx, i.workspaceClient(t, token), i.projectID, w.PlanRef)
+		if err != nil || string(obj.Data) != "Test an empty cart" {
+			t.Fatal("service could not restore plan")
+		}
+		content = `test "$(sh ` + file + `)" = empty` + "\n"
+		file = "test-" + file
+	}
+	candidate := g.commit(ctx, t, g.dir, file, content, w.Instruction)
 	g.mustRun(ctx, t, g.dir, "push", "-o", fmt.Sprintf("kodema.work=%s:%s:%d", execution, a.ActionID, a.Version), "--force-with-lease="+w.WorkRef+":"+w.WorkCommit, url, candidate+":"+w.WorkRef)
 	if err := os.RemoveAll(g.root); err != nil {
 		t.Fatal(err)
@@ -354,6 +400,7 @@ settles_thread: false
 inputs:
   - {key: checkout, from: thread.checkout_commit, required: true}
   - {key: instruction, from: thread.instruction, required: true}
+  - {key: plan, from: thread.plan_ref}
 actions:
   - name: implement
     image: %s
@@ -365,8 +412,18 @@ actions:
         test ! -e repo
         kodema step checkout /workspace/repo --coding
         test "$(git -C repo rev-parse HEAD)" = "$(cat /kodema/inputs/checkout)"
-        cp /kodema/inputs/instruction repo/cart-regression
-        git -C repo add cart-regression
+        file="cart-$KODEMA_THREAD.sh"
+        if test -f /kodema/inputs/plan; then
+          kodema kv get "$(cat /kodema/inputs/plan)" --project %s --out /workspace/plan
+          test "$(cat plan)" = 'Test an empty cart'
+          grep -Fq 'Cover empty carts with a regression test' /kodema/thread/work_order.json
+          echo 'test "$(sh '"$file"')" = empty' > "repo/test-$file"
+          (cd repo && sh "test-$file")
+          git -C repo add "test-$file"
+        else
+          echo 'if [ "$#" = 0 ]; then echo empty; else echo items; fi' > "repo/$file"
+          git -C repo add "$file"
+        fi
         git -C repo -c user.name=builder -c user.email=builder@example.invalid commit -m "Cart change"
         kodema step push-work /workspace/repo --coding --summary-ref %s
 `
@@ -383,6 +440,7 @@ actions:
       - kodema step checkout /workspace/repo --coding
       - test "$(git -C repo rev-parse HEAD)" = "$(cat /kodema/inputs/candidate)"
       - git -C repo fsck --strict --no-dangling
+      - test "$(sh repo/cart-$KODEMA_THREAD.sh)" = empty
 `
 
 const deliveryPipeline = `writes_work_ref: true
