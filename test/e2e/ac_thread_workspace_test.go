@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -254,6 +255,14 @@ func (i *live) compareWorkspace(ctx context.Context, t *testing.T, token harness
 	if code != cli.ExitSuccess || json.Unmarshal(out.Bytes(), &got) != nil || !reflect.DeepEqual(got, rest) {
 		t.Fatalf("thread show disagrees with desktop REST projection for revision %d (exit %d)", rest.WorkRevision, code)
 	}
+	cmd := exec.CommandContext(ctx, "node", "testdata/smoke/read-thread.mjs", i.config.APIURL, rest.ThreadID)
+	cmd.Env = []string{"NODE_EXTRA_CA_CERTS=" + i.config.CAPEM}
+	cmd.Stdin = bytes.NewReader([]byte(token))
+	data, err := cmd.Output()
+	var desktop api.ThreadReadResult
+	if err != nil || json.Unmarshal(data, &desktop) != nil || !reflect.DeepEqual(got, desktop) {
+		t.Fatalf("desktop SDK disagrees with CLI at revision %d (Node 22 and built sdk/ts required): %v", rest.WorkRevision, err)
+	}
 }
 
 // Each service gets a new private HOME, token file and detached repository.
@@ -334,6 +343,7 @@ inputs:
 actions:
   - name: implement
     request: service/%s
+    subject: {mode: implement}
     timeout: 5m
     outputs: [candidate, summary]
     publishes_revision: {commit: candidate, summary: summary}

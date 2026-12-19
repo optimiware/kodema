@@ -75,9 +75,9 @@ reads a credential, so time spent queued is never measured.
 
 `test/e2e` reads only an installation descriptor, so the same proofs run on
 `kodema serve --profile test` under Podman and on a Kubernetes installation.
-The suite selects `^TestE2E_(AC|Parity$|InstallationAccess$)`: the 24 tests of
+The suite selects `^TestE2E_(AC|Parity$|InstallationAccess$)`: the 26 tests of
 `suite.PortableE2ETests`. `TestReleaseSmoke` is left out because the AC04, AC05,
-AC14, AC17 and AC18 tests run its five scenarios.
+AC14, AC17 and AC18 tests run its original five scenarios. AC22 runs the service-first journey; full smoke also reverses the producer order.
 
 Rules a new e2e test must follow (`TestPortableE2ESelectionMatchesThePackage`
 enforces them):
@@ -88,7 +88,7 @@ enforces them):
   `smokeRequireNoExecutionWithActions`.
 - A test that must assert on project-wide state omits `e2eParallel` and is
   listed in `suite.SerialE2ETests`. Go runs such tests alone, before any
-  parallel test starts. `TestE2E_Parity` is the only one: it compares the page
+  parallel test starts. AC22 replaces and restores project coding defaults. `TestE2E_Parity` compares the page
   after the project's event tail across the REST, MCP and CLI edges.
 - A test that advances a protected ref gets its repository from
   `requireProtectedRepository`. Scenarios spread over the installation's

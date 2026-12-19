@@ -334,6 +334,33 @@ trailing newline removed from each value. A refused value fails the action;
 its message is in `kodema logs <execution-id> --action source --stream stderr`.
 Commands start in `/workspace`, which the actions of one execution share.
 
+## From manual handoffs to coding threads
+
+Follow the [tested SDLC recipe](../../examples/sdlc/README.md) to apply the
+producer, verifier and delivery definitions. Use a seeded repository with
+[managed receive and retention](managed-receive.md). As project Admin read
+`kodema project coding-defaults read`, then replace the tuple with
+`kodema project coding-defaults set --expected-version "$CONFIG_VERSION" --pipeline "$BUILD" --repository-resource-id "$RESOURCE_ID" --target-ref refs/heads/main`.
+The repository may be omitted for a sole eligible binding. Clearing defaults
+does not detach existing threads.
+
+```sh
+kodema thread run --intent build --title 'Empty cart' --instruction 'Handle empty carts' --watch
+# On Bob's machine, use the returned thread ID and his own login.
+kodema thread show "$T"
+kodema thread build "$T" 'Address review' --pipeline "$SECOND_BUILD"
+```
+
+Replace cross-run `--input-from-output` forwarding with declared `thread.*`
+inputs. Use `--intent stage` for advisory verification and `--intent delivery`
+for protected review and integration. The ordinary Build resolves the coding
+default again. It does not reuse delivery. After a lost reply retry the exact
+request and key. On a stale candidate inspect again before resubmitting;
+on [drift](managed-receive.md#recovering-drift-after-an-interrupted-push)
+inspect both commits before explicit adoption or reset. Neither grants approval.
+For a partial legacy binding start a new thread with durable references.
+Standalone executions, generic threads and push triggers need no conversion.
+
 ## Zero-config agent & interactive task threads
 
 Start a local project agent in one command, converse with it on a shared task

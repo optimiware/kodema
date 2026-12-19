@@ -53,6 +53,7 @@ Every AC requires both its local cases and the later real proof.
 | 18 Task progress | S-PROGRESS/EDIT; P06/P12/P13 | I04 old-event immunity and operator retry history |
 | 19 Authorization/verification | Operation matrix, exact matching, secrecy; P03/P21 | I03, I05, Q02 local/remote parity and fresh revocation |
 | 20 Independent Git | Import boundary, rules, journal/retention; P23 | I03, I05, Q03 real journal replay/retention/restore, including `refs/kodema/keep/<sha>` |
+| 22 Thread continuity | Service and container producers, cold restoration, evidence and protected delivery | [TestE2E_AC22ThreadWorkspace](../../test/e2e/ac_thread_workspace_test.go) and `TestReleaseSmoke/ReverseWorkspace` |
 | 21 Installed thread workflow | Thread materialization, stage transition, restart and cursor cases | [TestE2E_AC21V06Capabilities](../../test/e2e/ac_v06_test.go): discovery, files, multi-stage handoff, supersession and SSE resume |
 
 ### Cross-operation scenarios
@@ -72,7 +73,7 @@ These are **required target cases**, not a list of passing tests. The [portable 
 
 ### Thread continuity
 
-Proposed [continuity fixtures](thread-continuity-contract.md#documentation-fixtures) are test vectors, not passing tests. Each [#170](https://github.com/optimiware/kodema/issues/170) implementation owner below translates its cases into executable proof. Exercise both stores for transactional changes. Reserve an installed AC number only when registered.
+The [continuity fixtures](thread-continuity-contract.md#documentation-fixtures) are test vectors, not passing tests. Each [#170](https://github.com/optimiware/kodema/issues/170) implementation owner below translates its cases into executable proof. Exercise both stores for transactional changes. AC22 and the reversed smoke case share the installed journey.
 
 | Invariant | Shortest adverse schedule → required observation | Test owner · proof |
 |---|---|---|
