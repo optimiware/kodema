@@ -613,7 +613,16 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	notifyingStore.onEvents = threadEmitter.ObserveEvents
 	notifyingController.onEvents = threadEmitter.ObserveEvents
 
+	// Enable only with managed receive enforcement (#181) AND atomic
+	// publication (#182). A configured read companion alone isn't sufficient.
+	const managedCodingReady = false
+	var coding *thread.CodingAdmission
+	if managedCodingReady && companion != nil {
+		coding = &thread.CodingAdmission{Reader: identityAdapter, Fences: taskAdapter,
+			Workspace: thread.GitWorkspace{Reader: admissionRefHeads.Coding}}
+	}
 	taskService, err := thread.NewService(thread.ServiceConfig{
+		Coding:     coding,
 		Clock:      clock,
 		IDs:        ids,
 		Authorizer: authorizer,

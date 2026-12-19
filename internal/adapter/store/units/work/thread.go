@@ -556,6 +556,8 @@ func (adapter *Task) Create(ctx context.Context, unit thread.CreateUnit) (thread
 	if unit.Start != nil {
 		start := *unit.Start
 		switch {
+		case start.Snapshot.WorkOrder != nil && start.Snapshot.WorkOrder.Version == 2 && start.Guard == nil:
+			return thread.CreateResult{}, fault.New(fault.InvalidInput, "coding creation requires a workspace guard")
 		case start.Owner != unit.Owner:
 			return thread.CreateResult{}, fault.New(fault.InvalidInput, "nested start owner does not match the creation scope")
 		case start.ThreadID != unit.ThreadID:
@@ -795,6 +797,9 @@ func (adapter *Task) Start(ctx context.Context, unit thread.StartUnit) (thread.S
 		"purged_at":         nil,
 	}
 	if unit.Guard == nil {
+		if unit.Snapshot.WorkOrder != nil && unit.Snapshot.WorkOrder.Version == 2 {
+			return thread.StartResult{}, fault.New(fault.InvalidInput, "coding start requires a workspace guard")
+		}
 		// Generic admission did not observe a bound workspace. Never
 		// commit it over a concurrent first binding, even after writer exit.
 		taskExpect["base_commit"] = nil
@@ -940,7 +945,7 @@ func (adapter *Task) Start(ctx context.Context, unit thread.StartUnit) (thread.S
 		Events:  unit.Events,
 	})
 	if err != nil {
-		if !replaying && isWriter {
+		if !replaying && isWriter && unit.Guard == nil {
 			if class, ok := fault.ClassOf(err); ok && class == fault.VersionConflict {
 				if latestRow, rErr := adapter.readTaskRow(ctx, unit.Owner, unit.ThreadID); rErr == nil {
 					if activeWriter := id.ExecutionID(textValue(latestRow, "writer_execution_id")); activeWriter != "" {
@@ -1035,6 +1040,11 @@ func (adapter *Task) Ask(ctx context.Context, unit thread.AskUnit) (thread.AskRe
 	}
 	var locks []store.Lock
 	var extraCancelWrites []store.Write
+	if unit.Guard == nil && (unit.SourceExecution != "" || unit.Selection != nil && unit.Selection.PipelineID != "") {
+		// A legacy ask prepared before first binding must not interrupt a
+		// coding execution without a live receive fence.
+		taskExpect["base_commit"] = nil
+	}
 	if unit.Selection != nil {
 		values["question_selection"], err = jsonColumn(unit.Selection)
 		if err != nil {
@@ -1320,6 +1330,9 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 		"question_id":       string(unit.QuestionID),
 	}
 	if admitsExecution && unit.Guard == nil {
+		if unit.Snapshot.WorkOrder != nil && unit.Snapshot.WorkOrder.Version == 2 {
+			return thread.ReplyResult{}, fault.New(fault.InvalidInput, "coding reply requires a workspace guard")
+		}
 		taskExpect["base_commit"] = nil
 	}
 	var locks []store.Lock

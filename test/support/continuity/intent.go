@@ -96,6 +96,7 @@ func RunIntent(t *testing.T, db backend) {
 	disabled, err := thread.NewService(config)
 	must(t, err)
 	config.Coding = &thread.CodingAdmission{Reader: adapter, Fences: tasks, Workspace: live}
+	t.Run("git-admission", func(t *testing.T) { checkGitAdmission(t, db, config, alice, ruth) })
 	s, err := thread.NewService(config)
 	must(t, err)
 	content := func(key string) receipt.Content { return receipt.Content{MediaType: "text/plain", Bytes: []byte(key)} }
@@ -281,5 +282,47 @@ func RunIntent(t *testing.T, db backend) {
 		!slices.Equal(order.References, []string{ref, "commit:abc", ref}) || order.WorkCommit != live.Tip || after.Snapshot.Inputs["target_tip"] != live.Target ||
 		!maps.Equal(get().Inputs, bound.Inputs) || !maps.Equal(after.Snapshot.InputBindings, bound.InputBindings) {
 		t.Fatalf("interrupted admission lost: %+v", after)
+	}
+
+	// An unpublished push must not move a reader's checkout. Then publish
+	// during the next reader's preparation; the stale transaction must lose
+	// even though neither the lifecycle nor the current execution changed.
+	live.Offline = false
+	c1, c2 := live.Tip, strings.Repeat("2", 40)
+	live.Tip = c2
+	rev := uint64(1)
+	verify := thread.StartCommand{Actor: alice, Scope: scope, ThreadID: first.ThreadID, ExpectedLifecycleVersion: answered.LifecycleVersion,
+		CallerKey: "verify-c1", Content: content("verify-c1"), PipelineID: "verify",
+		Run: api.ThreadRunOptions{Intent: api.IntentStage, ExpectedWorkCommit: &c1, ExpectedWorkRevision: &rev}}
+	pinned, err := s.Start(ctx, verify)
+	must(t, err)
+	verify.ExpectedLifecycleVersion = pinned.LifecycleVersion
+	verify.CallerKey, verify.Content = "race-c2", content("race-c2")
+	live.Before = func(thread.WorkspaceRequest) {
+		f, err := tasks.ReadCodingFence(ctx, scope, first.ThreadID)
+		must(t, err)
+		agg, err := aggregates.Load(ctx, scope, answered.ExecutionID)
+		must(t, err)
+		var u store.Unit
+		must(t, f.Publish(&u, store.RevisionProducer{ExecutionID: answered.ExecutionID, ActionID: agg.Actions[0].ID, ActionName: "implement",
+			Actor: coding.Actor{Kind: "execution", ID: string(answered.ExecutionID)}, Commit: c2, At: at}))
+		u.Writes = append(u.Writes, store.Write{Table: "actions", ID: string(agg.Actions[0].ID), ExpectVersion: 1, Values: map[string]any{"state": "succeeded"}})
+		apply(u)
+	}
+	_, err = s.Start(ctx, verify)
+	requireClass(t, err, fault.VersionConflict)
+	live.Before = nil
+	count = len(live.Requests)
+	empty := ""
+	for _, guard := range []*string{&c1, &empty, nil} {
+		verify.Run.ExpectedWorkCommit = guard
+		_, err = s.Start(ctx, verify)
+		requireReason(t, err, "stale_candidate")
+	}
+	_, historical, err := aggregates.LoadWithAdmitted(ctx, scope, pinned.ExecutionID)
+	must(t, err)
+	if cur := get(); cur.WorkRevision != 2 || cur.WorkCommit != c2 || cur.LifecycleVersion != pinned.LifecycleVersion ||
+		historical.Snapshot.WorkOrder.CheckoutCommit != c1 || historical.Snapshot.Inputs["candidate"] != c1 || len(live.Requests) != count {
+		t.Fatal("publication refreshed an admitted reader or stale client guard")
 	}
 }

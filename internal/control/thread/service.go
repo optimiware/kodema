@@ -99,7 +99,7 @@ func NewService(config ServiceConfig) (*Service, error) {
 
 // Create authorizes and commits one task creation. A plain create starts
 // nothing; Start asks for creation plus admission in the same commit unit.
-func (service *Service) Create(ctx context.Context, command CreateCommand) (CreateResult, error) {
+func (service *Service) Create(ctx context.Context, command CreateCommand) (result CreateResult, failure error) {
 	if err := validateProjectScope(command.Scope); err != nil {
 		return CreateResult{}, err
 	}
@@ -139,6 +139,7 @@ func (service *Service) Create(ctx context.Context, command CreateCommand) (Crea
 		result.Replayed = hit
 		return result, err
 	}
+	defer recoverWinner(ctx, service, command.Scope, actor, operation, command.CallerKey, command.Content, &result, &result.Replayed, &failure)
 	requires, err := registryRequires(operation)
 	if err != nil {
 		return CreateResult{}, err
@@ -389,7 +390,7 @@ func (service *Service) Edit(ctx context.Context, command EditCommand) (EditResu
 
 // Start authorizes and commits one task start, optionally switching the task's
 // selected pipeline and/or inputs atomically in the same transaction.
-func (service *Service) Start(ctx context.Context, command StartCommand) (StartResult, error) {
+func (service *Service) Start(ctx context.Context, command StartCommand) (result StartResult, failure error) {
 	const operation authorize.OperationName = "thread.start"
 	const selectOperation authorize.OperationName = "thread.select_pipeline"
 	if err := validateProjectScope(command.Scope); err != nil {
@@ -418,6 +419,7 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 		result.Replayed = hit
 		return result, err
 	}
+	defer recoverWinner(ctx, service, command.Scope, actor, operation, command.CallerKey, command.Content, &result, &result.Replayed, &failure)
 	current, err := service.reader.Get(ctx, command.Scope, command.ThreadID)
 	if err != nil {
 		return StartResult{}, err
@@ -584,7 +586,7 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 // as superseded (without faking a review rejection), optionally updates the
 // selected pipeline and/or inputs, and queues a fresh replacement execution
 // that honors Kodema's confirmed-stop predecessor dispatch barrier.
-func (service *Service) Restart(ctx context.Context, command RestartCommand) (RestartResult, error) {
+func (service *Service) Restart(ctx context.Context, command RestartCommand) (result RestartResult, failure error) {
 	const operation authorize.OperationName = "thread.restart"
 	const startOperation authorize.OperationName = "thread.start"
 	const cancelOperation authorize.OperationName = "thread.cancel"
@@ -618,6 +620,7 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 		result.Replayed = hit
 		return result, err
 	}
+	defer recoverWinner(ctx, service, command.Scope, actor, operation, command.CallerKey, command.Content, &result, &result.Replayed, &failure)
 	current, err := service.reader.Get(ctx, command.Scope, command.ThreadID)
 	if err != nil {
 		return RestartResult{}, err
@@ -810,7 +813,7 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 }
 
 // Ask authorizes and commits one indivisible conversation handoff.
-func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult, error) {
+func (service *Service) Ask(ctx context.Context, command AskCommand) (result AskResult, failure error) {
 	const operation authorize.OperationName = "thread.ask"
 	if err := validateProjectScope(command.Scope); err != nil {
 		return AskResult{}, err
@@ -826,6 +829,7 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 		result.Replayed = hit
 		return result, err
 	}
+	defer recoverWinner(ctx, service, command.Scope, actor, operation, command.CallerKey, command.Content, &result, &result.Replayed, &failure)
 	current, err := service.reader.Get(ctx, command.Scope, command.ThreadID)
 	if err != nil {
 		return AskResult{}, err
@@ -994,7 +998,7 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 // Reply authorizes and commits one indivisible assigned reply, clearing the
 // pending question and transitioning waiting -> open. When the task has a
 // selected pipeline, reply also atomically admits a fresh replacement execution.
-func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyResult, error) {
+func (service *Service) Reply(ctx context.Context, command ReplyCommand) (result ReplyResult, failure error) {
 	const operation authorize.OperationName = "thread.reply"
 	if err := validateProjectScope(command.Scope); err != nil {
 		return ReplyResult{}, err
@@ -1013,6 +1017,7 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 		result.Replayed = hit
 		return result, err
 	}
+	defer recoverWinner(ctx, service, command.Scope, actor, operation, command.CallerKey, command.Content, &result, &result.Replayed, &failure)
 	current, err := service.reader.Get(ctx, command.Scope, command.ThreadID)
 	if err != nil {
 		return ReplyResult{}, err
@@ -1867,33 +1872,6 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func buildThreadContext(
-	current Thread,
-	conversation []byte,
-	inputs map[id.InputKey]string,
-	explicitInstruction string,
-	handoffAnswer string,
-	references []string,
-) pipeline.ThreadContext {
-	return pipeline.ThreadContext{
-		ThreadID:             current.ID,
-		ParentID:             current.ParentID,
-		Title:                current.Title,
-		Description:          current.Description,
-		Conversation:         conversation,
-		References:           cloneStrings(references),
-		Metadata:             marshalMetadata(current.Metadata),
-		RepositoryResourceID: firstNonEmpty(current.RepositoryResourceID, current.Metadata["repository_resource_id"], inputs["repository_resource_id"]),
-		WorkRef:              firstNonEmpty(current.WorkRef, inputs["work_ref"], current.Metadata["work_ref"]),
-		WorkCommit:           firstNonEmpty(inputs["work_commit"], current.Metadata["work_commit"]),
-		PlanRef:              current.PlanRef,
-		PlanRevision:         current.PlanRevision,
-		LegacyExplicit:       explicitInstruction != "",
-		Instruction:          firstNonEmpty(explicitInstruction, handoffAnswer, inputs["instruction"], current.Description),
-		HandoffAnswer:        handoffAnswer,
-	}
 }
 
 // initiatorStartRead confirms the task initiator's current start authority

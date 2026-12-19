@@ -85,6 +85,22 @@ func recoverCommand[R any](ctx context.Context, s *Service, scope tenancy.Scope,
 	return result, true, nil
 }
 
+// An identical invocation may commit after the initial miss, even before
+// this caller reaches the store (for example, during Git observation).
+// Resolve that race only after the observer has handled its own outcome.
+// Recheck visibility also when receipt-first SQL returned a winner without
+// evaluating this invocation's admission locks.
+func recoverWinner[R any](ctx context.Context, s *Service, scope tenancy.Scope, actor authorize.Principal, operation authorize.OperationName, key string, content receipt.Content, result *R, replayed *bool, failure *error) {
+	if *failure == nil && !*replayed {
+		return
+	}
+	winner, hit, err := recoverCommand[R](ctx, s, scope, actor, operation, key, content)
+	if err != nil || hit {
+		*result, *failure = winner, err
+		*replayed = hit
+	}
+}
+
 // Only call after fingerprinting the submitted spelling. Opaque question
 // pointers are not interpreted, fetched or promoted into caller inputs.
 func normalizedRefs(refs []string) []string {
@@ -112,17 +128,25 @@ func (r *runPlan) resume(binding *Continuation) {
 	}
 }
 
-func (r runPlan) admit(ctx context.Context, s *Service, def pipeline.Definition, coding *pipeline.ResolvedCodingContext) (pipeline.AdmissionResult, error) {
-	task := buildThreadContext(r.current, r.conversation, r.inputs, r.options.Instruction, r.answer, normalizedRefs(r.options.References))
+func (r runPlan) threadContext(coding *pipeline.ResolvedCodingContext) pipeline.ThreadContext {
+	t := r.current
+	task := pipeline.ThreadContext{
+		ThreadID: t.ID, ParentID: t.ParentID, Title: t.Title, Description: t.Description,
+		Conversation: r.conversation, Metadata: marshalMetadata(t.Metadata),
+		References: normalizedRefs(r.options.References), Instruction: r.options.Instruction,
+		HandoffAnswer: r.answer, LegacyExplicit: r.options.Instruction != "", Coding: coding,
+	}
 	if r.operation == "thread.create_and_start" {
 		task.Metadata = cloneBytes(r.metadata)
 	}
-	if coding != nil {
-		// No input or metadata alias supplies an instruction or a pin. The
-		// compiler applies the explicit -> answer -> description fallback.
-		task.Coding, task.Instruction = coding, r.options.Instruction
-		task.RepositoryResourceID, task.WorkRef, task.WorkCommit = "", "", ""
-		task.PlanRef, task.PlanRevision = "", 0
+	if coding == nil {
+		// Only legacy snapshots consult aliases. Coding gets every pin
+		// from its authorized observation and instruction from the compiler.
+		task.RepositoryResourceID = firstNonEmpty(t.RepositoryResourceID, t.Metadata["repository_resource_id"], r.inputs["repository_resource_id"])
+		task.WorkRef = firstNonEmpty(t.WorkRef, r.inputs["work_ref"], t.Metadata["work_ref"])
+		task.WorkCommit = firstNonEmpty(r.inputs["work_commit"], t.Metadata["work_commit"])
+		task.PlanRef, task.PlanRevision = t.PlanRef, t.PlanRevision
+		task.Instruction = firstNonEmpty(r.options.Instruction, r.answer, r.inputs["instruction"], t.Description)
 	}
 	if coding == nil && r.operator {
 		// Even an empty prior brief is part of the exact retry. A content
@@ -136,9 +160,13 @@ func (r runPlan) admit(ctx context.Context, s *Service, def pipeline.Definition,
 		// assigned answer still takes priority over the description.
 		task.Description = r.prior.Instruction
 	}
+	return task
+}
+
+func (r runPlan) admit(ctx context.Context, s *Service, def pipeline.Definition, coding *pipeline.ResolvedCodingContext) (pipeline.AdmissionResult, error) {
 	req := pipeline.AdmitRequest{
 		Scope: r.current.Scope, Actor: r.actor, Definition: def, Inputs: cloneInputs(r.inputs),
-		Thread: task, CompletesThread: cloneOptionalBool(r.completes), DefaultTimeout: s.defaultTimeout,
+		Thread: r.threadContext(coding), CompletesThread: cloneOptionalBool(r.completes), DefaultTimeout: s.defaultTimeout,
 	}
 	if r.binding != nil {
 		req.ExpectedYAML = &r.binding.Hash
@@ -190,7 +218,7 @@ func withAdmission[R any](ctx context.Context, s *Service, r runPlan, commit fun
 		locks = append(locks, store.Lock{Table: "executions", IDs: []string{string(r.prior.ID)}, ExpectVersion: r.prior.Version})
 	}
 	return decideWorkspace(ctx, s.coding.Workspace, req, func(w Workspace) (R, WorkspaceOutcome, error) {
-		guard, err := req.checkWorkspace(w, locks)
+		guard, err := req.checkWorkspace(s, w, locks)
 		if err != nil {
 			return zero, WorkspaceRolledBack, err
 		}

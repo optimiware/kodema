@@ -3,6 +3,7 @@ package thread
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/coding/selection"
+	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/store"
@@ -137,7 +139,7 @@ func (s *Service) askWorkspace(ctx context.Context, current Thread, actor author
 		unit.Selection.Pin = current.CodingPin()
 	}
 	return decideWorkspace(ctx, s.coding.Workspace, req, func(w Workspace) (AskResult, WorkspaceOutcome, error) {
-		guard, err := req.checkWorkspace(w, locks)
+		guard, err := req.checkWorkspace(s, w, locks)
 		if err != nil {
 			return AskResult{}, WorkspaceRolledBack, err
 		}
@@ -169,7 +171,7 @@ func (r *runPlan) resolveWorkspace(ctx context.Context, s *Service) (WorkspaceRe
 		return req, nil, fault.New(fault.InvalidInput, "Build requires an instruction or a nonblank description")
 	}
 	if t.TopicKind != "" || t.TopicKey != "" || t.BaseCommit == "" && (t.RepositoryResourceID != "" || t.WorkRef != "" || t.SummaryRef != "") {
-		return req, nil, conflict("binding_changed", "legacy or topic work cannot become a coding workspace")
+		return req, nil, conflict("binding_changed", "preserve the legacy or topic work and start a new thread with explicit context")
 	}
 	if r.options.ExpectedWorkCommit != nil && *r.options.ExpectedWorkCommit != t.WorkCommit ||
 		r.options.ExpectedWorkRevision != nil && *r.options.ExpectedWorkRevision != t.WorkRevision {
@@ -276,11 +278,11 @@ func (r *runPlan) resolveWorkspace(ctx context.Context, s *Service) (WorkspaceRe
 		err.Details.WriterExecutionID = string(t.WriterExecutionID)
 		return req, nil, err
 	}
-	req.FenceReceives = r.operation == "thread.ask" || r.operation == "thread.restart"
+	req.FenceReceives = req.Policy.WritesWorkRef || r.operation == "thread.ask" || r.operation == "thread.restart"
 	return req, locks, nil
 }
 
-func (req WorkspaceRequest) checkWorkspace(w Workspace, locks []store.Lock) (AdmissionGuard, error) {
+func (req WorkspaceRequest) checkWorkspace(s *Service, w Workspace, locks []store.Lock) (AdmissionGuard, error) {
 	t := req.Thread
 	f := w.Fence
 	if f.ThreadID != t.ID || !f.Pin.ValidFor(string(t.ID)) || w.GuardAuthority == nil ||
@@ -317,10 +319,55 @@ func (req WorkspaceRequest) checkWorkspace(w Workspace, locks []store.Lock) (Adm
 			u.Locks = append(u.Locks, store.Lock{Table: "threads", IDs: []string{string(t.ID)}, Expect: expect})
 		}
 		if req.Bound == nil {
-			return f.Bind(u)
+			if err := f.Bind(u); err != nil {
+				return err
+			}
+			return req.recordBinding(s, u, f)
 		}
 		return f.Guard(u)
 	}, nil
+}
+
+// The first admission owns the lifecycle increment. Binding adds a fact at
+// that same version, ordered by the project cursor, never another increment.
+func (req WorkspaceRequest) recordBinding(s *Service, u *store.Unit, f store.CodingFence) error {
+	if u.Receipt == nil || u.Receipt.ExecutionID == "" {
+		return fault.New(fault.InternalFailure, "binding requires an execution receipt")
+	}
+	version := req.Thread.LifecycleVersion + 1
+	if req.Operation == "thread.create_and_start" {
+		version = 2
+	}
+	at := u.Receipt.At.UTC()
+	change := api.RevisionChange{Kind: "bound", ThreadID: string(f.ThreadID), At: at, LifecycleVersion: version,
+		Actor: api.Actor{ID: string(req.Actor.ID), Kind: string(req.Actor.Kind)}, Pin: *Thread{Pin: f.Pin}.CodingPin()}
+	if err := change.Validate(); err != nil {
+		return fault.Wrap(fault.InternalFailure, "invalid binding event", err)
+	}
+	bound, err := s.newEvent(event.TypeThreadWorkspaceBound, req.Actor.ID, at, req.Thread.Scope, change.ThreadID, version)
+	if err != nil {
+		return err
+	}
+	bound.Data, err = json.Marshal(change)
+	if err != nil {
+		return err
+	}
+	auditID, err := s.ids.NewEventID()
+	if err != nil {
+		return err
+	}
+	detail, err := json.Marshal(struct {
+		api.RevisionChange
+		Operation   string         `json:"operation"`
+		ExecutionID id.ExecutionID `json:"execution_id"`
+	}{change, string(req.Operation), u.Receipt.ExecutionID})
+	if err != nil {
+		return err
+	}
+	u.Audit = append(u.Audit, event.Audit{ID: auditID, Scope: req.Thread.Scope, Actor: req.Actor.ID,
+		At: at, Operation: string(bound.Type), Detail: string(detail)})
+	u.Events = append(u.Events, bound)
+	return nil
 }
 
 // A provider cannot manufacture a successful result, swallow a failed
