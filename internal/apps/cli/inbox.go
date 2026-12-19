@@ -305,6 +305,12 @@ func formatReferences(references []string) string {
 }
 
 func formatStaleBadge(item api.InboxItem) string {
+	switch item.StaleReason {
+	case "stale_candidate", "superseded", "unavailable":
+		return "STALE (" + item.StaleReason + ")"
+	case "target_moved":
+		return "STALE (target_moved -> " + orDash(item.CurrentRefCommit) + ")"
+	}
 	if item.CurrentRefCommit != "" {
 		return fmt.Sprintf("STALE (moved -> %s)", shortCommit(item.CurrentRefCommit))
 	}
@@ -407,8 +413,8 @@ func runResolveDecision(ctx context.Context, config Config, args []string, ports
 	if !approve && strings.TrimSpace(reasonFlag) == "" {
 		return usage(ports.Err, fmt.Sprintf("%s requires --reason <text>", cmdName))
 	}
-	candidateCheck := strings.TrimSpace(candidateFlag)
-	if approve && seen["--candidate"] && candidateCheck == "" {
+	candidateCheck := candidateFlag
+	if approve && seen["--candidate"] && strings.TrimSpace(candidateCheck) == "" {
 		return usage(ports.Err, "--candidate must not be empty")
 	}
 	outputFlag := ""
@@ -460,6 +466,9 @@ func runResolveDecision(ctx context.Context, config Config, args []string, ports
 		selected, err := selectWaitingRequestAction(inspected, actionID)
 		if err != nil {
 			return failure(ports.Err, err)
+		}
+		if approve && selected.Stale && selected.StaleReason != "" && selected.StaleReason != "target_moved" {
+			return failure(ports.Err, fmt.Errorf("cannot approve %s; inspect the current subject and request fresh review; --allow-stale only acknowledges a moved target", selected.StaleReason))
 		}
 		actionID = selected.ActionID
 		if actionVersion == 0 {

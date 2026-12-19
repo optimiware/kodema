@@ -1,0 +1,32 @@
+# Build with one fixed, enabled, project-scoped coding agent. The service reads
+# WorkOrder v2 via execution.inspect and pushes under its own Git authority.
+writes_work_ref: true
+settles_thread: false
+inputs:
+  - {key: repo, from: thread.repository, required: true}
+  - {key: checkout, from: thread.checkout_commit, required: true}
+  - {key: branch, from: thread.work_ref, required: true}
+  - {key: previous, from: thread.work_commit}
+  - {key: unborn, from: thread.work_ref_unborn, required: true}
+actions:
+  - name: implement
+    request: service/opencode-shop
+    timeout: 30m
+    subject:
+      mode: implement
+      repository: {from: inputs.repo}
+      checkout_commit: {from: inputs.checkout}
+      work_ref: {from: inputs.branch}
+      work_commit: {from: inputs.previous}
+      work_ref_unborn: {from: inputs.unborn}
+    outputs: [candidate, summary_key]
+    publishes_revision: {commit: candidate, summary: summary_key}
+  - name: check
+    request: service/opencode-shop
+    timeout: 15m
+    checks_revision: {from: implement.outputs.candidate}
+    subject:
+      mode: ai_review
+      repository: {from: inputs.repo}
+      candidate: {from: implement.outputs.candidate}
+    outputs: [review_key]

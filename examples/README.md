@@ -23,6 +23,7 @@ flowchart LR
 
 | Need | Start here | Why |
 |---|---|---|
+| Continue a coding thread with another agent | [Build, verify, revise and re-review](sdlc/README.md) | [Container](sdlc/coding-build.yaml) or [fixed service](agentic-sdlc/coding-service.yaml); pinned [verification](sdlc/coding-verify.yaml) and [delivery](sdlc/coding-delivery.yaml). |
 | **Bootstrap a full 3-pipeline SDLC in minutes** | [`sdlc/README.md`](sdlc/README.md) (or `kodema pipeline init`) | Canonical **implement → verify → review → same-execution rebase/merge → build → publish** boilerplate — zero `service/merge-coordinator` required. |
 | Understand the simplest thread-free run | [`pipelines/plain.yaml`](pipelines/plain.yaml) | Ordinary container action with zero inputs or tasks. |
 | Run a coding agent in an ephemeral container | [`pipelines/external-harness.yaml`](pipelines/external-harness.yaml) | Uses `kodema harness exec -- <cmd>` (rotation-safe loopback LLM proxy, zero CA boilerplate, active budgets). |
@@ -38,13 +39,13 @@ flowchart LR
 
 ## Catalog
 
-### 1. Reference 3-pipeline SDLC starter ([`sdlc/`](sdlc/README.md))
+### 1. Coding and generic SDLC starters ([`sdlc/`](sdlc/README.md))
 
 Generate a customized copy offline into any repository with `kodema pipeline init` (backed by the exact same embedded templates):
 
 | File | Stage | Highlights |
 |---|---|---|
-| [`sdlc/README.md`](sdlc/README.md) | Methodology & walkthrough | Why 3 pipelines, same-execution review + rebase/merge (no `service/merge-coordinator`), dry-run & customization guide |
+| [`sdlc/README.md`](sdlc/README.md) | Methodology & walkthrough | Coding Build and generic delivery, same-execution review + rebase/merge (no `service/merge-coordinator`), dry-run & customization guide |
 | [`sdlc/implement.yaml`](sdlc/implement.yaml) | Stage 1 of 3 (`completes_thread: false`) | Work branch checkout/resume, optional KV spec, agent swap-in guide, pushes `refs/heads/work/$KODEMA_THREAD` |
 | [`sdlc/verify-and-merge.yaml`](sdlc/verify-and-merge.yaml) | Stage 2 of 3 (`completes_thread: false`) | `verify` (`kodema step capture`) → `review` (`kodema/review-gate@v1`, `expected_base: auto`) → same-execution `merge` (`kodema/merge-main@v1`, `rebase: true`) |
 | [`sdlc/build-and-publish.yaml`](sdlc/build-and-publish.yaml) | Stage 3 of 3 (`completes_thread: true`) | Build once → optional `role/operator` gate → publish immutable artifact; includes commented `on.push` CD header |
@@ -71,7 +72,8 @@ Generate a customized copy offline into any repository with `kodema pipeline ini
 | [`pattern-a-verify-review.yaml`](agentic-sdlc/pattern-a-verify-review.yaml) | Pattern A (Stage 2) | Deterministic `go test -race`, KV test report, 3-way `role/reviewer` gate |
 | [`pattern-a-merge.yaml`](agentic-sdlc/pattern-a-merge.yaml) | Advanced: High-concurrency merge queue | Optional cross-execution `decision_id` handoff to `service/merge-coordinator` (only needed when serializing many concurrent merges; most teams use same-execution `kodema/merge-main@v1` from [`sdlc/verify-and-merge.yaml`](sdlc/verify-and-merge.yaml)) |
 | [`pattern-b-worktree-sdlc.yaml`](agentic-sdlc/pattern-b-worktree-sdlc.yaml) | Pattern B (Option 1) | Persistent per-project worktree service (`kodema agent up`, `kodema step`, `expected_base: auto`, no `engineer` role) |
-| [`pattern-c-sandbox-polyglot.yaml`](agentic-sdlc/pattern-c-sandbox-polyglot.yaml) | Pattern C (Option 2) | OpenCode service (`--mode sandbox`) + ephemeral Go & Node `kodema sandbox serve` pods |
+| [Backend](agentic-sdlc/pattern-c-backend.yaml) and [frontend](agentic-sdlc/pattern-c-frontend.yaml) | Managed Pattern C | Two guarded Builds with exact producer-output review |
+| [`pattern-c-sandbox-polyglot.yaml`](agentic-sdlc/pattern-c-sandbox-polyglot.yaml) | Legacy Pattern C (Option 2) | OpenCode service (`--mode sandbox`) + ephemeral Go & Node `kodema sandbox serve` pods |
 | [`opencode-sandbox-values.yaml`](agentic-sdlc/opencode-sandbox-values.yaml) | Kubernetes isolation | Helm values overlay for tenant/project-scoped OpenCode + sandbox NetworkPolicies |
 
 ### 4. Delivery, unprivileged OCI builds & promotion ([`delivery/`](delivery/README.md))

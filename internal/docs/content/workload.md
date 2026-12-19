@@ -15,6 +15,7 @@ Every container action receives the same filesystem layout, environment variable
 | `/kodema/thread/title` | Read-only | Admitted task title (UTF-8 text, immutable for the execution). Absent for thread-free executions. |
 | `/kodema/thread/description` | Read-only | Admitted task Markdown description (UTF-8 text, empty file when unset). Absent for thread-free executions. |
 | `/kodema/thread/metadata.json` | Read-only | Admitted task metadata as a deterministic JSON object of string values (`{}` when unset). Absent for thread-free executions. |
+| `/kodema/thread/work_order.json` | Read-only | When present, immutable admission snapshot. Coding v2 includes intent, checkout SHA, lease, instruction, references and candidate-bound feedback. |
 | `/kodema/thread/spec.json` | Read-only | Combined admitted task specification JSON object (`{"id", "title", "description", "metadata"}`). Absent for thread-free executions. |
 | `/kodema/secrets/<NAME>` | Read-only | Declared project secrets resolved at container activation. |
 | `/kodema/secrets/KODEMA_TOKEN` | Read-only | Live execution credential (`kodex.*`), automatically renewed by the controller during long actions and revoked during request waits or terminal transitions. |
@@ -80,7 +81,8 @@ When any active limit is reached or exceeded, the LLM proxy rejects the call wit
 
 `kodema` automatically detects `/kodema/secrets/KODEMA_TOKEN`, `$KODEMA_CA_FILE`, and `$KODEMA_URL` inside a container action:
 
-- **Use built-in step helpers** (`in`, `out`, `checkout`, `capture`, `push-work`, `merge`) for common pipeline boilerplate without hand-rolled shell scripts:
+- **For coding Builds** use `kodema step checkout /workspace/repo --coding`. Run `kodema harness exec --coding -- <agent>` in that checkout; the agent reads `$KODEMA_CODING_CONTEXT` as JSON and commits locally. `kodema step push-work /workspace/repo --coding` uses the admitted lease (including absence), checkpoints the attempt and writes the mapped commit output. A later checker uses `--coding --from <producer>` in a separate checkout. Never retry an uncertain push. Only verified settlement publishes the revision.
+- **For generic runs use built-in step helpers** (`in`, `out`, `checkout`, `capture`, `push-work`, `merge`) for common pipeline boilerplate without hand-rolled shell scripts:
   ```sh
   kodema step checkout /workspace/repo --from implement --depth 1
   kodema step capture test_log --workdir /workspace/repo -- go test -race ./...

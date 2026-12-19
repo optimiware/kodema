@@ -333,6 +333,16 @@ func renderExecutionInspectTable(out io.Writer, result api.Result) error {
 	if inspected.ThreadID != "" {
 		fmt.Fprintf(summary, "thread_id\t%s\n", inspected.ThreadID)
 	}
+	if w := inspected.WorkOrder; w != nil && w.Version == 2 {
+		fmt.Fprintf(summary, "intent\t%s\ninstruction\t%q\n", w.Intent, w.Instruction)
+		renderRevision(summary, w.Pin())
+		if w.ExpectedBase != "" {
+			fmt.Fprintf(summary, "expected_base\t%s\n", w.ExpectedBase)
+		}
+		for _, f := range w.Feedback {
+			fmt.Fprintf(summary, "feedback\t%s revision=%d %s/%s %q %s\n", f.WorkCommit, f.WorkRevision, f.ExecutionID, f.ActionName, f.Note, strings.Join(f.References, ","))
+		}
+	}
 	if inspected.PipelineID != "" {
 		fmt.Fprintf(summary, "pipeline_id\t%s\n", inspected.PipelineID)
 	}
@@ -451,6 +461,15 @@ func renderExecutionInspectTable(out io.Writer, result api.Result) error {
 
 func formatInspectedActionDetail(action inspectedAction) string {
 	var parts []string
+	if action.PublishesRevision != nil {
+		parts = append(parts, "publishes_revision="+action.PublishesRevision.Commit)
+	}
+	if action.ChecksRevision != nil {
+		parts = append(parts, "checks_revision="+action.ChecksRevision.From)
+	}
+	if action.Stale {
+		parts = append(parts, formatStaleBadge(api.InboxItem{Stale: true, StaleReason: action.StaleReason, CurrentRefCommit: action.CurrentRefCommit}))
+	}
 	if action.Assignment != "" {
 		parts = append(parts, action.Assignment)
 	}
@@ -518,6 +537,9 @@ func executionInspectFingerprint(body json.RawMessage) string {
 		}
 		for _, act := range inspected.Actions {
 			fmt.Fprintf(&b, "|a=%s:%s:%d:%s:%s", act.ActionID, act.effectiveState(), act.Version, act.Decision, act.DecisionID)
+			if act.Stale {
+				fmt.Fprintf(&b, "|stale=%s:%s", act.StaleReason, act.CurrentRefCommit)
+			}
 		}
 		return b.String()
 	}

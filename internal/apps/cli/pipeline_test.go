@@ -1243,7 +1243,7 @@ func TestPipelineInit(t *testing.T) {
 		if code != cli.ExitSuccess {
 			t.Fatalf("exit = %d; want 0 (stderr=%q)", code, errOut.String())
 		}
-		for _, name := range []string{"implement.yaml", "verify-and-merge.yaml", "build-and-publish.yaml", "README.md"} {
+		for _, name := range []string{"coding-build.yaml", "coding-verify.yaml", "coding-delivery.yaml", "implement.yaml", "verify-and-merge.yaml", "build-and-publish.yaml", "README.md"} {
 			p := filepath.Join(".kodema/pipelines", name)
 			if len(fs.files[p]) == 0 {
 				t.Fatalf("missing generated file %s (got keys=%v)", p, fs.files)
@@ -1292,7 +1292,7 @@ func TestPipelineInit(t *testing.T) {
 		}
 		if payload.Dir != "ci/sdlc" || payload.Project != "shop" || payload.Repository != "shop/web" ||
 			payload.ResourceID != "git-shop-web" || payload.TargetRef != "refs/heads/trunk" ||
-			payload.Image != customImg || len(payload.Files) != 4 {
+			payload.Image != customImg || len(payload.Files) != 7 {
 			t.Fatalf("unexpected json payload: %+v", payload)
 		}
 

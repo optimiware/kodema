@@ -38,7 +38,7 @@ const (
 	defaultChatSyncInterval = 3 * time.Second
 )
 
-var validTurnModes = []string{"chat", "plan", "implement", "fix"}
+var validTurnModes = []string{"chat", "plan"}
 
 func isValidTurnMode(mode string) bool {
 	for _, candidate := range validTurnModes {
@@ -138,7 +138,7 @@ func resolveTurnService(ctx context.Context, ports Ports, projectID, explicit st
 			return "", fmt.Errorf("no enabled agent services found in project %q (disabled: %s); enable a service or specify --service <name>",
 				projectID, strings.Join(disabled, ", "))
 		}
-		return "", fmt.Errorf("no enabled agent services found in project %q; create/enable an agent service or specify --service <name> or --pipeline <name>", projectID)
+		return "", fmt.Errorf("no enabled agent services found in project %q; create/enable an agent service or specify --service <name>", projectID)
 	default:
 		return "", fmt.Errorf("multiple enabled agent services found in project %q (%s); specify --service <name>",
 			projectID, strings.Join(enabled, ", "))
@@ -380,12 +380,10 @@ func runDisposablePromptTurn(
 	projectID, threadID, serviceID, mode, repo, baseRef, sessionPolicy, message, outputFormat string,
 	noWatch bool,
 ) int {
-	if mode == "implement" || mode == "fix" {
-		return failure(ports.Err, fmt.Errorf("mode %q requires explicit pipeline admission; pass --pipeline <name> instead of conversational turn invocation", mode))
-	}
+
 	tc, ok := ports.Client.(client.ThreadClient)
 	if !ok {
-		return failure(ports.Err, fmt.Errorf("conversational agent turns require live thread room support (pass --pipeline <name> for a stored pipeline execution)"))
+		return failure(ports.Err, fmt.Errorf("conversational agent turns require live thread room support (use thread start for a stored pipeline execution)"))
 	}
 
 	mentions := extractServiceMentions(message)
@@ -577,6 +575,7 @@ func runDisposablePromptTurn(
 		}
 	} else {
 		for _, tv := range orderedFinal {
+			renderExplorePin(out, tv)
 			out.Printf("turn\t%s\t%s\t%s\n", tv.ServiceID, tv.TurnID, tv.State)
 			if tv.FailureReason != "" {
 				out.Printf("error\t%s: %s\n", tv.FailureCode, tv.FailureReason)
@@ -624,136 +623,22 @@ func validateTaskPipelineEligibility(taskView api.ThreadReadResult, resolvedPipe
 	return nil
 }
 
-type turnStartResult struct {
-	Operation           string
-	ExecutionID         string
-	SupersededExecution string
-	LifecycleVersion    uint64
-	PipelineID          string
-}
-
-// startTurnExecution starts or restarts threadID on pipelineTarget according to
-// Kodema's task lifecycle semantics:
-//   - cancelled/waiting tasks cannot run a turn and return an actionable error
-//   - open tasks with a prior CurrentExecution use thread.restart (atomically
-//     superseding any active execution or launching cleanly after a terminal one)
-//   - open tasks with no CurrentExecution, and done tasks transitioning to a
-//     new pipeline stage, use thread.start
-func startTurnExecution(
-	ctx context.Context,
-	ports Ports,
-	deps CommandDeps,
-	projectID string,
-	taskView api.ThreadReadResult,
-	pipelineTarget string,
-	resolvedByName bool,
-	inputs map[string]string,
-	completesThread *bool,
-) (turnStartResult, error) {
-	threadID := taskView.ThreadID
-	if err := validateTaskPipelineEligibility(taskView, pipelineTarget); err != nil {
-		return turnStartResult{}, err
-	}
-
-	useRestart := taskView.State == "open" && taskView.CurrentExecution != ""
-	operation := "thread.start"
-	if useRestart {
-		operation = "thread.restart"
-	}
-
-	var expectedVer *uint64
-	if taskView.LifecycleVersion > 0 {
-		v := taskView.LifecycleVersion
-		expectedVer = &v
-	}
-
-	invoke := func(pipelineID string) (api.Result, error) {
-		var (
-			rawInput []byte
-			err      error
-		)
-		if useRestart {
-			req := api.ThreadRestartRequest{
-				ThreadID:        threadID,
-				Reason:          "interactive turn",
-				PipelineID:      pipelineID,
-				Inputs:          inputs,
-				CompletesThread: completesThread,
-			}
-			if err := req.Validate(); err != nil {
-				return api.Result{}, err
-			}
-			rawInput, err = json.Marshal(req)
-		} else {
-			req := api.ThreadStartRequest{
-				ThreadID:        threadID,
-				PipelineID:      pipelineID,
-				Inputs:          inputs,
-				CompletesThread: completesThread,
-			}
-			if err := req.Validate(); err != nil {
-				return api.Result{}, err
-			}
-			rawInput, err = json.Marshal(req)
-		}
+// Explicit legacy /run starts a stored pipeline; supersession requires thread restart.
+func startTurnExecution(ctx context.Context, ports Ports, deps CommandDeps, projectID string, t api.ThreadReadResult, pipeline string, resolved bool, inputs map[string]string) (api.ThreadStartResult, error) {
+	invoke := func(id string) (api.ThreadStartResult, error) {
+		key, err := makeIdempotencyKey("", "thread.start", deps.Login.Random)
 		if err != nil {
-			return api.Result{}, err
+			return api.ThreadStartResult{}, err
 		}
-		key, err := makeIdempotencyKey("", operation, deps.Login.Random)
-		if err != nil {
-			return api.Result{}, err
-		}
-		inv := api.Invocation{
-			Operation: operation,
-			Request: api.Request{
-				Input:           rawInput,
-				ExpectedVersion: expectedVer,
-				IdempotencyKey:  key,
-			},
-		}
-		if err := inv.Validate(); err != nil {
-			return api.Result{}, err
-		}
-		return ports.Client.Invoke(ctx, inv)
+		return client.ThreadStart(ctx, ports.Client, api.ThreadStartRequest{ThreadID: t.ThreadID, PipelineID: id, Inputs: inputs}, t.LifecycleVersion, key)
 	}
-
-	activePipelineID := pipelineTarget
-	res, err := invoke(activePipelineID)
-	if err != nil && activePipelineID != "" && !resolvedByName && projectID != "" && isNotFoundError(err) {
-		if resolved, found, lookupErr := resolvePipelineIDByName(ctx, ports, projectID, activePipelineID); lookupErr == nil && found && resolved != activePipelineID {
-			activePipelineID = resolved
-			res, err = invoke(activePipelineID)
+	res, err := invoke(pipeline)
+	if err != nil && !resolved && projectID != "" && isNotFoundError(err) {
+		if id, found, lookupErr := resolvePipelineIDByName(ctx, ports, projectID, pipeline); lookupErr == nil && found && id != pipeline {
+			return invoke(id)
 		}
 	}
-	if err != nil {
-		return turnStartResult{}, err
-	}
-
-	out := turnStartResult{
-		Operation:  operation,
-		PipelineID: activePipelineID,
-	}
-	if useRestart {
-		var restarted api.ThreadRestartResult
-		if len(res.Body) > 0 {
-			if err := json.Unmarshal(res.Body, &restarted); err != nil {
-				return turnStartResult{}, fmt.Errorf("invalid thread.restart response: %w", err)
-			}
-		}
-		out.ExecutionID = restarted.ExecutionID
-		out.SupersededExecution = restarted.SupersededExecution
-		out.LifecycleVersion = restarted.LifecycleVersion
-		return out, nil
-	}
-	var started api.ThreadStartResult
-	if len(res.Body) > 0 {
-		if err := json.Unmarshal(res.Body, &started); err != nil {
-			return turnStartResult{}, fmt.Errorf("invalid thread.start response: %w", err)
-		}
-	}
-	out.ExecutionID = started.ExecutionID
-	out.LifecycleVersion = started.LifecycleVersion
-	return out, nil
+	return res, err
 }
 
 // lockedWriter synchronizes all writes to an underlying io.Writer so async SSE
@@ -1394,34 +1279,6 @@ func formatThreadMessageBlock(msg api.ThreadMessage) string {
 	return b.String()
 }
 
-// sliceTurnResponseMessages extracts messages added after the user's posted
-// prompt. When anchoredAfterComment is false, it scans forward from preCount
-// for postedBody so concurrent thread.ask/thread.reply messages cannot shift the
-// user's own prompt into the returned slice.
-func sliceTurnResponseMessages(messages []api.ThreadMessage, preCount int, postedBody string, anchoredAfterComment bool) []api.ThreadMessage {
-	if preCount < 0 {
-		preCount = 0
-	}
-	start := preCount
-	if postedBody != "" && !anchoredAfterComment {
-		found := false
-		for i := preCount; i < len(messages); i++ {
-			if messages[i].Body == postedBody {
-				start = i + 1
-				found = true
-				break
-			}
-		}
-		if !found {
-			start = preCount + 1
-		}
-	}
-	if start >= len(messages) {
-		return nil
-	}
-	return messages[start:]
-}
-
 func renderTurnOutcomeText(out *lockedWriter, state string, newMessages []api.ThreadMessage, outputs map[string]string, notes []string, failureInfo *api.ExecutionFailure, questionInfo *api.ThreadQuestion) {
 	var b strings.Builder
 	if len(newMessages) > 0 {
@@ -1465,23 +1322,6 @@ func renderTurnOutcomeText(out *lockedWriter, state string, newMessages []api.Th
 	if b.Len() > 0 {
 		_, _ = out.Write([]byte(b.String()))
 	}
-}
-
-type taskPromptJSONResult struct {
-	ThreadID         string                `json:"thread_id"`
-	ExecutionID      string                `json:"execution_id"`
-	PipelineID       string                `json:"pipeline_id,omitempty"`
-	Service          string                `json:"service,omitempty"`
-	Mode             string                `json:"mode,omitempty"`
-	Operation        string                `json:"operation"`
-	State            string                `json:"state"`
-	ContentVersion   uint64                `json:"content_version,omitempty"`
-	LifecycleVersion uint64                `json:"lifecycle_version,omitempty"`
-	Messages         []api.ThreadMessage   `json:"messages,omitempty"`
-	Outputs          map[string]string     `json:"outputs,omitempty"`
-	Notes            []string              `json:"notes,omitempty"`
-	Failure          *api.ExecutionFailure `json:"failure,omitempty"`
-	Question         *api.ThreadQuestion   `json:"question,omitempty"`
 }
 
 // runTaskPrompt implements `kodema thread prompt <task-id> [message]`.
@@ -1530,28 +1370,16 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 		return usage(ports.Err, "thread prompt requires a message argument or --stdin")
 	}
 
-	pipelineTarget := strings.TrimSpace(pipelineFlag)
+	if seen["--pipeline"] {
+		return usage(ports.Err, "Explore cannot be combined with --pipeline; use thread build <id> <instruction> --pipeline <id> or thread start for generic work")
+	}
 	serviceID := strings.TrimSpace(serviceFlag)
-	if pipelineTarget != "" && serviceID != "" {
-		return usage(ports.Err, "specify only one of --pipeline or --service")
-	}
-	if pipelineTarget != "" {
-		for _, flagName := range []string{"--mode", "--repo", "--base-ref", "--session"} {
-			if seen[flagName] {
-				return usage(ports.Err, fmt.Sprintf("%s cannot be combined with --pipeline", flagName))
-			}
-		}
-	}
 	mode := strings.TrimSpace(modeFlag)
-	if pipelineTarget == "" {
-		if mode == "" {
-			mode = defaultTurnMode
-		}
-		if !isValidTurnMode(mode) {
-			return usage(ports.Err, fmt.Sprintf("unknown --mode %q; want chat, plan, implement, or fix", mode))
-		}
-	} else {
-		mode = ""
+	if mode == "" {
+		mode = defaultTurnMode
+	}
+	if !isValidTurnMode(mode) {
+		return usage(ports.Err, fmt.Sprintf("invalid --mode %q; use chat or plan for Explore, thread build [--pipeline <id>] for changes", mode))
 	}
 	sessionPolicy := strings.TrimSpace(sessionFlag)
 	if !isValidTurnSession(sessionPolicy) {
@@ -1570,7 +1398,7 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 	}
 
 	projectID := resolveProject(projectFlag, config, ports, deps)
-	if projectID == "" && (pipelineTarget == "" || !noWatchFlag || strings.Contains(pipelineTarget, ".")) {
+	if projectID == "" {
 		return usage(ports.Err, "thread prompt requires --project <id> or KODEMA_PROJECT")
 	}
 
@@ -1594,8 +1422,6 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 		return failure(ports.Err, fmt.Errorf("no public client is configured"))
 	}
 
-	// 1. Read-only preflight: validate task state, resolve pipeline/service,
-	// and open SSE stream before mutating the task with thread.comment.
 	_, beforeTask, err := fetchTaskRead(ctx, ports, threadID)
 	if err != nil {
 		return failure(ports.Err, err)
@@ -1604,248 +1430,7 @@ func runTaskPrompt(ctx context.Context, config Config, args []string, ports Port
 		return failure(ports.Err, err)
 	}
 
-	if pipelineTarget == "" {
-		return runDisposablePromptTurn(ctx, ports, deps, projectID, threadID, serviceID, mode, repoFlag, baseRefFlag, sessionPolicy, message, outputFormat, noWatchFlag)
-	}
-
-	var (
-		resolvedPipeline   string
-		resolvedByName     bool
-		turnInputs         map[string]string
-		completesThreadPtr *bool
-	)
-	resolvedPipeline, resolvedByName, err = resolveTaskPipelineTarget(ctx, ports, projectID, pipelineTarget)
-	if err != nil {
-		return failure(ports.Err, err)
-	}
-	if beforeTask.State == "done" && !resolvedByName && projectID != "" && beforeTask.SelectedPipeline != "" && resolvedPipeline != beforeTask.SelectedPipeline {
-		if byName, found, lookupErr := resolvePipelineIDByName(ctx, ports, projectID, resolvedPipeline); lookupErr == nil && found {
-			resolvedPipeline = byName
-			resolvedByName = true
-		}
-	}
-	if err := validateTaskPipelineEligibility(beforeTask, resolvedPipeline); err != nil {
-		return failure(ports.Err, err)
-	}
-
-	var pump *eventStreamPump
-	if !noWatchFlag {
-		pump, err = startEventStreamPump(ctx, ports.Client, client.EventStreamRequest{
-			ProjectID: projectID,
-		})
-		if err != nil {
-			if ctx.Err() != nil {
-				fmt.Fprintln(ports.Err, "prompt watch canceled")
-				return ExitFailure
-			}
-			return failure(ports.Err, err)
-		}
-		defer pump.Close()
-	}
-
-	// 2. Post the prompt message via thread.comment with optimistic-concurrency retry.
-	commentRes, beforeTask, err := postTaskCommentWithRetry(ctx, ports, deps, threadID, message, nil, &beforeTask)
-	if err != nil {
-		return failure(ports.Err, err)
-	}
-	preMsgCount := len(beforeTask.Messages)
-	anchoredAfterComment := false
-
-	// 3. If lifecycle version drifted concurrently, re-read a single consistent
-	// task snapshot and re-validate eligibility before starting the turn.
-	if commentRes.LifecycleVersion > 0 && commentRes.LifecycleVersion != beforeTask.LifecycleVersion {
-		_, freshTask, readErr := fetchTaskRead(ctx, ports, threadID)
-		if readErr != nil {
-			return failure(ports.Err, readErr)
-		}
-		beforeTask = freshTask
-		if len(beforeTask.Messages) > preMsgCount {
-			preMsgCount = len(beforeTask.Messages)
-			anchoredAfterComment = true
-		}
-	}
-	if err := validateTaskPipelineEligibility(beforeTask, resolvedPipeline); err != nil {
-		return failure(ports.Err, err)
-	}
-
-	// 4. Start or restart the task on the resolved pipeline.
-	started, err := startTurnExecution(ctx, ports, deps, projectID, beforeTask, resolvedPipeline, resolvedByName, turnInputs, completesThreadPtr)
-	if err != nil {
-		return failure(ports.Err, err)
-	}
-
-	out := newLockedWriter(ports.Out)
-	progressOut := out
-	if outputFormat == "json" {
-		// Keep stdout strictly valid JSON in --output json mode.
-		progressOut = newLockedWriter(ports.Err)
-	}
-
-	if noWatchFlag {
-		if outputFormat == "json" {
-			payload := taskPromptJSONResult{
-				ThreadID:         threadID,
-				ExecutionID:      started.ExecutionID,
-				PipelineID:       started.PipelineID,
-				Service:          serviceID,
-				Mode:             mode,
-				Operation:        started.Operation,
-				State:            "started",
-				ContentVersion:   commentRes.ContentVersion,
-				LifecycleVersion: started.LifecycleVersion,
-			}
-			if err := json.NewEncoder(out).Encode(payload); err != nil {
-				return failure(ports.Err, err)
-			}
-			return ExitSuccess
-		}
-		out.Printf("thread_id\t%s\nexecution_id\t%s\n", threadID, started.ExecutionID)
-		if started.PipelineID != "" {
-			out.Printf("pipeline_id\t%s\n", started.PipelineID)
-		}
-		if serviceID != "" {
-			out.Printf("service\t%s\nmode\t%s\n", serviceID, mode)
-		}
-		if commentRes.ContentVersion > 0 {
-			out.Printf("content_version\t%d\n", commentRes.ContentVersion)
-		}
-		if started.LifecycleVersion > 0 {
-			out.Printf("lifecycle_version\t%d\n", started.LifecycleVersion)
-		}
-		return ExitSuccess
-	}
-
-	if outputFormat != "json" {
-		if serviceID != "" {
-			progressOut.Printf("started turn on %s (execution=%s service=%s mode=%s)\n", threadID, started.ExecutionID, serviceID, mode)
-		} else {
-			progressOut.Printf("started pipeline %s on %s (execution=%s)\n", started.PipelineID, threadID, started.ExecutionID)
-		}
-	}
-
-	// 5. Tail live SSE events until the turn reaches a terminal state.
-	deduper := newEventDeduper()
-	finalState := ""
-	for finalState == "" {
-		select {
-		case <-ctx.Done():
-			pump.Close()
-			fmt.Fprintln(ports.Err, "prompt watch canceled")
-			return ExitFailure
-		case item, ok := <-pump.Events():
-			if !ok {
-				finalState = "eof"
-				break
-			}
-			if item.err != nil {
-				if ctx.Err() != nil {
-					pump.Close()
-					fmt.Fprintln(ports.Err, "prompt watch canceled")
-					return ExitFailure
-				}
-				if errors.Is(item.err, io.EOF) {
-					finalState = "eof"
-					break
-				}
-				pump.Close()
-				return failure(ports.Err, item.err)
-			}
-			evt := item.event
-			if !deduper.Accept(evt) {
-				continue
-			}
-			data := parseEventDataMap(evt.Data)
-			if !isEventForTaskOrExec(evt, data, threadID, func(candidate string) bool {
-				return started.ExecutionID != "" && candidate == started.ExecutionID
-			}) {
-				continue
-			}
-			if outputFormat != "json" {
-				progressOut.Println(formatTaskEventLine(evt, data))
-			}
-			if state, done := terminalStateFromEvent(evt, data, threadID, started.ExecutionID); done {
-				finalState = state
-			}
-		}
-	}
-	pump.Close()
-
-	// 6. Inspect final execution state & newly added messages.
-	var (
-		outputs      map[string]string
-		notes        []string
-		failureInfo  *api.ExecutionFailure
-		questionInfo *api.ThreadQuestion
-	)
-	if started.ExecutionID != "" {
-		if inspected, inspectErr := fetchExecutionInspect(ctx, ports, started.ExecutionID); inspectErr == nil {
-			if finalState == "eof" {
-				if s := inspected.effectiveState(); s == "succeeded" || s == "failed" || s == "cancelled" {
-					finalState = s
-				}
-			}
-			outputs, notes = collectExecutionOutputs(inspected)
-			failureInfo = inspected.Failure
-		}
-	}
-
-	var newMessages []api.ThreadMessage
-	finalContentVer := commentRes.ContentVersion
-	finalLifecycleVer := started.LifecycleVersion
-	_, afterTask, readErr := fetchTaskRead(ctx, ports, threadID)
-	if readErr != nil {
-		if finalState == "eof" {
-			return failure(ports.Err, fmt.Errorf("event stream closed before execution %s reached a terminal state", started.ExecutionID))
-		}
-		if outputFormat == "json" {
-			return failure(ports.Err, fmt.Errorf("failed to read updated thread %s after turn: %w", threadID, readErr))
-		}
-		fmt.Fprintf(ports.Err, "warning: failed to read updated thread %s after turn: %v\n", threadID, readErr)
-	} else {
-		if afterTask.ContentVersion > 0 {
-			finalContentVer = afterTask.ContentVersion
-		}
-		if afterTask.LifecycleVersion > 0 {
-			finalLifecycleVer = afterTask.LifecycleVersion
-		}
-		questionInfo = afterTask.Question
-		if afterTask.State == "waiting" && (finalState == "cancelled" || finalState == "eof" || finalState == "") {
-			finalState = "waiting"
-		}
-		newMessages = sliceTurnResponseMessages(afterTask.Messages, preMsgCount, message, anchoredAfterComment)
-	}
-	if finalState == "eof" {
-		return failure(ports.Err, fmt.Errorf("event stream closed before execution %s reached a terminal state", started.ExecutionID))
-	}
-
-	if outputFormat == "json" {
-		payload := taskPromptJSONResult{
-			ThreadID:         threadID,
-			ExecutionID:      started.ExecutionID,
-			PipelineID:       started.PipelineID,
-			Service:          serviceID,
-			Mode:             mode,
-			Operation:        started.Operation,
-			State:            finalState,
-			ContentVersion:   finalContentVer,
-			LifecycleVersion: finalLifecycleVer,
-			Messages:         newMessages,
-			Outputs:          outputs,
-			Notes:            notes,
-			Failure:          failureInfo,
-			Question:         questionInfo,
-		}
-		if err := json.NewEncoder(out).Encode(payload); err != nil {
-			return failure(ports.Err, err)
-		}
-	} else {
-		renderTurnOutcomeText(out, finalState, newMessages, outputs, notes, failureInfo, questionInfo)
-	}
-
-	if finalState == "failed" || finalState == "cancelled" {
-		return ExitFailure
-	}
-	return ExitSuccess
+	return runDisposablePromptTurn(ctx, ports, deps, projectID, threadID, serviceID, mode, repoFlag, baseRefFlag, sessionPolicy, message, outputFormat, noWatchFlag)
 }
 
 // chatSession holds mutex-synchronized state shared between the interactive
@@ -2138,13 +1723,10 @@ func (s *chatSession) consumeSSECommentLocked(author, body string) bool {
 	return false
 }
 
-func (s *chatSession) advanceRenderedMessages(count int, postedBody string) {
+func (s *chatSession) advanceRenderedMessages(count int) {
 	s.mu.Lock()
 	if count > s.renderedMsgCount {
 		s.renderedMsgCount = count
-	}
-	if postedBody != "" {
-		s.consumeLocalPostLocked(postedBody)
 	}
 	s.mu.Unlock()
 }
@@ -2362,6 +1944,7 @@ func reconcileThreadTurns(ctx context.Context, ports Ports, session *chatSession
 		if _, changed := session.recordTurnState(tv.TurnID, tv.State); !changed {
 			continue
 		}
+		renderExplorePin(out, tv)
 		if tv.FailureReason != "" {
 			out.Printf("[turn] %s (service/%s): %s (%s: %s)\n", tv.TurnID, tv.ServiceID, tv.State, tv.FailureCode, tv.FailureReason)
 		} else {
@@ -2405,6 +1988,7 @@ func renderChatHeaderAndThread(out *lockedWriter, taskView api.ThreadReadResult,
 		fmt.Fprintf(&b, "Waiting Question (%s -> %s): %s\n",
 			taskView.Question.QuestionID, taskView.Question.Assignment, singleLine(taskView.Question.Body, 200))
 	}
+	renderCodingThread(&b, taskView)
 	fmt.Fprintf(&b, "--- Conversation (%d messages) ---\n", len(taskView.Messages))
 	for _, msg := range taskView.Messages {
 		b.WriteString(formatThreadMessageBlock(msg))
@@ -2451,7 +2035,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 		mode = defaultTurnMode
 	}
 	if !isValidTurnMode(mode) {
-		return usage(ports.Err, fmt.Sprintf("unknown --mode %q; want chat, plan, implement, or fix", mode))
+		return usage(ports.Err, fmt.Sprintf("unknown --mode %q; use chat or plan; use /build or thread build for changes", mode))
 	}
 	sessionPolicy := strings.TrimSpace(sessionFlag)
 	if !isValidTurnSession(sessionPolicy) {
@@ -2776,8 +2360,10 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 		joinedPresence = true
 	}
 
-	const interactiveCommandsHelp = "Commands: /chat <msg>, @<service> <msg>, /steer <msg>, /pause [msg], /cancel <turn_id|@service> [reason], /note <msg>, /mode <chat|plan|implement|fix>, /run <pipeline> [k=v...], /status, /quit"
+	const interactiveCommandsHelp = "Commands: /chat <msg>, @<service> <msg>, /steer <msg>, /pause [msg], /cancel <turn_id|@service> [reason], /note <msg>, /mode <chat|plan>, /build <instruction>, /draft, /run <pipeline> [k=v...], /status, /quit"
 	out.Println(interactiveCommandsHelp)
+	displayed := initialTask
+	var draft string
 
 	inputCh := make(chan chatInputLine)
 	inputStop := make(chan struct{})
@@ -2823,7 +2409,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 				default:
 				}
 			}()
-			awaitChatTurn(turnCtx, ports, session, p.execID, p.waitCh, p.preMsgCount, p.postedBody, p.anchoredAfterComment, listenerDone, out, errOut)
+			awaitChatTurn(turnCtx, ports, session, p.execID, p.waitCh, p.preMsgCount, listenerDone, out, errOut)
 		}(pending)
 	}
 
@@ -2896,7 +2482,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 		}
 
 		if line == "/status" || strings.HasPrefix(line, "/status ") || strings.HasPrefix(line, "/status\t") {
-			handleChatStatus(ctx, ports, session, out, errOut)
+			handleChatStatus(ctx, ports, session, out, errOut, &displayed)
 			continue
 		}
 
@@ -2907,7 +2493,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 				continue
 			}
 			if !isValidTurnMode(arg) {
-				errOut.Printf("error: invalid mode %q; want chat, plan, implement, or fix\n", arg)
+				errOut.Printf("error: invalid mode %q; use chat or plan; use /build or thread build for changes\n", arg)
 				continue
 			}
 			session.setMode(arg)
@@ -2915,12 +2501,30 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 			continue
 		}
 
+		if line == "/draft" {
+			out.Printf("Build draft: %q\n", draft)
+			continue
+		}
 		// Check settled read-only mode before processing any mutating command.
 		if session.isSettled() {
 			errOut.Println("error: thread is settled (read-only); cannot send new messages")
 			continue
 		}
 
+		if line == "/build" || strings.HasPrefix(line, "/build ") || strings.HasPrefix(line, "/build\t") {
+			if line == "/build" {
+				errOut.Println("usage: /build <instruction>")
+				continue
+			}
+			// Strip the command and one separator, retaining all other instruction bytes.
+			draft = strings.TrimLeftFunc(inputItem.text, unicode.IsSpace)[len("/build "):]
+			if handleChatBuild(ctx, ports, deps, session, displayed, draft, out, errOut) {
+				draft = ""
+			} else {
+				errOut.Println("Draft kept in /draft. Inspect /status before resubmitting.")
+			}
+			continue
+		}
 		if line == "/chat" || strings.HasPrefix(line, "/chat ") || strings.HasPrefix(line, "/chat\t") {
 			chatMsg := strings.TrimSpace(strings.TrimPrefix(line, "/chat"))
 			if chatMsg == "" {
@@ -3068,7 +2672,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 
 		if strings.HasPrefix(line, "/") {
 			cmd, _, _ := strings.Cut(line, " ")
-			errOut.Printf("error: unknown command %q (available: /chat, /steer, /pause, /cancel, /note, /mode, /run, /status, /help, /quit)\n", cmd)
+			errOut.Printf("error: unknown command %q (available: /chat, /build, /draft, /steer, /pause, /cancel, /note, /mode, /run, /status, /help, /quit)\n", cmd)
 			continue
 		}
 
@@ -3084,7 +2688,7 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 			continue
 		}
 
-		// Plain text or `@agent <msg>`: post comment and run a turn in the active mode.
+		// Plain text or `@agent <msg>`: publish a read-only Turn in the active mode.
 		promptMsg := line
 		if line == "@agent" {
 			errOut.Println("usage: @agent <message>")
@@ -3101,27 +2705,59 @@ func runTaskChat(ctx context.Context, config Config, args []string, ports Ports,
 	}
 }
 
-func handleChatStatus(ctx context.Context, ports Ports, session *chatSession, out, errOut *lockedWriter) {
+// Use only the last explicitly displayed snapshot. Background room updates must
+// never move the guard under a draft. The Explore service is not a Build selector.
+func handleChatBuild(ctx context.Context, ports Ports, deps CommandDeps, session *chatSession, displayed api.ThreadReadResult, instruction string, out, errOut *lockedWriter) bool {
+	options := admissionFlags{ThreadRunOptions: api.ThreadRunOptions{Intent: api.IntentBuild, Instruction: instruction}}
+	options.guard(displayed)
+	req := api.ThreadStartRequest{ThreadID: session.threadID, ThreadRunOptions: options.ThreadRunOptions}
+	if err := req.Validate(); err != nil {
+		failure(errOut, err)
+		return false
+	}
+	key, err := makeIdempotencyKey("", "thread.start", deps.Login.Random)
+	if err != nil {
+		failure(errOut, err)
+		return false
+	}
+	result, err := client.ThreadStart(ctx, ports.Client, req, displayed.LifecycleVersion, key)
+	if err != nil {
+		admissionFailure(errOut, err, api.Request{ExpectedVersion: &displayed.LifecycleVersion, IdempotencyKey: key}, req.ThreadRunOptions)
+		return false
+	}
+	session.registerExec(result.ExecutionID)
+	out.Printf("Build admitted: execution=%s lifecycle=%d. Inspect /status before another Build.\n", result.ExecutionID, result.LifecycleVersion)
+	return true
+}
+
+func handleChatStatus(ctx context.Context, ports Ports, session *chatSession, out, errOut *lockedWriter, displayed *api.ThreadReadResult) {
 	_, taskView, err := fetchTaskRead(ctx, ports, session.threadID)
 	if err != nil {
 		errOut.Printf("error: %v\n", err)
 		return
 	}
+	*displayed = taskView
 	var (
+		intent     string
 		execState  string
 		actionLine string
 		branch     string
 	)
-	if taskView.Metadata != nil && taskView.Metadata["branch"] != "" {
+	if taskView.CodingRevision == nil && taskView.Metadata != nil && taskView.Metadata["branch"] != "" {
 		branch = taskView.Metadata["branch"]
 	}
 	if taskView.CurrentExecution != "" {
 		session.registerExec(taskView.CurrentExecution)
 		if inspected, inspectErr := fetchExecutionInspect(ctx, ports, taskView.CurrentExecution); inspectErr == nil {
 			execState = inspected.effectiveState()
-			outputs, _ := collectExecutionOutputs(inspected)
-			if outputs["branch"] != "" {
-				branch = outputs["branch"]
+			if inspected.WorkOrder != nil {
+				intent = inspected.WorkOrder.Intent
+			}
+			if taskView.CodingRevision == nil {
+				outputs, _ := collectExecutionOutputs(inspected)
+				if outputs["branch"] != "" {
+					branch = outputs["branch"]
+				}
 			}
 			if idx := inspected.CurrentAction; idx >= 0 && idx < len(inspected.Actions) {
 				act := inspected.Actions[idx]
@@ -3129,7 +2765,7 @@ func handleChatStatus(ctx context.Context, ports Ports, session *chatSession, ou
 			}
 		}
 	}
-	if branch == "" && taskView.Inputs != nil {
+	if taskView.CodingRevision == nil && branch == "" && taskView.Inputs != nil {
 		if b := taskView.Inputs["branch"]; b != "" {
 			branch = b
 		} else if ref := taskView.Inputs["base_ref"]; ref != "" {
@@ -3158,7 +2794,14 @@ func handleChatStatus(ctx context.Context, ports Ports, session *chatSession, ou
 	if actionLine != "" {
 		fmt.Fprintf(&b, "current_action\t%s\n", actionLine)
 	}
-	if branch != "" {
+	renderCodingThread(&b, taskView)
+	if taskView.CodingRevision != nil {
+		renderExploreTurns(ctx, ports, &b, taskView.ThreadID)
+	}
+	if intent != "" {
+		fmt.Fprintf(&b, "intent\t%s\n", intent)
+	}
+	if taskView.CodingRevision == nil && branch != "" {
 		fmt.Fprintf(&b, "branch\t%s\n", branch)
 	}
 	fmt.Fprintf(&b, "messages\t%d\n", len(taskView.Messages))
@@ -3178,11 +2821,9 @@ func handleChatStatus(ctx context.Context, ports Ports, session *chatSession, ou
 }
 
 type pendingChatTurn struct {
-	execID               string
-	waitCh               <-chan string
-	preMsgCount          int
-	postedBody           string
-	anchoredAfterComment bool
+	execID      string
+	waitCh      <-chan string
+	preMsgCount int
 }
 
 func handleChatPipelineRun(
@@ -3234,7 +2875,7 @@ func handleChatPipelineRun(
 		return nil
 	}
 	session.clearRecentQuestion()
-	started, err := startTurnExecution(ctx, ports, deps, session.projectID, taskView, resolvedPipeline, resolvedByName, inputs, nil)
+	started, err := startTurnExecution(ctx, ports, deps, session.projectID, taskView, resolvedPipeline, resolvedByName, inputs)
 	if err != nil {
 		errOut.Printf("error: %v\n", err)
 		return nil
@@ -3243,7 +2884,7 @@ func handleChatPipelineRun(
 	out.Printf("running pipeline %s (execution=%s)\n", pipelineArg, started.ExecutionID)
 	finalState, waitCh := session.beginTurnWait(started.ExecutionID)
 	if waitCh == nil {
-		finalizeChatTurn(ctx, ports, session, started.ExecutionID, finalState, preMsgCount, "", false, nil, out, errOut)
+		finalizeChatTurn(ctx, ports, session, started.ExecutionID, finalState, preMsgCount, nil, out, errOut)
 		return nil
 	}
 	launched = true
@@ -3294,10 +2935,7 @@ func handleChatPromptTurnForService(
 	out, errOut *lockedWriter,
 ) *pendingChatTurn {
 	mode := session.getMode()
-	if mode == "implement" || mode == "fix" {
-		errOut.Printf("error: mode %q requires explicit pipeline admission; use /run <pipeline> [k=v...]\n", mode)
-		return nil
-	}
+
 	if threadClient == nil {
 		errOut.Println("error: conversational turns require live thread room support (use /run <pipeline> for a stored pipeline)")
 		return nil
@@ -3363,8 +3001,6 @@ func awaitChatTurn(
 	execID string,
 	waitCh <-chan string,
 	preMsgCount int,
-	postedBody string,
-	anchoredAfterComment bool,
 	listenerDone <-chan struct{},
 	out, errOut *lockedWriter,
 ) {
@@ -3391,7 +3027,7 @@ func awaitChatTurn(
 		}
 	}
 
-	finalizeChatTurn(ctx, ports, session, execID, finalState, preMsgCount, postedBody, anchoredAfterComment, clearActive, out, errOut)
+	finalizeChatTurn(ctx, ports, session, execID, finalState, preMsgCount, clearActive, out, errOut)
 }
 
 func finalizeChatTurn(
@@ -3401,8 +3037,6 @@ func finalizeChatTurn(
 	execID string,
 	finalState string,
 	preMsgCount int,
-	postedBody string,
-	anchoredAfterComment bool,
 	beforeRender func(),
 	out, errOut *lockedWriter,
 ) {
@@ -3440,8 +3074,10 @@ func finalizeChatTurn(
 		if afterTask.State == "waiting" && (finalState == "cancelled" || finalState == "eof" || finalState == "") {
 			finalState = "waiting"
 		}
-		newMessages = sliceTurnResponseMessages(afterTask.Messages, preMsgCount, postedBody, anchoredAfterComment)
-		session.advanceRenderedMessages(len(afterTask.Messages), postedBody)
+		if preMsgCount < len(afterTask.Messages) {
+			newMessages = afterTask.Messages[preMsgCount:]
+		}
+		session.advanceRenderedMessages(len(afterTask.Messages))
 	}
 	if finalState == "eof" {
 		if ctx.Err() != nil {
