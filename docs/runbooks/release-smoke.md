@@ -19,6 +19,14 @@ front end they need.
 
 ## What runs
 
+Build `sdk/ts` with Node 22 (`npm --prefix sdk/ts ci` then
+`npm --prefix sdk/ts run build`). The two coding scenarios compare
+`thread show` with fresh reads through the same `KodemaClient` used by
+desktop. Supply a second engineer (`bob`), a live Git companion and a
+dedicated test project. The tests replace and restore project defaults,
+advance the test repository's protected main and retain work refs.
+`scripts/release-smoke` checks the image separately.
+
 | Test | Kind | Needs |
 |---|---|---|
 | `TestE2E_AC01InstalledPipeline`, `AC02`, `AC09`, `AC11`, `AC12`, `AC13`, `AC16` | the seven Git-free live acceptance tests of the smoke selection | API URL, CA, project, one basic-test credential |
@@ -79,6 +87,7 @@ private file (0600) that carries no secret value.
     "personas": {
       "admin": {"id": "admin", "subject": "admin"},
       "engineer": {"id": "engineer", "subject": "engineer"},
+      "bob": {"id": "bob", "subject": "bob"},
       "reviewer": {"id": "reviewer", "subject": "reviewer"},
       "operator": {"id": "operator", "subject": "operator"}
     }
@@ -268,8 +277,7 @@ make test-e2e-hermetic
 bash -n test/e2e/internal/harness/*.sh
 ```
 
-The eight ACs alone (including the Git-backed AC22) (use `verify-go-test.sh` so a zero-test
-selection cannot pass):
+The eight ACs alone, including Git-backed AC22, with zero-test protection:
 
 ```sh
 scripts/infra-slot.sh stack -- \

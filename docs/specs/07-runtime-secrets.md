@@ -15,7 +15,7 @@ One `Prepare(action)` materializes an activation snapshot and attaches the execu
 | `/kodema/thread/description` | Admitted thread description (UTF-8 text); absent when thread-free |
 | `/kodema/thread/metadata.json` | Admitted thread metadata (deterministic JSON object, `{}` when empty); absent when thread-free |
 | `/kodema/thread/spec.json` | Thread content: `id`, optional `parent_id`, `title`, `description`, `metadata` (`{}` when empty); absent when thread-free |
-| `/kodema/thread/work_order.json` | Versioned admission when present. [Version 1](../../internal/control/workspace/materialization.go): `version`, `thread_id`, optional `parent_id`, `title`, `description`, `metadata`, `repository_resource_id`, `work_ref`, `work_commit`, `plan_ref`, `plan_revision`, `instruction`, `handoff_answer`, `references` (omit empty optional values). [Proposed version 2](thread-continuity-contract.md#snapshot) for coding runs. Absent for thread-free or nil WorkOrder. |
+| `/kodema/thread/work_order.json` | Versioned admission when present. [Version 1](../../internal/control/workspace/materialization.go): `version`, `thread_id`, optional `parent_id`, `title`, `description`, `metadata`, `repository_resource_id`, `work_ref`, `work_commit`, `plan_ref`, `plan_revision`, `instruction`, `handoff_answer`, `references` (omit empty optional values). [Version 2](thread-continuity-contract.md#snapshot) for coding runs. Absent for thread-free or nil WorkOrder. |
 | `/kodema/secrets/<NAME>` | Declared activation-time values after policy check |
 | `/kodema/secrets/KODEMA_TOKEN` | Current execution credential; only mutable mounted file |
 | `/kodema/bin/kodema` | The toolbox: the control plane's own static `kodema` binary, read-only and executable (Podman and Kubernetes) |
@@ -44,7 +44,7 @@ The toolbox is the binary the control plane itself runs, so its version is the i
 
 On Kubernetes the chart supplies `KODEMA_TOOLBOX_IMAGE=<image.repository>@<image.digest>` in `production` (strictly digest-pinned); in the non-production `test` profile, when `image.digest` is empty, the chart and Kubernetes adapter allow a well-formed `repository:tag` toolbox reference (`AllowUnpinnedToolbox`) while still enforcing digest pinning for every workload image and for any toolbox reference that carries `@`. Use a multi-architecture index if tenant nodes have different architectures. The installer mounts only its pod-local toolbox volume. The workload mounts it read-only, with a separate memory-backed volume limited to 1 MiB for its own outputs. The chart derives the Git endpoint from the per-tenant Git Service when enabled; `config.workloadGitURL` overrides it.
 
-Runtime exit zero is success, nonzero failure. Outputs/custom observations are optional except for the declared output contract at proposed [producer settlement](thread-continuity.md#tc-03). Images may contain an external agent and ordinary build tools; they need no Kodema software. The Control Plane does not clone Git or inspect container filesystems for outputs.
+Runtime exit zero is success, nonzero failure. Outputs/custom observations are optional except for the declared output contract at [producer settlement](thread-continuity.md#tc-03). Images may contain an external agent and ordinary build tools; they need no Kodema software. The Control Plane does not clone Git or inspect container filesystems for outputs.
 
 ## 3. Adapter matrix and container-runtime parity
 

@@ -72,7 +72,7 @@ Reply checks current assignment; response authority grants no execution permissi
 
 The new execution starts at the first action with new workspace/credential/deadlines and its own decisions. [Materialize](07-runtime-secrets.md#1-preparation) thread content, the admitted `work_order.json` when present and bounded handoff messages in `/kodema/thread.json` (≤64 KiB, never an automatic JetStream chat dump). The Userland restoring action loads referenced context; a missing reference fails **that action**, rather than silently starting from incomplete context. Kernel does not understand agent checkpoints.
 
-For proposed coding runs, use [TC-01](thread-continuity.md#tc-01) to bind ordinary inputs separately from server-derived values and recheck the original initiator on reply. [TC-05](thread-continuity.md#tc-05) restricts automatic completion to eligible delivery.
+For coding runs, use [TC-01](thread-continuity.md#tc-01) to bind ordinary inputs separately from server-derived values and recheck the original initiator on reply. [TC-05](thread-continuity.md#tc-05) restricts automatic completion to eligible delivery.
 
 ## 5. Progress and inbox
 

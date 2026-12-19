@@ -49,6 +49,8 @@ var (
 // subtests use only the public API and the served Git service against an
 // installed stack:
 //
+//   - ReverseWorkspace (S6): repeat AC22 with a container first and a
+//     service second, including fresh protected review and explicit repair.
 //   - RequestWait (S1): a planned role/operator request answered through the
 //     operator inbox and execution.request.resolve; the same execution and
 //     workspace continue, exactly one continuation marker appears, and an

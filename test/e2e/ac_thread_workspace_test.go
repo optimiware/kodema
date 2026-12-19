@@ -52,14 +52,14 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	put := func(label, text string) string {
 		return decodeResult[api.KVPutResult](t, i.smokeCall(ctx, t, alice, api.MethodPost, "kv.put", api.KVPutRequest{ProjectID: i.projectID, Text: &text}, i.key(label), nil)).Key
 	}
-	summary := put("summary", "Implemented empty cart handling")
+	summaries := []string{put("summary", "Implemented empty cart handling"), put("summary-test", "Added empty cart regression coverage")}
 	plan := put("plan", "Test an empty cart")
 	apply := func(label, yaml string) string {
 		return i.smokeApplyPipeline(ctx, t, alice, label+"-"+i.runID, []byte(yaml), i.key("apply-"+label)).PipelineID
 	}
 	servicePipeline := apply("service", fmt.Sprintf(serviceBuild, agent))
 	first := servicePipeline
-	second := apply("container", fmt.Sprintf(containerBuild, i.image, i.projectID, summary))
+	second := apply("container", fmt.Sprintf(containerBuild, i.image, i.projectID, summaries[1], summaries[0]))
 	if reverse {
 		first, second = second, first
 	}
@@ -98,24 +98,37 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	build := func(execution, checkout, instruction string, persona harness.Persona, asService bool, revision uint64) (api.ExecutionInspectResult, api.ThreadReadResult) {
 		t.Helper()
 		token := i.smokeToken(t, persona)
+		summary := summaries[revision-1]
 		want := api.Actor{Kind: "execution", ID: execution}
 		if asService {
 			want = api.Actor{Kind: "service", ID: agent}
 			i.servicePublish(ctx, t, service, execution, url, summary)
 		}
 		view := wait(token, execution)
+		raw, err := json.Marshal(view)
+		if err != nil || harness.ScanCredentials(string(raw), i.writer.Secrets...) != nil {
+			t.Fatal("unsafe execution projection")
+		}
 		w := view.WorkOrder
-		if view.StartedBy != smokePersonaPrincipal(t, i, persona) || w == nil || w.Version != 2 || w.CheckoutCommit != checkout || w.BaseCommit != base || w.Instruction != instruction || w.WorkRevision != revision-1 {
+		if view.StartedBy != smokePersonaPrincipal(t, i, persona) || w == nil || w.Version != 2 || w.CodingRevision == nil ||
+			w.CheckoutCommit != checkout || w.BaseCommit != base || w.Instruction != instruction || w.WorkRevision != revision-1 ||
+			w.RepositoryResourceID != repo.ResourceID || w.TargetRef != protectedTargetRef || w.Repository != repo.Name {
 			t.Fatalf("wrong initiator or admission pin for %s: %s %+v", execution, view.StartedBy, w)
 		}
 		pin := i.smokeTaskRead(ctx, t, token, id)
-		if pin.State != "open" || pin.WriterExecutionID != "" || pin.WorkRevision != revision || pin.WorkActionName != "implement" || pin.WorkExecutionID != execution || pin.WorkActor == nil || *pin.WorkActor != want || pin.SummaryRef != summary || pin.WorkCommit != actionByName(t, view, "implement").Outputs["candidate"] || len(pin.Revisions) != int(revision)+1 {
+		if pin.CodingRevision == nil || pin.State != "open" || pin.WriterExecutionID != "" || pin.WorkRevision != revision ||
+			pin.WorkActionName != "implement" || pin.WorkExecutionID != execution || pin.WorkActor == nil || *pin.WorkActor != want ||
+			pin.SummaryRef != summary || pin.WorkCommit != actionByName(t, view, "implement").Outputs["candidate"] ||
+			len(pin.Revisions) != int(revision)+1 || pin.Revisions[0].Kind != "published" || pin.Revisions[0].VerificationID == "" || pin.Revisions[0].SourceEventID == "" {
 			t.Fatalf("wrong publication at revision %d: %+v", revision, pin)
 		}
 		dir := t.TempDir()
 		git.init(ctx, t, dir)
 		if git.fetch(ctx, t, dir, url, pin.WorkRef) != pin.WorkCommit || git.parent(ctx, t, dir, "FETCH_HEAD") != checkout {
 			t.Fatal("served work tip or actual checkout parent disagrees with publication")
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
 		}
 		t.Logf("B=%s C%d=%s %s/%s execution=%s action=%s", base, revision, pin.WorkCommit, want.Kind, want.ID, execution, pin.WorkActionName)
 		return view, pin
@@ -124,30 +137,7 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	if b1.PipelineID != first || !b1.WorkOrder.WorkRefUnborn {
 		t.Fatal("defaults or first checkout not honored")
 	}
-	if pipe := os.Getenv("KODEMA_SMOKE_CHECKPOINT"); pipe != "" {
-		phase := "forward"
-		if reverse {
-			phase = "reverse"
-		}
-		f, err := os.OpenFile(pipe, os.O_RDWR, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = fmt.Fprintln(f, phase)
-		if closeErr := f.Close(); err != nil || closeErr != nil {
-			t.Fatalf("restart signal: %v %v", err, closeErr)
-		}
-		_, _, err = smoke.Wait(ctx, 250*time.Millisecond, 3*time.Minute, "component restart", func(context.Context) (bool, error) {
-			_, err := os.Stat(filepath.Join(filepath.Dir(pipe), phase+".ready"))
-			if os.IsNotExist(err) {
-				return false, nil
-			}
-			return err == nil, err
-		}, func(ready bool) bool { return ready })
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
+	workspaceRestart(ctx, t, reverse)
 	if create() != created {
 		t.Fatal("lost-response replay changed admission")
 	}
@@ -219,7 +209,9 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	oldReview := actionByName(t, i.smokeWaitActionRunning(ctx, t, bob, oldReader, "review", time.Minute), "review")
 	b2, c2 := build(start("follow-up", "build", second, followUp), c1.WorkCommit, followUp, harness.PersonaBob, reverse, 2)
 	w := b2.WorkOrder
-	if w.PlanRef != plan || w.SummaryRef != summary || len(w.Feedback) != 1 || w.Feedback[0].Note != revisionNote || w.Feedback[0].WorkCommit != c1.WorkCommit || w.Feedback[0].ExecutionID != revised.ExecutionID {
+	if b2.PipelineID != second || w.PlanRef != plan || w.SummaryRef != c1.SummaryRef || len(w.Feedback) != 1 ||
+		w.Feedback[0].Note != revisionNote || w.Feedback[0].WorkCommit != c1.WorkCommit || w.Feedback[0].ExecutionID != revised.ExecutionID ||
+		w.Feedback[0].Author.ID != smokePersonaPrincipal(t, i, harness.PersonaReviewer) {
 		t.Fatalf("wrong restored feedback: %+v", w)
 	}
 	for _, old := range []api.ExecutionInspectResult{b1, revised} {
@@ -283,6 +275,36 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	})
 }
 
+// The disposable wrapper owns the processes. External installations only
+// reconnect the clients; their operator controls process restarts.
+func workspaceRestart(ctx context.Context, t *testing.T, reverse bool) {
+	t.Helper()
+	if pipe := os.Getenv("KODEMA_SMOKE_CHECKPOINT"); pipe != "" {
+		phase := "forward"
+		if reverse {
+			phase = "reverse"
+		}
+		f, err := os.OpenFile(pipe, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = fmt.Fprintln(f, phase)
+		if closeErr := f.Close(); err != nil || closeErr != nil {
+			t.Fatalf("restart signal: %v %v", err, closeErr)
+		}
+		_, _, err = smoke.Wait(ctx, 250*time.Millisecond, 3*time.Minute, "component restart", func(context.Context) (bool, error) {
+			_, err := os.Stat(filepath.Join(filepath.Dir(pipe), phase+".ready"))
+			if os.IsNotExist(err) {
+				return false, nil
+			}
+			return err == nil, err
+		}, func(ready bool) bool { return ready })
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func workspaceRefusal(t *testing.T, err error, status int, reason string) *api.ContinuityErrorDetails {
 	t.Helper()
 	var e *harness.APIError
@@ -308,6 +330,9 @@ func (i *live) compareWorkspace(ctx context.Context, t *testing.T, token harness
 	var got api.ThreadReadResult
 	if code != cli.ExitSuccess || json.Unmarshal(out.Bytes(), &got) != nil || !reflect.DeepEqual(got, rest) {
 		t.Fatalf("thread show disagrees with desktop REST projection for revision %d (exit %d)", rest.WorkRevision, code)
+	}
+	if err := harness.ScanCredentials(out.String(), i.writer.Secrets...); err != nil {
+		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(ctx, "node", "testdata/smoke/read-thread.mjs", i.config.APIURL, rest.ThreadID)
 	cmd.Env = []string{"NODE_EXTRA_CA_CERTS=" + i.config.CAPEM}
@@ -470,21 +495,24 @@ actions:
           kodema kv get "$(cat /kodema/inputs/plan)" --project %s --out /workspace/plan
           test "$(cat plan)" = 'Test an empty cart'
           grep -Fq 'Cover empty carts with a regression test' /kodema/thread/work_order.json
+          summary=%s
           echo 'test "$(sh '"$file"')" = empty' > "repo/test-$file"
           (cd repo && sh "test-$file")
           git -C repo add "test-$file"
         else
+          summary=%s
           echo 'if [ "$#" = 0 ]; then echo empty; else echo items; fi' > "repo/$file"
           git -C repo add "$file"
         fi
         git -C repo -c user.name=builder -c user.email=builder@example.invalid commit -m "Cart change"
-        kodema step push-work /workspace/repo --coding --summary-ref %s
+        kodema step push-work /workspace/repo --coding --summary-ref "$summary"
 `
 
 const readerStage = `writes_work_ref: false
 settles_thread: false
 inputs:
   - {key: candidate, from: thread.work_commit, required: true}
+  - {key: revision, from: thread.work_revision, required: true}
 actions:
   - name: inspect
     image: %s
@@ -494,7 +522,7 @@ actions:
       - test "$(git -C repo rev-parse HEAD)" = "$(cat /kodema/inputs/candidate)"
       - git -C repo fsck --strict --no-dangling
       - test "$(sh repo/cart-$KODEMA_THREAD.sh)" = empty
-      - if test -f "repo/test-cart-$KODEMA_THREAD.sh"; then (cd repo && sh "test-cart-$KODEMA_THREAD.sh"); fi
+      - if test "$(cat /kodema/inputs/revision)" = 2; then (cd repo && sh "test-cart-$KODEMA_THREAD.sh"); fi
 `
 
 const reviewSubject = `inputs:
