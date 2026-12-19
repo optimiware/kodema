@@ -3,6 +3,7 @@ package thread
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"reflect"
 	"strings"
 	"sync"
@@ -151,6 +152,11 @@ func (r *runPlan) resolveWorkspace(ctx context.Context, s *Service) (WorkspaceRe
 	req := WorkspaceRequest{Operation: r.operation, Actor: r.authenticated, Thread: t, Intent: r.options.Intent}
 	if r.operation == "thread.reply" {
 		req.Actor, req.Respondent = r.actor, &r.authenticated
+	} else if r.operation != "thread.ask" {
+		// Script resolution and workspace selection use the same scoped
+		// roles. Retain the authenticated credential version and expiry.
+		req.Actor.Roles = r.actor.Roles
+		r.actor = req.Actor
 	}
 	if s.coding == nil || s.coding.Workspace == nil || s.coding.Reader == nil || s.coding.Fences == nil {
 		return req, nil, fault.New(fault.UnsupportedCapability, "coding workspace admission is not enabled")
@@ -205,6 +211,22 @@ func (r *runPlan) resolveWorkspace(ctx context.Context, s *Service) (WorkspaceRe
 		req.Selected, req.Definition, req.Policy = &selected, selected.Definition, selected.Policy
 		r.inputs = selected.Inputs
 	} else {
+		// A continuation or explicit stage does not run the fresh Build
+		// selector. Pin its starter's effective roles just as selection does.
+		if r.operation != "thread.ask" {
+			requires, err := registryRequires("thread.start")
+			if err != nil {
+				return req, nil, err
+			}
+			if !r.operator {
+				requires = UnconditionalStartRequires(requires)
+			}
+			read := newAuthorityRead("thread.start", requires, authorize.CheckMembership, t.Scope, req.Actor.ID, "", 0)
+			locks, err = s.coding.Reader.CodingAuthority(ctx, req.Actor, []authorize.AuthorityRead{read})
+			if err != nil {
+				return req, nil, err
+			}
+		}
 		def, err := s.coding.Reader.ReadCodingDefinition(ctx, t.Scope, r.pipelineID)
 		if err != nil {
 			return req, nil, err
@@ -341,10 +363,12 @@ func commitOutcome(err error) WorkspaceOutcome {
 		return WorkspaceCommitted
 	}
 	switch class, _ := fault.ClassOf(err); class {
-	case fault.InvalidInput, fault.Forbidden, fault.Unauthenticated, fault.NotFound, fault.VersionConflict, fault.ChangedIdempotencyContent,
-		fault.DeadlineExpired: // A store guard refused the unit, unlike a context timeout during commit.
+	case fault.InvalidInput, fault.Forbidden, fault.Unauthenticated, fault.NotFound, fault.VersionConflict, fault.ChangedIdempotencyContent:
 		return WorkspaceRolledBack
-	default:
-		return WorkspaceUncertain
+	case fault.DeadlineExpired:
+		if errors.Is(err, store.ErrDeadlineGuardExpired) {
+			return WorkspaceRolledBack
+		}
 	}
+	return WorkspaceUncertain
 }

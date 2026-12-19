@@ -165,6 +165,12 @@ func withAdmission[R any](ctx context.Context, s *Service, r runPlan, commit fun
 			return zero, fault.New(fault.InvalidInput, "incomplete coding continuation")
 		}
 		if r.current.BaseCommit == "" {
+			// Older versions may still replay at a legacy receipt-first port.
+			// A future version must never prepare against an unbound thread
+			// and then succeed after a concurrent first binding.
+			if r.operation != "thread.create_and_start" && r.expected > r.current.LifecycleVersion {
+				return zero, fault.New(fault.VersionConflict, "thread lifecycle changed")
+			}
 			result, err := r.admit(ctx, s, pipeline.Definition{ID: r.pipelineID}, nil)
 			if err != nil {
 				return zero, err

@@ -43,7 +43,12 @@ func TestWorkspaceDecisionRequiresOneCommit(t *testing.T) {
 	if got, err := decideWorkspace(t.Context(), double, WorkspaceRequest{}, commit); err != nil || got != 1 || calls != 1 {
 		t.Fatalf("commit count=%d; result=%d, %v", calls, got, err)
 	}
-	for _, failure := range []error{context.DeadlineExceeded, errors.New("connection lost"), fault.New(fault.DependencyUnavailable, "commit failed")} {
+	for _, failure := range []error{
+		context.DeadlineExceeded, errors.New("connection lost"), fault.New(fault.DependencyUnavailable, "commit failed"),
+		fault.Wrap(fault.DeadlineExpired, "database operation was canceled", context.DeadlineExceeded),
+		fault.Wrap(fault.DeadlineExpired, "database operation was canceled", context.Canceled),
+		fault.New(fault.DeadlineExpired, "database statement was canceled"),
+	} {
 		swallow := observationFunc(func(decide func(Workspace) (WorkspaceOutcome, error)) error {
 			if outcome, err := decide(Workspace{}); outcome != WorkspaceUncertain || err == nil {
 				t.Fatal("observer may release the hold on an ambiguous commit")

@@ -231,6 +231,19 @@ func TestStartPropagatesPortVersionConflict(t *testing.T) {
 	}
 }
 
+func TestGenericStartRefusesFutureLifecycleBeforePreparation(t *testing.T) {
+	env := newTestEnv(t)
+	value := openTaskWithoutExecution()
+	env.reader.put(value)
+	actor := humanActor(engineerPrincipal, tenancy.RoleEngineer)
+	_, err := env.service.Start(t.Context(), startCommand(actor, value.LifecycleVersion+1))
+	requireFaultClass(t, err, fault.VersionConflict)
+	if env.admission.callCount() != 0 {
+		t.Fatal("prepared a generic admission for a future lifecycle")
+	}
+	requireNoPortCalls(t, env.ports)
+}
+
 // TestStartRetryConvergesOnOriginalExecution models a lost response after the
 // start committed: the identical retry must return the original execution id
 // and a single applied admission.

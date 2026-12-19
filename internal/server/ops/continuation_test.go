@@ -13,6 +13,7 @@ import (
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/adapter/store/storetest"
 	storeexecution "github.com/optimiware/kodema/internal/adapter/store/units/execution"
+	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/coding/selection"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
@@ -88,6 +89,56 @@ func (c *countedCodingReader) ReadCodingDefinition(ctx context.Context, scope te
 func (c *countedCodingReader) ReadProject(ctx context.Context, scope tenancy.Scope) (tenancy.Project, error) {
 	c.projects++
 	return c.Reader.ReadProject(ctx, scope)
+}
+
+type changingStarter struct {
+	selection.Reader
+	before func(authorize.Principal)
+}
+
+func (r changingStarter) CodingAuthority(ctx context.Context, actor authorize.Principal, reads []authorize.AuthorityRead) ([]store.Lock, error) {
+	r.before(actor)
+	return r.Reader.CodingAuthority(ctx, actor, reads)
+}
+
+func TestBuildCannotMixScriptAndSelectionGrants(t *testing.T) {
+	ws := &storetest.SeededWorkspace{Target: strings.Repeat("a", 40)}
+	cfg := &thread.CodingAdmission{Workspace: ws}
+	h := newHarnessWithWorkspace(t, imageResolver{}, cfg)
+	seedBuild(t, h)
+	bob := h.principals.principals["bob"]
+	setRoles := func(version uint64, roles string) {
+		t.Helper()
+		_, err := h.store.Execute(t.Context(), bob.Scope, store.Unit{Writes: []store.Write{{
+			Table: "memberships", ID: "member-bob", ExpectVersion: version, Values: map[string]any{"roles": []byte(roles)},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The current scoped read sees an additional grant. It disappears
+	// before selection, while the ordinary start grant remains valid.
+	setRoles(1, `["engineer","reviewer"]`)
+	checked := false
+	cfg.Reader = changingStarter{Reader: h.adapter, before: func(actor authorize.Principal) {
+		if !slices.Contains(actor.Roles, tenancy.RoleReviewer) || actor.VerifiedExpiry() != bob.VerifiedExpiry() {
+			t.Fatal("selection failed to combine scoped roles with original authentication")
+		}
+		checked = true
+		setRoles(2, `["engineer"]`)
+	}}
+	cmd := runInvocation(t, "thread.create_and_start", "grants", 0, map[string]any{
+		"project_id": testProject, "title": "Cart", "intent": "build", "instruction": "Repair.",
+	})
+	_, err := invokeMCP(t, h, "bob", cmd)
+	if refusal, ok := errors.AsType[*api.Error](err); !ok || refusal.Code != api.CodeForbidden ||
+		!checked || len(ws.Requests) != 0 || h.executionRowCount(t) != 0 {
+		t.Fatalf("combined grants across observations: %v", err)
+	}
+	cfg.Reader = h.adapter
+	if _, err := invokeMCP(t, h, "bob", cmd); err != nil || h.executionRowCount(t) != 1 {
+		t.Fatalf("retry with coherent grants: %v", err)
+	}
 }
 
 func TestBuildRESTAndMCPAttributionHandoffAndReceipt(t *testing.T) {

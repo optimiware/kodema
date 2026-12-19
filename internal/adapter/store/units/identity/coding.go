@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"slices"
 
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/coding/selection"
@@ -27,10 +28,14 @@ func (a *Adapter) CodingAuthority(ctx context.Context, actor authorize.Principal
 		return nil, fault.New(fault.Forbidden, "missing coding authority")
 	}
 	scope := reads[0].Scope
+	// A starter's full role set also participates in Git script reads.
+	// Holding just one qualifying role through commit is not sufficient.
+	starter := false
 	for _, read := range reads {
 		if read.Check != authorize.CheckMembership || read.Scope != scope || !scope.ProjectScoped() || read.PrincipalID != actor.ID || !actor.Scope.Contains(scope) {
 			return nil, fault.New(fault.Forbidden, "invalid coding authority")
 		}
+		starter = starter || read.Operation == "thread.start"
 	}
 	if actor.Kind == identity.KindService {
 		svc, lock, err := a.ReadCodingService(ctx, service.ServiceReadRequest{Scope: actor.Scope, ServiceID: service.ServiceID(actor.ID)})
@@ -41,6 +46,9 @@ func (a *Adapter) CodingAuthority(ctx context.Context, actor authorize.Principal
 			if !svc.Active() || !read.Required.AllowsRoles(true, svc.Roles) {
 				return nil, fault.New(fault.Forbidden, "coding authority denied")
 			}
+		}
+		if starter && (svc.Version != actor.Version || !sameStarterRoles(tenancy.AssignableServiceRoles(svc.Roles), actor.Roles)) {
+			return nil, fault.New(fault.Forbidden, "starter credentials or grants changed")
 		}
 		return []store.Lock{lock}, nil
 	}
@@ -61,6 +69,12 @@ func (a *Adapter) CodingAuthority(ctx context.Context, actor authorize.Principal
 			return nil, err
 		}
 	}
+	if starter {
+		effective, ok := tenancy.EffectiveRoles(scope, rows.TenantWide.Membership, rows.Project.Membership)
+		if !ok || !sameStarterRoles(effective, actor.Roles) {
+			return nil, fault.New(fault.Forbidden, "starter grants changed")
+		}
+	}
 	locks, err := membershipLocks(reads[0], fact.Targets)
 	if err != nil {
 		return nil, err
@@ -71,6 +85,10 @@ func (a *Adapter) CodingAuthority(ctx context.Context, actor authorize.Principal
 		}
 	}
 	return locks, nil
+}
+
+func sameStarterRoles(a, b []tenancy.Role) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
 // ReadCodingService guards the same scoped row used for the grant, including

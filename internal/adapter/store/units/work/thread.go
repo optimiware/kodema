@@ -789,6 +789,11 @@ func (adapter *Task) Start(ctx context.Context, unit thread.StartUnit) (thread.S
 		"lifecycle_version": int64(unit.ExpectedLifecycleVersion),
 		"purged_at":         nil,
 	}
+	if unit.Guard == nil {
+		// Generic admission did not observe a bound workspace. Never
+		// commit it over a concurrent first binding, even after writer exit.
+		taskExpect["base_commit"] = nil
+	}
 	taskValues := map[string]any{
 		"state":                string(thread.StateOpen),
 		"lifecycle_version":    int64(unit.ExpectedLifecycleVersion + 1),
@@ -1308,6 +1313,9 @@ func (adapter *Task) Reply(ctx context.Context, unit thread.ReplyUnit) (thread.R
 		"lifecycle_version": int64(unit.ExpectedLifecycleVersion),
 		"question_version":  int64(unit.ExpectedQuestionVersion),
 		"question_id":       string(unit.QuestionID),
+	}
+	if admitsExecution && unit.Guard == nil {
+		taskExpect["base_commit"] = nil
 	}
 	var locks []store.Lock
 	replaying, err := adapter.committedReceipt(ctx, unit.Owner, unit.Receipt.Key)
