@@ -748,6 +748,16 @@ export function applyProjectStreamEvent(
   }
 
   const current = tasks[idx]!;
+  // Continuity events invalidate the list. Their producer isn't necessarily
+  // the current run, and several changes can share one lifecycle version.
+  if (
+    /^thread\.(workspace|revision)\./.test(eventType) ||
+    (eventType.startsWith("thread.") &&
+      event.subject_version !== undefined &&
+      event.subject_version < current.lifecycle_version)
+  ) {
+    return { tasks: [...tasks], needsRefresh: true };
+  }
   const isSelected = current.thread_id === selectedTaskId;
   const nextState = inferredState ?? current.state;
   const nextSettled = isSettledThreadState(nextState);

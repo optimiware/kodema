@@ -1,4 +1,5 @@
 import {
+  type components,
   reconcileFrames,
   type DeltaBatch,
   type DeltaBatcher,
@@ -12,6 +13,28 @@ import {
 import { isUnifiedDiff } from "../inspector/kvUtils.js";
 
 export { isUnifiedDiff };
+
+export function currentCheck(
+  thread: components["schemas"]["ThreadReadResult"],
+  check: components["schemas"]["CandidateCheck"],
+) {
+  return check.current && !check.stale_reason && matchesCandidate(thread, check);
+}
+
+// Target movement invalidates the check's freshness, not the published pair.
+export function matchesCandidate(
+  thread: components["schemas"]["ThreadReadResult"],
+  check: components["schemas"]["CandidateCheck"],
+) {
+  return Boolean(
+    thread.work_commit &&
+    thread.work_commit === check.work_commit &&
+    check.work_revision > 0 &&
+    thread.work_revision === check.work_revision &&
+    thread.repository_resource_id === check.repository_resource_id &&
+    (!check.target_ref || check.target_ref === thread.target_ref),
+  );
+}
 
 export interface ThreadDisplayFrame extends ReconciledThreadFrame {
   /** Set when an optimistic publish request fails before reaching the server. */

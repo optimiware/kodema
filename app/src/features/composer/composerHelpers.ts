@@ -296,6 +296,32 @@ export function buildThreadPublishInput(
   };
 }
 
+/** Only structured service mentions wake a Turn. Keep Discuss mentions literal. */
+export function conversationSubmission(raw: string, explore: boolean) {
+  const parsed = parseComposerInput(raw);
+  if (!parsed) return null;
+  if (explore) {
+    if (
+      parsed.ask ||
+      parsed.meta?.intent ||
+      (parsed.meta?.mode && parsed.meta.mode !== "plan") ||
+      !parsed.mentions.some((m) => m.startsWith("service/"))
+    )
+      return null;
+    return {
+      ...parsed,
+      kind: "prompt" as const,
+      meta: { mode: parsed.meta?.mode ?? "chat", session: "fresh" },
+    };
+  }
+  if (parsed.meta?.intent || parsed.ask) return parsed;
+  return {
+    ...parsed,
+    kind: "chat" as const,
+    mentions: parsed.mentions.filter((m) => !m.startsWith("service/")),
+  };
+}
+
 export interface MentionTriggerMatch {
   query: string;
   startIndex: number;

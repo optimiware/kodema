@@ -6,6 +6,8 @@ export type WhoamiLike = Pick<
 >;
 
 export interface ThreadRoleCapabilities {
+  canBuild: boolean;
+  canExplore: boolean;
   canCreateThread: boolean;
   canCompleteThread: boolean;
   canCancelThread: boolean;
@@ -103,6 +105,7 @@ export function hasRoleForAssignment(
   const trimmed = assignment.trim().toLowerCase();
   if (!trimmed) return false;
   if (trimmed.startsWith("role/")) {
+    if (whoami.kind !== "human") return false;
     const needed = normalizeRole(trimmed);
     const roles = getEffectiveProjectRoles(whoami, projectId);
     return roles.has(needed);
@@ -135,6 +138,8 @@ export function getThreadRoleCapabilities(
   const isReviewer = roleSet.has("reviewer");
 
   return {
+    canBuild: whoami?.kind === "human" && (isAdmin || isEngineer),
+    canExplore: whoami?.kind === "human" && (isAdmin || isEngineer),
     canCreateThread: isAdmin || isEngineer,
     canCompleteThread: isAdmin || isEngineer || isOperator,
     canCancelThread: isAdmin || isEngineer || isOperator,

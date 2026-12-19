@@ -6,6 +6,7 @@ import {
 import { ChevronDown, ChevronRight, Loader2, Play, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { BuildPanel } from "../composer/BuildPanel";
 import { parsePipelineInputsText } from "@/features/inspector/inspectorHelpers";
 import {
   Dialog,
@@ -35,6 +36,7 @@ export interface NewThreadDialogProps {
   parentId?: string | null;
   parentTitle?: string | null;
   canCreateThread?: boolean;
+  canBuild?: boolean;
   pipelines?: readonly PipelineSummary[];
   onCreated: (threadId: string) => void;
 }
@@ -49,16 +51,21 @@ export function NewThreadDialog({
   parentId = null,
   parentTitle = null,
   canCreateThread = true,
+  canBuild = false,
   pipelines: pipelinesProp,
   onCreated,
 }: NewThreadDialogProps) {
   const [title, setTitle] = useState("");
+  const [build, setBuild] = useState(false);
+  const [buildOpened, setBuildOpened] = useState(false);
   const [description, setDescription] = useState("");
   const [pipelineId, setPipelineId] = useState<string>(NO_PIPELINE_VALUE);
   const [startImmediately, setStartImmediately] = useState(false);
   const [showInputs, setShowInputs] = useState(false);
   const [inputsText, setInputsText] = useState("");
-  const [fetchedPipelines, setFetchedPipelines] = useState<PipelineSummary[]>([]);
+  const [fetchedPipelines, setFetchedPipelines] = useState<PipelineSummary[]>(
+    [],
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -66,6 +73,8 @@ export function NewThreadDialog({
 
   useEffect(() => {
     if (!open || !projectId) {
+      setBuild(false);
+      setBuildOpened(false);
       return;
     }
     setError(null);
@@ -94,6 +103,7 @@ export function NewThreadDialog({
   }, [open, projectId, client, pipelinesProp]);
 
   const resetForm = () => {
+    setBuild(false);
     setTitle("");
     setDescription("");
     setPipelineId(NO_PIPELINE_VALUE);
@@ -105,7 +115,7 @@ export function NewThreadDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!projectId || !canCreateThread) return;
+    if (submitting || build || !projectId || !canCreateThread) return;
     const trimmedTitle = title.trim();
     if (!trimmedTitle) {
       setError("Thread title is required.");
@@ -136,7 +146,9 @@ export function NewThreadDialog({
                 ...(description.trim()
                   ? { description: description.trim() }
                   : {}),
-                ...(normalizedParentId ? { parent_id: normalizedParentId } : {}),
+                ...(normalizedParentId
+                  ? { parent_id: normalizedParentId }
+                  : {}),
                 pipeline_id: selectedPipeline,
                 ...(parsedInputs.inputs ? { inputs: parsedInputs.inputs } : {}),
               },
@@ -179,8 +191,13 @@ export function NewThreadDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!submitting) onOpenChange(next);
+      }}
+    >
+      <DialogContent className="max-h-[90vh] max-w-lg overflow-auto">
         <DialogHeader>
           <DialogTitle>
             {parentId ? "New Sub-thread" : "New Thread"}
@@ -240,82 +257,127 @@ export function NewThreadDialog({
             />
           </div>
 
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium text-foreground">
-              Pipeline (optional)
+          {canBuild && canCreateThread && (
+            <label className="block text-xs">
+              <input
+                type="checkbox"
+                checked={build}
+                disabled={submitting}
+                onChange={(e) => {
+                  setBuild(e.target.checked);
+                  setBuildOpened(true);
+                }}
+              />{" "}
+              Build on creation
             </label>
-            <Select
-              value={pipelineId}
-              onValueChange={(val) => {
-                const next = val ?? NO_PIPELINE_VALUE;
-                setPipelineId(next);
-                if (next === NO_PIPELINE_VALUE) {
-                  setStartImmediately(false);
+          )}
+          {buildOpened && projectId && canBuild && canCreateThread && (
+            <div hidden={!build}>
+              <BuildPanel
+                disabled={!build || submitting}
+                onBusyChange={setSubmitting}
+                client={client}
+                project={projectId}
+                pipelines={
+                  new Map(pipelines.map((p) => [p.pipeline_id, p.name]))
                 }
-              }}
-            >
-              <SelectTrigger>
-                <SelectValue>
-                  {pipelineId === NO_PIPELINE_VALUE
-                    ? "No pipeline (interactive thread)"
-                    : (pipelines.find((p) => p.pipeline_id === pipelineId)
-                        ?.name ?? pipelineId)}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NO_PIPELINE_VALUE}>
-                  No pipeline (interactive thread)
-                </SelectItem>
-                {pipelines.map((p) => (
-                  <SelectItem key={p.pipeline_id} value={p.pipeline_id}>
-                    {p.name} ({p.pipeline_id})
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          {pipelineId !== NO_PIPELINE_VALUE && (
-            <div className="space-y-2">
-              <label className="flex items-center gap-2 rounded-md border border-border/70 bg-muted/20 px-3 py-2 text-xs text-foreground cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={startImmediately}
-                  onChange={(e) => setStartImmediately(e.target.checked)}
-                  className="accent-primary"
-                  disabled={submitting}
-                />
-                <Play className="size-3.5 text-emerald-400" />
-                <span>Start pipeline execution immediately</span>
-              </label>
-
-              <div className="space-y-1.5">
-                <button
-                  type="button"
-                  onClick={() => setShowInputs((prev) => !prev)}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-                >
-                  {showInputs ? (
-                    <ChevronDown className="size-3.5" />
-                  ) : (
-                    <ChevronRight className="size-3.5" />
-                  )}
-                  Pipeline Inputs (optional)
-                </button>
-                {showInputs && (
-                  <Textarea
-                    value={inputsText}
-                    onChange={(e) => setInputsText(e.target.value)}
-                    placeholder={"repository=shop/web\nmode=implement\n# or JSON: {\"repository\":\"shop/web\"}"}
-                    rows={3}
-                    className="font-mono text-xs"
-                    disabled={submitting}
-                  />
-                )}
-              </div>
+                target={{
+                  create: {
+                    project_id: projectId,
+                    title: title.trim(),
+                    description,
+                    ...(parentId && { parent_id: parentId }),
+                  },
+                }}
+                onSuccess={(id) => {
+                  resetForm();
+                  onOpenChange(false);
+                  onCreated(id);
+                }}
+              />
             </div>
           )}
+          {!build && (
+            <>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-foreground">
+                  Pipeline (optional)
+                </label>
+                <Select
+                  value={pipelineId}
+                  onValueChange={(val) => {
+                    const next = val ?? NO_PIPELINE_VALUE;
+                    setPipelineId(next);
+                    if (next === NO_PIPELINE_VALUE) {
+                      setStartImmediately(false);
+                    }
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue>
+                      {pipelineId === NO_PIPELINE_VALUE
+                        ? "No pipeline (interactive thread)"
+                        : (pipelines.find((p) => p.pipeline_id === pipelineId)
+                            ?.name ?? pipelineId)}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={NO_PIPELINE_VALUE}>
+                      No pipeline (interactive thread)
+                    </SelectItem>
+                    {pipelines.map((p) => (
+                      <SelectItem key={p.pipeline_id} value={p.pipeline_id}>
+                        {p.name} ({p.pipeline_id})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
 
+              {pipelineId !== NO_PIPELINE_VALUE && (
+                <div className="space-y-2">
+                  <label className="flex items-center gap-2 rounded-md border border-border/70 bg-muted/20 px-3 py-2 text-xs text-foreground cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={startImmediately}
+                      onChange={(e) => setStartImmediately(e.target.checked)}
+                      className="accent-primary"
+                      disabled={submitting}
+                    />
+                    <Play className="size-3.5 text-emerald-400" />
+                    <span>Start pipeline execution immediately</span>
+                  </label>
+
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowInputs((prev) => !prev)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                    >
+                      {showInputs ? (
+                        <ChevronDown className="size-3.5" />
+                      ) : (
+                        <ChevronRight className="size-3.5" />
+                      )}
+                      Pipeline Inputs (optional)
+                    </button>
+                    {showInputs && (
+                      <Textarea
+                        value={inputsText}
+                        onChange={(e) => setInputsText(e.target.value)}
+                        placeholder={
+                          'repository=shop/web\nmode=implement\n# or JSON: {"repository":"shop/web"}'
+                        }
+                        rows={3}
+                        className="font-mono text-xs"
+                        disabled={submitting}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
           {!canCreateThread && (
             <div className="rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
               Requires engineer or admin role to create threads.
@@ -338,23 +400,29 @@ export function NewThreadDialog({
             >
               Cancel
             </Button>
-            <Button
-              type="submit"
-              size="sm"
-              disabled={!canCreateThread || submitting || !title.trim()}
-              title={!canCreateThread ? "Requires engineer or admin role" : undefined}
-            >
-              {submitting ? (
-                <Loader2 className="size-3.5 animate-spin" />
-              ) : startImmediately && pipelineId !== NO_PIPELINE_VALUE ? (
-                <Play className="size-3.5" />
-              ) : (
-                <Plus className="size-3.5" />
-              )}
-              {startImmediately && pipelineId !== NO_PIPELINE_VALUE
-                ? "Create & Start"
-                : "Create Thread"}
-            </Button>
+            {!build && (
+              <Button
+                type="submit"
+                size="sm"
+                disabled={!canCreateThread || submitting || !title.trim()}
+                title={
+                  !canCreateThread
+                    ? "Requires engineer or admin role"
+                    : undefined
+                }
+              >
+                {submitting ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : startImmediately && pipelineId !== NO_PIPELINE_VALUE ? (
+                  <Play className="size-3.5" />
+                ) : (
+                  <Plus className="size-3.5" />
+                )}
+                {startImmediately && pipelineId !== NO_PIPELINE_VALUE
+                  ? "Create & Start"
+                  : "Create Thread"}
+              </Button>
+            )}
           </DialogFooter>
         </form>
       </DialogContent>
