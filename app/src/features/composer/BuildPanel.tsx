@@ -17,6 +17,7 @@ export interface BuildPanelProps {
   pipelines?: ReadonlyMap<string, string>;
   target: BuildTarget;
   disabled?: boolean;
+  onBusyChange?: (busy: boolean) => void;
   refresh?: () => Promise<void>;
   onSuccess: (id: string) => void;
 }
@@ -27,6 +28,7 @@ export function BuildPanel({
   pipelines,
   target,
   disabled,
+  onBusyChange,
   refresh,
   onSuccess,
 }: BuildPanelProps) {
@@ -73,7 +75,11 @@ export function BuildPanel({
   const defaultId = defaults?.default_coding_pipeline_id;
   const missingOverride = Boolean(pipeline && !pipelines?.has(pipeline));
   const bound = Boolean(thread?.base_commit);
-  const current = thread?.current_execution;
+  const current =
+    thread?.state === "open" ? thread.current_execution : undefined;
+  const sameDonePipeline =
+    thread?.state === "done" &&
+    (pipeline || defaultId) === thread.selected_pipeline;
   const guard = JSON.stringify([
     current,
     thread?.lifecycle_version,
@@ -86,6 +92,7 @@ export function BuildPanel({
     busy ||
     config === undefined ||
     missingOverride ||
+    sameDonePipeline ||
     !(pipeline || defaultId) ||
     !instruction.trim() ||
     ("create" in target && !target.create.title.trim()) ||
@@ -97,6 +104,7 @@ export function BuildPanel({
   async function submit() {
     if (blocked) return;
     setBusy(true);
+    onBusyChange?.(true);
     setError("");
     try {
       const id = await attempt.submit(
@@ -133,6 +141,7 @@ export function BuildPanel({
       setError(message);
     } finally {
       setBusy(false);
+      if (mounted.current) onBusyChange?.(false);
     }
   }
 
@@ -169,6 +178,11 @@ export function BuildPanel({
           ))}
         </select>
       </label>
+      {sameDonePipeline && (
+        <p role="status">
+          Choose a different coding pipeline to reopen this completed thread.
+        </p>
+      )}
       {!defaultId && config !== undefined && (
         <p>
           {config === null

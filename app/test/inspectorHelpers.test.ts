@@ -14,6 +14,7 @@ import {
   parsePipelineInputsText,
   resolvePipelineDisplayName,
   reviewEligibility,
+  withInboxObservation,
   shouldRefreshInspectorForProjectEvent,
   type InspectorTabId,
 } from "../src/features/inspector/inspectorHelpers.js";
@@ -76,13 +77,25 @@ test("approval cannot acknowledge an obsolete or unproven subject", () => {
     stale_reason: "target_moved",
     current_ref_commit: "b".repeat(40),
   };
-  const gate = reviewEligibility(thread, moved, actor, "p");
+  const movedCheck = {
+    ...check,
+    current: false,
+    stale_reason: "target_moved" as const,
+  };
+  const marked = { ...thread, checks: [movedCheck] };
+  const gate = reviewEligibility(marked, moved, actor, "p");
   assert.ok(!gate.canPass && gate.acknowledge);
   for (const t of [
     null,
-    { ...thread, checks: [] },
-    { ...thread, work_revision: 3 },
-    { ...thread, work_commit: "2".repeat(40) },
+    { ...marked, checks: [] },
+    { ...marked, work_revision: 3 },
+    { ...marked, work_commit: "2".repeat(40) },
+    {
+      ...marked,
+      checks: [{ ...movedCheck, stale_reason: "superseded" as const }],
+    },
+    { ...marked, checks: [{ ...movedCheck, stale_reason: undefined }] },
+    { ...marked, checks: [{ ...movedCheck, execution_id: "other" }] },
   ]) {
     const policy = reviewEligibility(t, moved, actor, "p");
     assert.ok(!policy.canPass && !policy.acknowledge);
@@ -103,6 +116,79 @@ test("approval cannot acknowledge an obsolete or unproven subject", () => {
     gate.key,
     reviewEligibility(thread, { ...moved, version: 2 }, actor, "p").key,
   );
+  const deploy = {
+    ...req,
+    subject: {
+      fields: [
+        { name: "operation", kind: "string", value: "deployment.approve" },
+        { name: "resource", kind: "string", value: "deploy-repo-1" },
+        { name: "candidate", kind: "string", value: "image@sha256:abc" },
+      ],
+    },
+  };
+  assert.ok(reviewEligibility(marked, deploy, actor, "p").canPass);
+  assert.ok(
+    !reviewEligibility(
+      marked,
+      { ...moved, subject: deploy.subject },
+      actor,
+      "p",
+    ).acknowledge,
+  );
+});
+
+test("legacy Git acknowledgement needs exact inbox subject, moved diagnostic and current commit", () => {
+  const thread = {
+    thread_id: "t",
+    title: "t",
+    initiator: "a",
+    state: "open",
+    content_version: 1,
+    lifecycle_version: 1,
+  };
+  const actor = { kind: "human", principal_id: "r", roles: ["reviewer"] };
+  const base = "a".repeat(40),
+    current = "b".repeat(40);
+  const fields = Object.entries({
+    operation: "git.ref.update",
+    resource: "repo",
+    ref: "refs/heads/main",
+    candidate: "1".repeat(40),
+    expected_base: base,
+  }).map(([name, value]) => ({ name, value, kind: "string" }));
+  const request = {
+    execution_id: "e",
+    action_id: "a",
+    version: 4,
+    assignment: "role/reviewer",
+    subject: { fields },
+  };
+  const item = {
+    ...request,
+    stale: true,
+    current_ref_commit: current,
+    stale_reason: `ref refs/heads/main on repo moved from expected_base ${base} to ${current}`,
+  };
+  for (const r of [item, withInboxObservation(request, [item])]) {
+    const policy = reviewEligibility(thread, r, actor, "p");
+    assert.ok(!policy.canPass && policy.acknowledge);
+  }
+  for (const r of [
+    { ...item, stale_reason: "target_moved" },
+    { ...item, stale_reason: "unavailable" },
+    { ...item, current_ref_commit: "" },
+    { ...item, current_ref_commit: "0".repeat(40) },
+    { ...item, current_ref_commit: "short" },
+    { ...item, current_ref_commit: base },
+    { ...item, subject: { fields: fields.slice(1) } },
+    withInboxObservation({ ...request, version: 5 }, [item]),
+    withInboxObservation({ ...request, subject: { fields: fields.slice(1) } }, [
+      item,
+    ]),
+  ]) {
+    const policy = reviewEligibility(thread, r, actor, "p");
+    assert.ok(!policy.canPass && !policy.acknowledge);
+  }
 });
 
 test("buildStartPipelinePlan targets thread.start with task lifecycle_version when an active task is loaded", () => {

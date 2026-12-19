@@ -5,7 +5,7 @@ import {
   type WhoamiLike,
 } from "../../lib/rbac.js";
 import { isSettledThreadState } from "../sidebar/sidebarState.js";
-import { currentCheck } from "../thread/threadState.js";
+import { currentCheck, matchesCandidate } from "../thread/threadState.js";
 
 export type ReviewRequest = Pick<
   components["schemas"]["InboxItem"],
@@ -20,15 +20,49 @@ export type ReviewRequest = Pick<
   | "current_ref_commit"
 >;
 
+function isCommit(value?: string): value is string {
+  return (
+    !!value &&
+    /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value) &&
+    !/^0+$/.test(value)
+  );
+}
+
+// Legacy execution.inspect omits the verified ref-head observation carried by
+// the inbox. Never borrow it from another request or action version.
+export function withInboxObservation(
+  request: ReviewRequest,
+  items: readonly ReviewRequest[],
+): ReviewRequest {
+  const item = items.find(
+    (i) =>
+      i.execution_id === request.execution_id &&
+      i.action_id === request.action_id,
+  );
+  if (!item || request.stale !== undefined) return request;
+  if (
+    item.version !== request.version ||
+    item.assignment !== request.assignment ||
+    JSON.stringify(item.subject) !== JSON.stringify(request.subject)
+  ) {
+    return { ...request, stale: true, stale_reason: "unavailable" };
+  }
+  return {
+    ...request,
+    stale: item.stale,
+    stale_reason: item.stale_reason,
+    current_ref_commit: item.current_ref_commit,
+  };
+}
+
 export function reviewEligibility(
   thread: ThreadReadResult | null,
   request: ReviewRequest,
   whoami: WhoamiLike | null | undefined,
   project: string | null,
 ) {
-  const fields = Object.fromEntries(
-    (request.subject?.fields ?? []).map((f) => [f.name, f.value]),
-  );
+  const subject = request.subject?.fields ?? [];
+  const fields = Object.fromEntries(subject.map((f) => [f.name, f.value]));
   const authorized = Boolean(
     project &&
     thread &&
@@ -41,13 +75,28 @@ export function reviewEligibility(
   );
   let reason = request.stale_reason || (request.stale ? "unavailable" : "");
   if (!request.subject?.fields?.length) reason = "unavailable";
-  const coding =
-    thread?.base_commit &&
-    (fields.operation === "git.ref.update" || fields.candidate);
-  if (coding && thread) {
+  const git = fields.operation === "git.ref.update";
+  const coding = git && thread?.base_commit;
+  const base = fields.expected_base;
+  const unborn = base === "" || /^(?:0{40}|0{64})$/.test(base ?? "");
+  const current = request.current_ref_commit;
+  const exactGit =
+    git &&
+    subject.length === Object.keys(fields).length &&
+    subject.every((f) => f.kind === "string") &&
+    fields.resource &&
+    fields.ref &&
+    isCommit(fields.candidate) &&
+    (isCommit(base) || (!coding && unborn));
+  if (git && !exactGit) reason = "unavailable";
+  if (coding && thread && exactGit) {
     const evidence = thread.checks?.some(
       (c) =>
-        currentCheck(thread, c) &&
+        (currentCheck(thread, c) ||
+          (request.stale &&
+            reason === "target_moved" &&
+            c.stale_reason === "target_moved" &&
+            matchesCandidate(thread, c))) &&
         c.kind === "review" &&
         c.status === "pending" &&
         c.execution_id === request.execution_id &&
@@ -67,17 +116,23 @@ export function reviewEligibility(
     )
       reason = "unavailable";
   }
+  // Legacy Git requests carry the ref-head diagnostic rather than a reason
+  // code. Bind that diagnostic to this exact subject and verified live OID.
+  const moved = coding
+    ? reason === "target_moved"
+    : reason ===
+      `ref ${fields.ref} on ${fields.resource} moved from expected_base ${unborn ? "<unborn>" : base} to ${current}`;
   const acknowledge = Boolean(
     authorized &&
-    coding &&
+    exactGit &&
     request.stale &&
-    reason === "target_moved" &&
-    request.current_ref_commit &&
-    fields.expected_base &&
-    fields.candidate &&
-    request.current_ref_commit !== fields.expected_base,
+    moved &&
+    isCommit(current) &&
+    current.length === fields.candidate?.length &&
+    current !== base,
   );
   return {
+    git,
     authorized,
     reason,
     acknowledge,

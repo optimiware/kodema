@@ -40,6 +40,13 @@ expand the repository and target fields to disambiguate bindings. If no default
 is configured, choose a producer or ask an Admin to set coding defaults.
 New threads start without work unless you explicitly opt in to **Build on
 creation** or use the separate generic pipeline controls.
+If the create response is lost, retry without editing the form. Switching
+Build off and on in the same dialog retains the instruction and retry key.
+
+Archived chat stays read-only. An explicit Build can reopen an unpurged
+settled thread with the same pipeline. For a done thread choose a different
+eligible pipeline. When a teammate reopens the thread, the room reconnects
+and chat unlocks without navigating away.
 
 Only **Supersede & Build** requests a restart. Retry an unchanged failed
 submission from the same form. If the lifecycle or candidate changes, review
@@ -56,7 +63,8 @@ Reviewed and applied SHAs are independent.
 ### Renderer smoke
 
 After `npm run build`, run `CHROMIUM=/path/to/chromium npm run test:continuity`
-from `app/` on Node 22. This exercises the built renderer with intercepted
+from `app/` on Node 22. Run again with `NARROW=1` to start in overlay mode.
+This exercises the built renderer with intercepted
 public REST and SSE responses at wide and narrow desktop widths. For the
 installed journey, use the [continuity personas and setup](../docs/runbooks/continuity-fixtures.md):
 have Alice Build C1, Bob inspect it and start two Explore lanes, cancel one,

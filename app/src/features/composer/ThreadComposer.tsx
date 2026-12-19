@@ -228,11 +228,40 @@ export function ThreadComposer({
     }
   };
 
+  const buildForm = buildOpen && build && (
+    <div hidden={action !== "Build"} className="max-h-[43vh] overflow-auto">
+      <BuildPanel
+        {...build}
+        onSuccess={(id) => {
+          setBuildOpen(false);
+          setMode("Discuss");
+          build.onSuccess(id);
+        }}
+      />
+    </div>
+  );
+
   if (archivedReason) {
     return (
-      <div className="flex items-center gap-2 border-t border-border bg-card/60 px-4 py-2.5 text-xs text-muted-foreground">
-        <Archive className="size-3.5 shrink-0 text-amber-400" />
-        <span>{archivedReason}</span>
+      <div className="shrink-0 border-t border-border bg-card/60 px-4 py-2.5 text-xs">
+        <div className="flex items-center gap-2">
+          <Archive className="size-3.5 shrink-0 text-amber-400" />
+          <span>{archivedReason}</span>
+          {build && (
+            <Button
+              type="button"
+              size="sm"
+              aria-expanded={action === "Build"}
+              onClick={() => {
+                setMode(action === "Build" ? "Discuss" : "Build");
+                setBuildOpen(true);
+              }}
+            >
+              Build
+            </Button>
+          )}
+        </div>
+        {buildForm}
       </div>
     );
   }
@@ -480,18 +509,7 @@ export function ThreadComposer({
           ))}
         </div>
       )}
-      {buildOpen && build && (
-        <div hidden={action !== "Build"} className="max-h-[43vh] overflow-auto">
-          <BuildPanel
-            {...build}
-            onSuccess={(id) => {
-              setBuildOpen(false);
-              setMode("Discuss");
-              build.onSuccess(id);
-            }}
-          />
-        </div>
-      )}
+      {buildForm}
       {action !== "Build" && (
         <div className="bg-card/40">
           {action === "Explore" && (

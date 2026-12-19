@@ -57,6 +57,7 @@ export function NewThreadDialog({
 }: NewThreadDialogProps) {
   const [title, setTitle] = useState("");
   const [build, setBuild] = useState(false);
+  const [buildOpened, setBuildOpened] = useState(false);
   const [description, setDescription] = useState("");
   const [pipelineId, setPipelineId] = useState<string>(NO_PIPELINE_VALUE);
   const [startImmediately, setStartImmediately] = useState(false);
@@ -73,6 +74,7 @@ export function NewThreadDialog({
   useEffect(() => {
     if (!open || !projectId) {
       setBuild(false);
+      setBuildOpened(false);
       return;
     }
     setError(null);
@@ -113,7 +115,7 @@ export function NewThreadDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (build || !projectId || !canCreateThread) return;
+    if (submitting || build || !projectId || !canCreateThread) return;
     const trimmedTitle = title.trim();
     if (!trimmedTitle) {
       setError("Thread title is required.");
@@ -189,7 +191,12 @@ export function NewThreadDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!submitting) onOpenChange(next);
+      }}
+    >
       <DialogContent className="max-h-[90vh] max-w-lg overflow-auto">
         <DialogHeader>
           <DialogTitle>
@@ -256,31 +263,41 @@ export function NewThreadDialog({
                 type="checkbox"
                 checked={build}
                 disabled={submitting}
-                onChange={(e) => setBuild(e.target.checked)}
+                onChange={(e) => {
+                  setBuild(e.target.checked);
+                  setBuildOpened(true);
+                }}
               />{" "}
               Build on creation
             </label>
           )}
-          {build && projectId && canBuild && canCreateThread ? (
-            <BuildPanel
-              client={client}
-              project={projectId}
-              pipelines={new Map(pipelines.map((p) => [p.pipeline_id, p.name]))}
-              target={{
-                create: {
-                  project_id: projectId,
-                  title: title.trim(),
-                  description,
-                  ...(parentId && { parent_id: parentId }),
-                },
-              }}
-              onSuccess={(id) => {
-                resetForm();
-                onOpenChange(false);
-                onCreated(id);
-              }}
-            />
-          ) : (
+          {buildOpened && projectId && canBuild && canCreateThread && (
+            <div hidden={!build}>
+              <BuildPanel
+                disabled={!build || submitting}
+                onBusyChange={setSubmitting}
+                client={client}
+                project={projectId}
+                pipelines={
+                  new Map(pipelines.map((p) => [p.pipeline_id, p.name]))
+                }
+                target={{
+                  create: {
+                    project_id: projectId,
+                    title: title.trim(),
+                    description,
+                    ...(parentId && { parent_id: parentId }),
+                  },
+                }}
+                onSuccess={(id) => {
+                  resetForm();
+                  onOpenChange(false);
+                  onCreated(id);
+                }}
+              />
+            </div>
+          )}
+          {!build && (
             <>
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-foreground">

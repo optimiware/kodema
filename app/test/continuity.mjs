@@ -4,7 +4,10 @@ import { chromium } from "playwright-core";
 import { resolve } from "node:path";
 
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM });
-const page = await browser.newPage({ viewport: { width: 1440, height: 980 } });
+const narrow = process.env.NARROW === "1";
+const page = await browser.newPage({
+  viewport: narrow ? { width: 860, height: 760 } : { width: 1440, height: 980 },
+});
 page.setDefaultTimeout(5000);
 const failures = [];
 page.on("pageerror", (error) => failures.push(error.message));
@@ -32,6 +35,7 @@ const thread = {
 };
 const other = {
   thread_id: "other",
+  initiator: "alice",
   title: "Other",
   state: "open",
   content_version: 1,
@@ -45,6 +49,12 @@ let refusal = 503;
 let configured = true;
 let holdRead = false;
 const release = Promise.withResolvers();
+const resolveA = Promise.withResolvers();
+const readB = Promise.withResolvers();
+const createResponse = Promise.withResolvers();
+const receipts = new Set();
+let producerReads = 0;
+let readerReads = 0;
 const role = {
   principal_id: "alice",
   kind: "human",
@@ -63,6 +73,14 @@ await page.addInitScript(() => {
               new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`),
             );
           window.disconnect = () => controller.close();
+        } else if (url.includes("/threads/t/stream")) {
+          window.roomCount = (window.roomCount ?? 0) + 1;
+          window.room = (event, data) =>
+            controller.enqueue(
+              new TextEncoder().encode(
+                `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
+              ),
+            );
         }
       },
     });
@@ -87,6 +105,15 @@ await page.route("**/*", async (route) => {
   if (req.method() === "POST" && !search.includes("ephemeral")) {
     const data = req.postDataJSON();
     writes.push({ path, data });
+    if (path.endsWith("/gate2/resolve")) await resolveA.promise;
+    if (
+      path.endsWith("/create-and-start") &&
+      !receipts.has(data.idempotency_key)
+    ) {
+      receipts.add(data.idempotency_key);
+      await createResponse.promise;
+      return route.abort("failed");
+    }
     if (path.endsWith("/frames")) {
       turns = (data.mentions ?? []).map((service_id, i) => ({
         turn_id: `lane${i}`,
@@ -130,6 +157,14 @@ await page.route("**/*", async (route) => {
     }
     if (path.endsWith("/restart"))
       body = { execution_id: "next", lifecycle_version: 4 };
+    if (path.endsWith("/start") && !refusal) {
+      thread.state = "open";
+      thread.lifecycle_version++;
+      body = {
+        execution_id: "continued",
+        lifecycle_version: thread.lifecycle_version,
+      };
+    }
     if (path.endsWith("/threads") || path.endsWith("/create-and-start"))
       body = { thread_id: "new" };
   } else if (path === "whoami") body = role;
@@ -150,6 +185,7 @@ await page.route("**/*", async (route) => {
       pipelines: [
         { pipeline_id: "generic", name: "Generic" },
         { pipeline_id: "code", name: "Code" },
+        { pipeline_id: "alternate", name: "Alternate" },
       ],
     };
   else if (path.endsWith("/coding-defaults"))
@@ -163,21 +199,61 @@ await page.route("**/*", async (route) => {
   else if (path.endsWith("/executions"))
     body = {
       executions: [
+        { execution_id: "legacy", thread_id: "other", state: "running" },
         {
           execution_id: "producer",
           thread_id: "t",
           state: "running",
           pipeline_id: "code",
         },
+        { execution_id: "readerB", thread_id: "t", state: "running" },
       ],
     };
-  else if (path === "executions/producer")
+  else if (path === "executions/producer") {
+    producerReads++;
     body = {
       execution_id: "producer",
       thread_id: "t",
       state: "running",
       actions: inbox.map((r) => ({ ...r, name: "review", state: "running" })),
     };
+  } else if (path === "executions/readerB") {
+    readerReads++;
+    await readB.promise;
+    body = {
+      execution_id: "readerB",
+      thread_id: "t",
+      state: "running",
+      actions: [
+        {
+          kind: "request",
+          action_id: "gateB",
+          version: 1,
+          assignment: "role/reviewer",
+          state: "running",
+          name: "Reader B only",
+          subject: {
+            fields: [{ name: "operation", kind: "string", value: "read" }],
+          },
+        },
+      ],
+    };
+  } else if (path === "executions/legacy") {
+    body = {
+      execution_id: "legacy",
+      thread_id: "other",
+      state: "running",
+      actions: inbox.map((r) => ({
+        action_id: r.action_id,
+        version: r.version,
+        assignment: r.assignment,
+        subject: r.subject,
+        kind: "request",
+        name: "legacy-review",
+        state: "running",
+      })),
+    };
+  }
   return route.fulfill({ json: { operation: path, body } });
 });
 const button = (name) => page.getByRole("button", { name, exact: true });
@@ -272,7 +348,8 @@ try {
       execution_id: "producer",
       action_name: "review",
       status: "pending",
-      current: true,
+      current: false,
+      stale_reason: "target_moved",
       work_revision: 1,
       work_commit: c1,
       reviewed_candidate: c1,
@@ -290,6 +367,7 @@ try {
   await button("Producer producer/write").first().click();
   await button("Approve").nth(1).waitFor();
   await ack.nth(1).check();
+  assert.ok(await button("Approve").nth(1).isEnabled());
   inbox[0].version++;
   await event(2);
   await page
@@ -330,12 +408,122 @@ try {
   assert.ok(!(await ack.nth(1).isChecked()));
   await ack.nth(1).check();
   const resolved = page.waitForRequest("**/actions/gate2/resolve");
+  const finished = page.waitForResponse("**/actions/gate2/resolve");
   await button("Approve").nth(1).click();
   assert.deepEqual((await resolved).postDataJSON().input, {
     expected_action_version: 2,
     decision: "pass",
     allow_stale: true,
   });
+  const startedB = page.waitForRequest("**/executions/readerB");
+  await page.getByRole("button", { name: /readerB/ }).click();
+  await startedB;
+  const previousReads = producerReads;
+  resolveA.resolve();
+  await (await finished).finished();
+  readB.resolve();
+  await page.getByText("Reader B only").waitFor();
+  assert.equal(producerReads, previousReads);
+  assert.equal(readerReads, 1);
+  // Non-Git subjects may use the same field name for a deployment artifact.
+  inbox = [
+    {
+      execution_id: "producer",
+      thread_id: "t",
+      kind: "request",
+      assignment: "role/reviewer",
+      action_id: "deployment",
+      version: 1,
+      subject: {
+        fields: [
+          { name: "operation", kind: "string", value: "deployment.approve" },
+          { name: "resource", kind: "string", value: "deploy-repo-1" },
+          { name: "candidate", kind: "string", value: "image@sha256:abc" },
+        ],
+      },
+    },
+  ];
+  await event(5);
+  await page
+    .getByText(/deployment · version 1/)
+    .first()
+    .waitFor();
+  await page.getByRole("button", { name: /^producer pipeline/i }).click();
+  await page
+    .getByText(/deployment · version 1/)
+    .nth(1)
+    .waitFor();
+  assert.deepEqual(
+    await button("Approve").evaluateAll((items) =>
+      items.map((i) => i.disabled),
+    ),
+    [false, false],
+  );
+  if (narrow) await button("Close inspector").click();
+
+  inbox = [];
+  turns = [];
+  delete thread.writer_execution_id;
+  thread.selected_pipeline = "code";
+  const settle = async (state) => {
+    thread.state = state;
+    thread.lifecycle_version++;
+    const refreshed = page.waitForResponse("**/threads/t");
+    await page.evaluate((s) => window.room("settled", { state: s }), state);
+    await refreshed;
+    await page.getByText(`Chat is read-only (${state}).`).waitFor();
+    assert.equal(await text.count(), 0);
+  };
+  const continued = async (count, message) => {
+    await page.waitForFunction((n) => window.roomCount === n, count);
+    await page.evaluate(
+      (body) =>
+        window.room("frame", {
+          id: "fresh",
+          seq: 1,
+          kind: "chat",
+          author: "bob",
+          body,
+          ts: new Date().toISOString(),
+        }),
+      message,
+    );
+    await page.getByText(message).waitFor();
+    await text.waitFor();
+    assert.ok(await text.isEnabled());
+  };
+  await settle("settled");
+  thread.state = "open";
+  thread.lifecycle_version++;
+  await page.evaluate(() =>
+    window.publish({
+      sequence: 6,
+      type: "execution.queued",
+      subject_id: "continued",
+      data: { thread_id: "t" },
+    }),
+  );
+  await continued(2, "External continuation");
+  refusal = 0;
+  for (const state of ["settled", "done"]) {
+    await settle(state);
+    await button("Build").click();
+    await instruction.fill(`Continue ${state}`);
+    if (state === "done") {
+      await page.getByText(/Choose a different coding pipeline/).waitFor();
+      assert.ok(await button("Submit Build").isDisabled());
+      await page.getByLabel(/Coding pipeline/).selectOption("alternate");
+    }
+    const start = page.waitForRequest("**/threads/t/start");
+    await button("Submit Build").click();
+    const payload = (await start).postDataJSON();
+    assert.equal(
+      payload.input.pipeline_id,
+      state === "done" ? "alternate" : undefined,
+    );
+    assert.equal(payload.input.expected_work_commit, c2);
+    await continued(state === "done" ? 4 : 3, `New stage from ${state}`);
+  }
   assert.ok(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -345,14 +533,31 @@ try {
   holdRead = true;
   configured = false;
   const late = page.waitForRequest("**/threads/t");
-  await event(5);
+  await event(7);
   await late;
+  inbox = [
+    {
+      execution_id: "legacy",
+      thread_id: "other",
+      kind: "request",
+      assignment: "role/reviewer",
+      action_id: "legacyGate",
+      version: 1,
+      subject,
+      stale: true,
+      stale_reason: `ref refs/heads/main on repo moved from expected_base ${base} to ${"b".repeat(40)}`,
+      current_ref_commit: "b".repeat(40),
+    },
+  ];
   await page.locator('[title="other"]').first().click();
   release.resolve();
-  await page
-    .getByText(/gate2 · version 2/)
-    .first()
-    .waitFor({ state: "detached" });
+  await ack.first().check();
+  assert.ok(await button("Approve").first().isEnabled());
+  await button("Toggle inspector").click();
+  await page.getByRole("tab", { name: "Runs" }).click();
+  await ack.nth(1).check();
+  assert.ok(await button("Approve").nth(1).isEnabled());
+  await button("Close inspector").click();
   await button("Build").press("Enter");
   await instruction.waitFor();
   assert.equal(await instruction.inputValue(), "");
@@ -375,14 +580,30 @@ try {
   await dialog.getByLabel("Build on creation").check();
   await dialog.getByLabel(/Coding pipeline/).selectOption("code");
   await dialog.getByLabel("Build instruction").fill("Fix cart");
+  const firstCreate = page.waitForRequest("**/threads/create-and-start");
+  await button("Create & Build").click();
+  const firstPayload = (await firstCreate).postDataJSON();
+  const toggle = dialog.getByLabel("Build on creation");
+  assert.ok(await toggle.isDisabled());
+  assert.ok(await button("Create & Build").isDisabled());
+  createResponse.resolve();
+  await dialog.getByRole("alert").waitFor();
+  await toggle.uncheck();
+  await toggle.check();
+  assert.equal(
+    await dialog.getByLabel("Build instruction").inputValue(),
+    "Fix cart",
+  );
   await button("Create & Build").click();
   await dialog.waitFor({ state: "detached" });
+  assert.equal(receipts.size, 1);
+  assert.deepEqual(writes.at(-1).data, firstPayload);
   assert.equal(writes.at(-1).path, "projects/p/threads/create-and-start");
   assert.equal(writes.at(-1).data.input.pipeline_id, "code");
   assert.equal(writes.at(-1).data.input.intent, "build");
   assert.deepEqual(failures, []);
   console.log(
-    "Desktop continuity passed: keyboard, 1440/860 layouts, Discuss, Explore x2, stop, retry, drift, supersession, reconnect, both reviews, C2 and switch.",
+    `Desktop continuity passed (${narrow ? "860" : "1440 → 860"}): keyboard, Discuss, Explore x2, stop, retry, drift, supersession, reconnect, C2, Git and deployment reviews, run switch, reopening and create replay.`,
   );
 } catch (error) {
   console.error(

@@ -18,9 +18,15 @@ export function currentCheck(
   thread: components["schemas"]["ThreadReadResult"],
   check: components["schemas"]["CandidateCheck"],
 ) {
+  return check.current && !check.stale_reason && matchesCandidate(thread, check);
+}
+
+// Target movement invalidates the check's freshness, not the published pair.
+export function matchesCandidate(
+  thread: components["schemas"]["ThreadReadResult"],
+  check: components["schemas"]["CandidateCheck"],
+) {
   return Boolean(
-    check.current &&
-    !check.stale_reason &&
     thread.work_commit &&
     thread.work_commit === check.work_commit &&
     check.work_revision > 0 &&

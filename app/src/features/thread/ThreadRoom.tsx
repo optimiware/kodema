@@ -206,6 +206,18 @@ export function ThreadRoom({
 
   const threadId = task?.thread_id ?? null;
   const threadDetail = activeThread.threadDetail;
+  const [roomGeneration, setRoomGeneration] = useState(0);
+  const latestDetail = useRef(threadDetail);
+  latestDetail.current = threadDetail;
+  const atSettlement = useRef(threadDetail);
+  // The SDK ends the subscription on settled. Only a subsequent authoritative
+  // read may reopen it; an old open snapshot must not undo a new settlement.
+  useEffect(() => {
+    if (state.settledInfo && threadDetail && threadDetail !== atSettlement.current &&
+        !isSettledThreadState(threadDetail.state)) {
+      setRoomGeneration(n => n + 1);
+    }
+  }, [threadDetail, state.settledInfo]);
   const effectiveState =
     state.settledInfo?.state ?? threadDetail?.state ?? task?.state ?? "open";
   const isArchived =
@@ -524,6 +536,7 @@ export function ThreadRoom({
               dispatch({ type: "LIVE_OVERFLOW", dropped: evt.dropped });
               break;
             case "settled":
+              atSettlement.current = latestDetail.current;
               deltaBatcher.reset();
               presenceTracker.clear();
               dispatch({
@@ -557,7 +570,7 @@ export function ThreadRoom({
       deltaBatcher.dispose();
       presenceTracker.clear();
     };
-  }, [client, projectId, threadId]);
+  }, [client, projectId, threadId, roomGeneration]);
 
   // Stick to bottom when new frames, deltas, or live activity arrive while near bottom
   useEffect(() => {
@@ -1437,7 +1450,7 @@ export function ThreadRoom({
     ? parseKvUri(archivedArchiveRef)
     : null;
   const archivedReason = isArchived
-    ? `This thread is settled (${effectiveState}) and locked in read-only mode.`
+    ? `Chat is read-only (${effectiveState}).`
     : null;
 
   const parentId = task?.parent_id ?? threadDetail?.parent_id ?? null;
@@ -2216,7 +2229,8 @@ export function ThreadRoom({
         key={`${task.thread_id}:${isReplyingToQuestion}`}
         canExplore={roleCaps?.canExplore}
         build={
-          roleCaps?.canBuild && projectId && threadDetail
+          roleCaps?.canBuild && projectId && threadDetail &&
+          (!isArchived || threadDetail.state === "settled" || threadDetail.state === "done")
             ? {
                 client,
                 project: projectId,

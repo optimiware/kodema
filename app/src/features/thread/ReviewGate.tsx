@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import type { WhoamiLike } from "@/lib/rbac";
 import {
   reviewEligibility,
+  withInboxObservation,
   type ReviewRequest,
 } from "../inspector/inspectorHelpers";
 import { resolveRequestAction, type RequestDecision } from "./threadActions";
@@ -21,7 +22,8 @@ interface Props {
 }
 
 export function ReviewGate(props: Props) {
-  const { active, request, whoami, project } = props;
+  const { active, whoami, project } = props;
+  const request = withInboxObservation(props.request, active.inboxItems);
   const policy = reviewEligibility(
     active.threadDetail,
     request,
@@ -32,6 +34,7 @@ export function ReviewGate(props: Props) {
     <DecisionForm
       key={`${policy.key}:${props.executionVersion ?? ""}`}
       {...props}
+      request={request}
       policy={policy}
     />
   );
@@ -98,9 +101,11 @@ function DecisionForm({
           {f.name} ({f.kind}): {f.value}
         </div>
       ))}
-      <div>
-        Current target base: {request.current_ref_commit ?? "not reported"}
-      </div>
+      {policy.git && (
+        <div>
+          Current target base: {request.current_ref_commit ?? "not reported"}
+        </div>
+      )}
       {policy.reason && <p role="status">Stale: {policy.reason}</p>}
       {!policy.authorized && (
         <p>Active assignment and matching authority required.</p>

@@ -28,6 +28,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -277,8 +278,17 @@ export function InspectorDrawer({
   const [selectedExecutionId, setSelectedExecutionId] = useState<string | null>(
     null,
   );
-  const [executionDetail, setExecutionDetail] =
+  const selection = useRef(selectedExecutionId);
+  useLayoutEffect(() => {
+    selection.current = selectedExecutionId;
+    return () => {
+      selection.current = null;
+    };
+  }, [selectedExecutionId]);
+  const [loadedExecution, setExecutionDetail] =
     useState<ExecutionInspectResult | null>(null);
+  const executionDetail = loadedExecution?.execution_id === selectedExecutionId
+    ? loadedExecution : null;
   const [executionDetailLoading, setExecutionDetailLoading] = useState(false);
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
   const [logStream, setLogStream] = useState<"stdout" | "stderr">("stdout");
@@ -502,6 +512,7 @@ export function InspectorDrawer({
   // Load execution detail with request-ID & AbortController guard
   const loadExecutionDetail = useCallback(
     async (execId: string | null) => {
+      if (selection.current !== execId) return;
       executionDetailAbortRef.current?.abort();
       const requestId = ++executionDetailReqIdRef.current;
 
@@ -1804,10 +1815,10 @@ export function InspectorDrawer({
                                   }}
                                   executionVersion={executionDetail.version}
                                   refresh={() => {
-                                    onTaskMutated();
-                                    void loadExecutionDetail(
-                                      executionDetail.execution_id,
-                                    );
+                                    // Shared refresh reloads the current selection. A
+                                    // late decision on another run must not abort it.
+                                    if (selection.current === executionDetail.execution_id)
+                                      onTaskMutated();
                                   }}
                                 />
                               )}
