@@ -203,8 +203,8 @@ func TestMCPToolsCallYAMLEnvelopeBound(t *testing.T) {
 // advertises a oneOf, matching api.OperationInputSchema.
 func TestMCPPipelineStartOneOfParity(t *testing.T) {
 	catalog := mcp.ToolCatalog()
-	if len(catalog) != 77 {
-		t.Fatalf("catalog tools = %d; want 77", len(catalog))
+	if len(catalog) != 79 {
+		t.Fatalf("catalog tools = %d; want 79", len(catalog))
 	}
 
 	found := 0

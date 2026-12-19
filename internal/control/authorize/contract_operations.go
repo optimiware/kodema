@@ -54,6 +54,10 @@ func admissionErrors() []fault.Class {
 	return withClasses(receiptErrors(), fault.UnsupportedCapability)
 }
 
+func repairErrors() []fault.Class {
+	return withClasses(admissionErrors(), fault.UncertainExternalEffect)
+}
+
 func resolveErrors() []fault.Class {
 	return withClasses(receiptErrors(), fault.DeadlineExpired)
 }
@@ -278,6 +282,12 @@ var registry = []Operation{
 	operation("thread.restart", FamilyThread, ScopeProject,
 		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckThreadVersion, CheckPipelineVersion, CheckExecutionVersion}, ReceiptRequired, admissionErrors()),
+	operation("thread.adopt_revision", FamilyThread, ScopeProject,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership, CheckThreadVersion}, ReceiptRequired, repairErrors()),
+	operation("thread.reset_revision", FamilyThread, ScopeProject,
+		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, nil, ExecNone,
+		[]AuthorityCheck{CheckMembership, CheckThreadVersion}, ReceiptRequired, repairErrors()),
 	operation("thread.create_and_start", FamilyThread, ScopeProject,
 		[]tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}, []tenancy.Role{tenancy.RoleEngineer}, ExecNone,
 		[]AuthorityCheck{CheckMembership, CheckPipelineVersion}, ReceiptRequired, admissionErrors()),

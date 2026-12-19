@@ -425,6 +425,19 @@ func (service *Service) AuthorizeCoding(ctx context.Context, q api.GitObservatio
 	if _, protected := policy.ApprovalFor(q.Ref); protected {
 		return denied
 	}
+	if q.Repair {
+		for _, ref := range []string{q.Ref, q.RecoveryRef} {
+			if ref == "" {
+				continue
+			}
+			if _, protected := policy.ApprovalFor(ref); protected {
+				return denied
+			}
+			if d, err := policy.Authorize(AccessRequest{Identity: actor, Ref: ref, Update: UpdateCreate}); err != nil || d != DecisionAllow {
+				return denied
+			}
+		}
+	}
 	return nil
 }
 

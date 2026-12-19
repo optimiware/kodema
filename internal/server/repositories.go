@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -491,6 +492,22 @@ func (p *httpRepositoryProvisioner) doGitCompanionJSON(ctx context.Context, tena
 			"git companion returned a malformed response", err)
 	}
 	return tenant, nil
+}
+
+func (p *httpRepositoryProvisioner) AuthorizeGitRepair(ctx context.Context, q api.GitObservationRequest) error {
+	tenant := id.TenantID(q.TenantID)
+	if !q.Valid() || !q.AuthorizeOnly || q.ServiceID != p.DefaultServiceID(tenant) || len(p.tenants) > 0 && !slices.Contains(p.tenants, q.TenantID) {
+		return fault.New(fault.Forbidden, "Git binding refused")
+	}
+	var raw json.RawMessage
+	if _, err := p.doGitCompanionJSON(ctx, tenant, gitCompanionRefHeadPath, q, &raw); err != nil {
+		return err
+	}
+	var result api.GitRepairAccessResult
+	if jsonv2.Unmarshal(raw, &result, jsonv2.RejectUnknownMembers(true)) != nil || !result.Authorized || !reflect.DeepEqual(result.GitObservationRequest, q) {
+		return fault.New(fault.DependencyUnavailable, "unconfirmed Git authorization")
+	}
+	return nil
 }
 
 func (p *httpRepositoryProvisioner) ObserveGit(ctx context.Context, q api.GitObservationRequest) (api.GitObservationResult, error) {

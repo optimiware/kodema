@@ -15,17 +15,17 @@ import (
 // non-blocking flock while it observes the context.
 const provisionLockPollInterval = 20 * time.Millisecond
 
-// acquireProvisionLock takes the exclusive advisory lock on the tenant
+// acquireProvisionFile takes the exclusive advisory lock on the tenant
 // directory. It is context-aware: a cancelled context refuses without waiting
-// and a context deadline bounds the wait. The returned release function is
-// called exactly once.
+// and a context deadline bounds the wait. Release by closing the file, never
+// LOCK_UN: an inherited duplicate may still be committing a policy update.
 //
 // The lock is a regular file inside the tenant directory, opened with
 // O_CLOEXEC semantics (Go opens files close-on-exec by default) and held with
 // flock(2). The file is deliberately never removed: unlinking a lock while a
 // waiter holds it open would let two processes believe they own the same
 // tenant. It carries no provisioning state and a later attempt ignores it.
-func acquireProvisionLock(ctx context.Context, tenantDirectory string) (func(), error) {
+func acquireProvisionFile(ctx context.Context, tenantDirectory string) (*os.File, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -57,14 +57,5 @@ func acquireProvisionLock(ctx context.Context, tenantDirectory string) (func(), 
 		case <-time.After(provisionLockPollInterval):
 		}
 	}
-	released := false
-	release := func() {
-		if released {
-			return
-		}
-		released = true
-		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-		_ = file.Close()
-	}
-	return release, nil
+	return file, nil
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/coding/observation"
 	"github.com/optimiware/kodema/internal/control/coding/selection"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/pipeline"
@@ -24,6 +25,8 @@ import (
 // CodingAdmission is optional during rollout. Never substitute legacy
 // admission when the workspace observer or an established binding is missing.
 type CodingAdmission struct {
+	RepairGit observation.RepairReader
+	Repairs   RepairStore
 	Reader    selection.Reader
 	Fences    CodingFenceReader
 	Workspace WorkspaceResolver

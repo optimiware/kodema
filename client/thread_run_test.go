@@ -64,3 +64,33 @@ func TestThreadRunRetryAndDrift(t *testing.T) {
 		t.Fatalf("restart cleared omitted inputs: %s", calls[2].body)
 	}
 }
+
+func TestRepairPreservesExplicitDeletionAndRetryIdentity(t *testing.T) {
+	req := api.RevisionRepairRequest{
+		ThreadID: "t", RepositoryResourceID: "git-cart", RepositoryBindingVersion: 3, WorkRef: "refs/heads/work/t",
+		ExpectedWorkCommit: strings.Repeat("1", 40), ExpectedWorkRevision: 1, ObservedWorkCommit: "", Reason: "Restore deleted ref",
+	}
+	rt := &recordingRoundTripper{respond: func(r *http.Request, attempt int) (*http.Response, error) {
+		if r.URL.Path != "/api/v1/threads/t/reset-revision" {
+			t.Fatalf("unexpected route %s", r.URL.Path)
+		}
+		if attempt == 0 {
+			return nil, errors.New("lost response")
+		}
+		return jsonResponse(409, `{"code":"version_conflict","message":"Observation changed.","details":{"reason":"stale_observation"}}`), nil
+	}}
+	transport := newTransport(rt, &fakeSource{credentials: []client.Credential{validCredential()}})
+	if _, err := client.ThreadAdoptRevision(t.Context(), transport, req, 8, "bad"); err == nil || len(rt.recorded()) != 0 {
+		t.Fatal("sent absent adoption")
+	}
+	_, err := client.ThreadResetRevision(t.Context(), transport, req, 8, "rotate")
+	var refusal *api.Error
+	if !errors.As(err, &refusal) || refusal.Details == nil || refusal.Details.Reason != "stale_observation" {
+		t.Fatalf("lost conflict: %v", err)
+	}
+	calls := rt.recorded()
+	if len(calls) != 2 || !bytes.Equal(calls[0].body, calls[1].body) || !bytes.Contains(calls[0].body, []byte(`"observed_work_commit":""`)) ||
+		!bytes.Contains(calls[0].body, []byte(`"expected_version":8`)) || !bytes.Contains(calls[0].body, []byte(`"idempotency_key":"rotate"`)) {
+		t.Fatalf("lost explicit absence or retry identity: %+v", calls)
+	}
+}

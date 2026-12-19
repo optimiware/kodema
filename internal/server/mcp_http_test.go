@@ -172,8 +172,8 @@ func TestMCPStreamableHTTPCompliance(t *testing.T) {
 		if err := json.Unmarshal(listResp.Result, &listed); err != nil {
 			t.Fatalf("decode tools/list result: %v", err)
 		}
-		if len(listed.Tools) != 77 {
-			t.Fatalf("authenticated tools/list count = %d; want 77", len(listed.Tools))
+		if len(listed.Tools) != 79 {
+			t.Fatalf("authenticated tools/list count = %d; want 79", len(listed.Tools))
 		}
 
 		// Authenticated tools/call accepts flat top-level arguments and encodes

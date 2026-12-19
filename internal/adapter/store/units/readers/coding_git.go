@@ -41,20 +41,39 @@ type CodingGit struct {
 var _ observation.Reader = (*CodingGit)(nil)
 
 func (g *CodingGit) WithObservation(ctx context.Context, req observation.Request, decide func(observation.GitObservation) (observation.Outcome, error)) error {
+	if decide == nil || req.Repair && !req.FenceReceives {
+		return fault.New(fault.InvalidInput, "missing Git decision or repair fence")
+	}
+	return g.withAccess(ctx, req, nil, decide)
+}
+
+func (g *CodingGit) AuthorizeRepairReplay(ctx context.Context, req observation.Request, access observation.RepairAccess) error {
+	if !req.Repair || req.FenceReceives || req.First != nil || req.ObserveTarget || req.RequireDescendant || !id.Valid(access.BindingID) {
+		return fault.New(fault.Forbidden, "invalid repair access")
+	}
+	return g.withAccess(ctx, req, &access, nil)
+}
+
+func (g *CodingGit) withAccess(ctx context.Context, req observation.Request, replay *observation.RepairAccess, decide func(observation.GitObservation) (observation.Outcome, error)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if g == nil || g.Live == nil || g.DB == nil || g.Principals == nil || g.Now == nil || g.Scanner == nil {
 		return fault.New(fault.DependencyUnavailable, "live Git observation unavailable")
 	}
-	if decide == nil || req.Scope.Validate() != nil || !req.Scope.ProjectScoped() || !id.Valid(string(req.ThreadID)) {
+	if req.Scope.Validate() != nil || !req.Scope.ProjectScoped() || !id.Valid(string(req.ThreadID)) {
 		return fault.New(fault.InvalidInput, "invalid Git observation scope")
 	}
 	actor, err := g.currentActor(ctx, req)
 	if err != nil {
 		return err
 	}
-	f, err := g.fence(ctx, req)
+	var f store.CodingFence
+	if replay != nil {
+		f.Binding, err = g.DB.Read(ctx, req.Scope, "resource_bindings", replay.BindingID)
+	} else {
+		f, err = g.fence(ctx, req)
+	}
 	if err != nil {
 		return err
 	}
@@ -63,6 +82,9 @@ func (g *CodingGit) WithObservation(ctx context.Context, req observation.Request
 		return err
 	}
 	if b.Scope != req.Scope || b.Validate() != nil || isReservedAdminGitBinding(b) ||
+		req.Repair && (actor.Kind != identity.KindHuman || req.Source != observation.Authenticated ||
+			req.First != nil || !slices.Contains(b.Operations, resource.OperationGitRefUpdate) ||
+			!slices.Contains(actor.Roles, tenancy.RoleAdmin) && !slices.Contains(actor.Roles, tenancy.RoleEngineer)) ||
 		!slices.Contains(b.Operations, resource.OperationGitRead) ||
 		string(b.EnforcingService) != g.Live.DefaultServiceID(req.Scope.TenantID) {
 		return fault.New(fault.Forbidden, "Git binding refused")
@@ -78,6 +100,16 @@ func (g *CodingGit) WithObservation(ctx context.Context, req observation.Request
 	if err != nil {
 		return err
 	}
+	if replay != nil {
+		lock, digest, err := store.ObserveCodingBinding(f.Binding, replay.ResourceID, replay.Repository, replay.Version)
+		if err != nil || digest != replay.BindingSHA256 || lock.IDs[0] != replay.BindingID {
+			return fault.New(fault.Forbidden, "repair binding unavailable")
+		}
+		locks = append(locks, lock, store.Lock{Table: "threads", IDs: []string{string(req.ThreadID)}, Expect: map[string]any{
+			"repository_binding_id": replay.BindingID, "repository_binding_sha256": digest[:],
+			"repository_resource_id": replay.ResourceID, "repository_binding_version": int64(replay.Version), "repository": replay.Repository,
+		}})
+	}
 	if req.Source == observation.ParentSettlement {
 		// Only the still-current parent of this bound writer is eligible
 		// for token-free controller settlement, never a sibling execution.
@@ -91,11 +123,11 @@ func (g *CodingGit) WithObservation(ctx context.Context, req observation.Request
 			return fault.New(fault.Forbidden, "Git read authority expired")
 		}
 		unit := store.Unit{Locks: slices.Clone(locks)}
-		if req.First == nil {
+		if replay == nil && req.First == nil {
 			if err := f.Guard(&unit); err != nil {
 				return err
 			}
-		} else {
+		} else if req.First != nil {
 			lock, err := store.CodingBindingLock(f.Binding)
 			if err != nil {
 				return err
@@ -122,6 +154,10 @@ func (g *CodingGit) WithObservation(ctx context.Context, req observation.Request
 		Actor: api.Actor{Kind: string(actor.Kind), ID: string(actor.ID)}, Roles: make([]string, len(actor.Roles)),
 		GuardID: hex.EncodeToString(nonce[:]), Ref: f.Pin.WorkRef, BaseCommit: f.Pin.BaseCommit, CheckoutCommit: f.Pin.CheckoutCommit(),
 		RequireDescendant: req.RequireDescendant, FenceReceives: req.First != nil || req.FenceReceives,
+		Repair: req.Repair, RecoveryRef: req.RecoveryRef,
+	}
+	if replay != nil {
+		q.AuthorizeOnly, q.Ref = true, replay.Ref
 	}
 	for i, role := range actor.Roles {
 		q.Roles[i] = string(role)
@@ -131,6 +167,20 @@ func (g *CodingGit) WithObservation(ctx context.Context, req observation.Request
 	}
 	if !q.Valid() {
 		return fault.New(fault.InvalidInput, "invalid coding observation")
+	}
+	if replay != nil {
+		policy, ok := g.Live.(interface {
+			AuthorizeGitRepair(context.Context, api.GitObservationRequest) error
+		})
+		if !ok {
+			return fault.New(fault.DependencyUnavailable, "Git repair authorization unavailable")
+		}
+		if err := policy.AuthorizeGitRepair(ctx, q); err != nil {
+			return err
+		}
+		// Confirm again after the network round trip, without comparing any
+		// mutable thread fields, observing a tip or installing a hold.
+		return confirm()
 	}
 	release := true // no decision has been attempted
 	defer func() {

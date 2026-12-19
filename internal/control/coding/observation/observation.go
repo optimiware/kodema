@@ -33,8 +33,24 @@ type Request struct {
 	Actor             identity.Principal
 	First             *FirstBinding // only before the first binding is persisted
 	ObserveTarget     bool
-	RequireDescendant bool // strict descent from the recorded checkout
-	FenceReceives     bool // hold through the decision; implicit for First
+	RequireDescendant bool   // strict descent from the recorded checkout
+	FenceReceives     bool   // hold through the decision; implicit for First
+	Repair            bool   // require live human write access
+	RecoveryRef       string // fresh on mutation; original result on replay
+}
+
+// RepairAccess identifies only the immutable binding and policy targets
+// recorded by a repair. Replaying a receipt has no checkout or live lease.
+type RepairAccess struct {
+	BindingID                   string
+	BindingSHA256               [32]byte
+	ResourceID, Repository, Ref string
+	Version                     uint64
+}
+
+type RepairReader interface {
+	Reader
+	AuthorizeRepairReplay(context.Context, Request, RepairAccess) error
 }
 
 type GitObservation struct {

@@ -88,6 +88,8 @@ var routeSpecs = []routeSpec{
 	{"thread.select_pipeline", MethodPut, "/api/v1/threads/{thread}/pipeline"},
 	{"thread.start", MethodPost, "/api/v1/threads/{thread}/start"},
 	{"thread.restart", MethodPost, "/api/v1/threads/{thread}/restart"},
+	{OperationAdoptRevision, MethodPost, "/api/v1/threads/{thread}/adopt-revision"},
+	{OperationResetRevision, MethodPost, "/api/v1/threads/{thread}/reset-revision"},
 	{"thread.create_and_start", MethodPost, "/api/v1/projects/{project}/threads/create-and-start"},
 	{"thread.ask", MethodPost, "/api/v1/threads/{thread}/ask"},
 	{"thread.reply", MethodPost, "/api/v1/threads/{thread}/reply"},

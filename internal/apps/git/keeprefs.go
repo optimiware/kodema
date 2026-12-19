@@ -399,6 +399,19 @@ func validCommitID(value string) bool {
 // storage format, not a tag it can peel, an abbreviation or a replacement.
 func (store *KeepRefStore) observe(ctx context.Context, tenant id.TenantID, q api.GitObservationRequest) (api.GitObservationResult, error) {
 	var zero api.GitObservationResult
+	if q.FenceReceives && q.RecoveryRef != "" {
+		// Probe both names under the same repository-wide decision guard.
+		// Reuse the direct-ref, namespace and prepare/abort creation checks.
+		probe := q
+		probe.Ref, probe.RecoveryRef = q.RecoveryRef, ""
+		fresh, err := store.observe(ctx, tenant, probe)
+		if err != nil {
+			return zero, err
+		}
+		if fresh.Found {
+			return zero, fault.New(fault.VersionConflict, "recovery work ref occupied")
+		}
+	}
 	path, err := store.storage.RepositoryPath(tenant, q.Repository)
 	if err != nil {
 		return zero, err

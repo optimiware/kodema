@@ -73,8 +73,8 @@ func TestEveryRegistryOperationRoutesOnceThroughRESTAndMCP(t *testing.T) {
 	operations := authorize.Operations()
 	routes := api.Routes()
 
-	if len(operations) != 77 {
-		t.Fatalf("registry operations = %d; want 77", len(operations))
+	if len(operations) != 79 {
+		t.Fatalf("registry operations = %d; want 79", len(operations))
 	}
 	if len(routes) != len(operations) {
 		t.Fatalf("routes = %d; want %d", len(routes), len(operations))

@@ -950,6 +950,23 @@ export interface paths {
         patch: operations["thread.edit"];
         trace?: never;
     };
+    "/api/v1/threads/{thread}/adopt-revision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** thread.adopt_revision */
+        post: operations["thread.adopt_revision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/threads/{thread}/ask": {
         parameters: {
             query?: never;
@@ -1063,6 +1080,23 @@ export interface paths {
         put?: never;
         /** thread.reply */
         post: operations["thread.reply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/threads/{thread}/reset-revision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** thread.reset_revision */
+        post: operations["thread.reset_revision"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6703,6 +6737,55 @@ export interface operations {
             503: components["responses"]["DependencyUnavailableError"];
         };
     };
+    "thread.adopt_revision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "thread_id". */
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version: number;
+                    idempotency_key: string;
+                    input: components["schemas"]["RevisionRepairRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful thread.adopt_revision operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["RevisionRepairResult"];
+                        /** @constant */
+                        operation: "thread.adopt_revision";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
     "thread.ask": {
         parameters: {
             query?: never;
@@ -7027,6 +7110,55 @@ export interface operations {
                         body: components["schemas"]["ThreadReplyResult"];
                         /** @constant */
                         operation: "thread.reply";
+                        replayed?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["InvalidInputError"];
+            401: components["responses"]["UnauthenticatedError"];
+            403: components["responses"]["ForbiddenError"];
+            404: components["responses"]["NotFoundError"];
+            408: components["responses"]["DeadlineExpiredError"];
+            409: components["responses"]["VersionConflictError"];
+            412: components["responses"]["RevisionDriftError"];
+            422: components["responses"]["ChangedIdempotencyContentError"];
+            429: components["responses"]["BudgetExceededError"];
+            500: components["responses"]["InternalFailureError"];
+            501: components["responses"]["UnsupportedCapabilityError"];
+            502: components["responses"]["UncertainExternalEffectError"];
+            503: components["responses"]["DependencyUnavailableError"];
+        };
+    };
+    "thread.reset_revision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Route parameter bound to input field "thread_id". */
+                thread: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expected_version: number;
+                    idempotency_key: string;
+                    input: components["schemas"]["RevisionRepairRequest"];
+                };
+            };
+        };
+        responses: {
+            /** @description Successful thread.reset_revision operation result envelope. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        body: components["schemas"]["RevisionRepairResult"];
+                        /** @constant */
+                        operation: "thread.reset_revision";
                         replayed?: boolean;
                     };
                 };
