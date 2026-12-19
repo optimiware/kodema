@@ -8,6 +8,7 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/coding/observation"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
@@ -36,12 +37,7 @@ type RepairStore interface {
 
 type RepairUnit struct {
 	Scope       tenancy.Scope
-	Observation observation.GitObservation
-	Writers     []store.Lock
-	Receipt     receipt.Record
-	Audit       event.Audit
-	Event       event.Envelope
-	Result      api.RevisionRepairResult
+	Transaction store.Unit
 }
 
 // RepairReceipt keeps the original binding incarnation private. Public
@@ -68,13 +64,10 @@ func (s *Service) Repair(ctx context.Context, c RepairCommand) (api.RevisionRepa
 	if c.Actor.Kind != identity.KindHuman {
 		return zero, fault.New(fault.Forbidden, "repair requires a human")
 	}
-	if err := s.authorize(ctx, c.Actor, c.Operation, c.Scope); err != nil {
+	if _, err := s.authorizedActor(ctx, c.Actor, c.Operation, c.Scope); err != nil {
 		return zero, err
 	}
-	if _, err := s.confirmActor(ctx, c.Actor, c.Operation, c.Scope); err != nil {
-		return zero, err
-	}
-	if s.coding == nil || s.coding.RepairGit == nil || s.coding.Repairs == nil {
+	if s.config.Coding == nil || s.config.Coding.RepairGit == nil || s.config.Coding.Repairs == nil {
 		return zero, fault.New(fault.UnsupportedCapability, "coding repair is not enabled")
 	}
 	lookup := func() (api.RevisionRepairResult, bool, error) {
@@ -92,7 +85,7 @@ func (s *Service) Repair(ctx context.Context, c RepairCommand) (api.RevisionRepa
 		if c.Operation == api.OperationResetRevision {
 			q.RecoveryRef = result.WorkRef
 		}
-		err = s.coding.RepairGit.AuthorizeRepairReplay(ctx, q, observation.RepairAccess{
+		err = s.config.Coding.RepairGit.AuthorizeRepairReplay(ctx, q, observation.RepairAccess{
 			BindingID: record.BindingID, BindingSHA256: record.BindingSHA256, ResourceID: result.RepositoryResourceID,
 			Repository: result.Repository, Version: result.RepositoryBindingVersion, Ref: c.Request.WorkRef,
 		})
@@ -124,7 +117,7 @@ func (c RepairCommand) observation() observation.Request {
 func (s *Service) tryRepair(ctx context.Context, c RepairCommand) (api.RevisionRepairResult, bool, error) {
 	var zero api.RevisionRepairResult
 	q := c.observation()
-	t, err := s.reader.Get(ctx, c.Scope, q.ThreadID)
+	t, err := s.config.Reader.Get(ctx, c.Scope, q.ThreadID)
 	if err != nil {
 		return zero, false, err
 	}
@@ -140,7 +133,7 @@ func (s *Service) tryRepair(ctx context.Context, c RepairCommand) (api.RevisionR
 	if t.WriterExecutionID != "" {
 		return zero, false, writerConflict(t.WriterExecutionID)
 	}
-	writers, err := s.coding.Repairs.RepairWriters(ctx, c.Scope, t.ID)
+	writers, err := s.config.Coding.Repairs.RepairWriters(ctx, c.Scope, t.ID)
 	if err != nil {
 		return zero, false, err
 	}
@@ -153,47 +146,28 @@ func (s *Service) tryRepair(ctx context.Context, c RepairCommand) (api.RevisionR
 			Expect: map[string]any{"thread_id": r.ThreadID, "state": string(v.State)}})
 	}
 	if c.Operation == api.OperationResetRevision {
-		q.RecoveryRef = s.coding.Repairs.NewRecoveryRef()
+		q.RecoveryRef = s.config.Coding.Repairs.NewRecoveryRef()
 	}
 	var result api.RevisionRepairResult
-	var called, replayed bool
-	err = s.coding.RepairGit.WithObservation(ctx, q, func(o observation.GitObservation) (observation.Outcome, error) {
-		if called || len(o.Authority) == 0 || o.Fence.ThreadID != t.ID || !reflect.DeepEqual(o.Fence.Pin, t.Pin) || o.Fence.ValidateBinding() != nil {
-			return observation.RolledBack, conflict("binding_changed", "Refresh the bound workspace before repairing.")
+	replayed, err := observation.Transact(ctx, s.config.Coding.RepairGit, q, store.Unit{Locks: locks}, func(o observation.GitObservation, tx *store.Unit) error {
+		if !reflect.DeepEqual(o.Fence.Pin, t.Pin) || o.Fence.ValidateBinding() != nil {
+			return conflict("binding_changed", "Refresh the bound workspace before repairing.")
 		}
-		called = true
 		if t.WorkRevision != r.ExpectedWorkRevision || t.WorkCommit != r.ExpectedWorkCommit {
 			e := conflict("stale_candidate", "Recorded revision changed; inspect it again.")
 			e.Details.WorkRevision, e.Details.RecordedWorkCommit = &t.WorkRevision, &t.WorkCommit
-			return observation.RolledBack, e
+			return e
 		}
-		want := t.WorkCommit
-		if t.WorkRefUnborn {
-			want = ""
+		if o.WorkTip != r.ObservedWorkCommit || o.WorkTip == t.CodingPin().ExpectedTip() {
+			return conflict("stale_observation", "Work ref moved or matches the recorded lease; inspect again.")
 		}
-		if o.WorkTip != r.ObservedWorkCommit || o.WorkTip == want {
-			return observation.RolledBack, conflict("stale_observation", "Work ref moved or matches the recorded lease; inspect again.")
-		}
-		unit, err := s.planRepair(c, t, o, q.RecoveryRef)
-		if err != nil {
-			return observation.RolledBack, err
-		}
-		unit.Writers = locks
-		replayed, err = s.coding.Repairs.CommitRepair(ctx, unit)
-		if err != nil {
-			if commitOutcome(err) == WorkspaceRolledBack {
-				return observation.RolledBack, err
-			}
-			return observation.Uncertain, err
-		}
-		result = unit.Result
-		return observation.Committed, nil
+		result, err = s.planRepair(c, t, o, q.RecoveryRef, tx)
+		return err
+	}, func(tx store.Unit) (bool, error) {
+		return s.config.Coding.Repairs.CommitRepair(ctx, RepairUnit{Scope: c.Scope, Transaction: tx})
 	})
 	if err != nil {
 		return zero, false, err
-	}
-	if result.Validate() != nil {
-		return zero, false, fault.New(fault.InternalFailure, "missing repair decision")
 	}
 	return result, replayed, nil
 }
@@ -204,39 +178,41 @@ func writerConflict(writer id.ExecutionID) error {
 	return e
 }
 
-func (s *Service) planRepair(c RepairCommand, t Thread, o observation.GitObservation, ref string) (RepairUnit, error) {
-	at := s.clock.Now().UTC().Truncate(time.Microsecond)
-	u := RepairUnit{Scope: c.Scope, Observation: o}
-	var err error
-	u.Receipt, u.Audit, err = s.operationRecord(c.Scope, c.Actor.ID, string(c.Operation), c.CallerKey, c.Content, at, "", nil)
+func (s *Service) planRepair(c RepairCommand, t Thread, o observation.GitObservation, ref string, tx *store.Unit) (api.RevisionRepairResult, error) {
+	at := s.config.Clock.Now().UTC().Truncate(time.Microsecond)
+	var result api.RevisionRepairResult
+	record, audit, err := s.operationRecord(c.Scope, c.Actor.ID, string(c.Operation), c.CallerKey, c.Content, at, "", nil)
 	if err != nil {
-		return u, err
+		return result, err
 	}
-	change := api.RevisionChange{ThreadID: string(t.ID), Actor: api.Actor{Kind: "human", ID: string(c.Actor.ID)}, At: at,
-		LifecycleVersion: c.Lifecycle + 1, PreviousWorkRevision: t.WorkRevision, PreviousWorkCommit: t.WorkCommit,
-		PreviousWorkRef: t.WorkRef, ObservedWorkCommit: &o.WorkTip, Pin: *t.CodingPin()}
-	p := &change.Pin
-	typ := event.TypeThreadRevisionReset
+	var next coding.Pin
+	typ, kind := event.TypeThreadRevisionReset, "reset"
 	if c.Operation == api.OperationAdoptRevision {
-		typ, change.Kind = event.TypeThreadRevisionAdopted, "adopted"
-		p.WorkRevision++
-		p.WorkCommit, p.CheckoutCommit, p.WorkRefUnborn = o.WorkTip, o.WorkTip, false
-		p.WorkActor, p.WorkAt, p.WorkOrigin = &change.Actor, &at, "adoption"
-		p.WorkExecutionID, p.WorkActionName, p.SummaryRef = "", "", ""
+		typ, kind = event.TypeThreadRevisionAdopted, "adopted"
+		next, err = o.Fence.Adopt(tx, c.Lifecycle, c.Actor.ID, o.WorkTip, at)
 	} else {
-		change.Kind, p.WorkRef, p.WorkRefUnborn = "reset", ref, true
+		next, err = o.Fence.Reset(tx, c.Lifecycle, ref)
 	}
+	if err != nil {
+		return result, err
+	}
+	change := revisionChange(o.Fence, next, api.Actor{Kind: "human", ID: string(c.Actor.ID)}, at, c.Lifecycle+1)
+	change.Kind, change.ObservedWorkCommit = kind, &o.WorkTip
 	if err := change.Validate(); err != nil {
-		return u, err
+		return result, err
 	}
-	u.Result = api.RevisionRepairResult{ThreadID: change.ThreadID, LifecycleVersion: change.LifecycleVersion, CodingPin: *p}
-	u.Event, err = s.newEvent(typ, c.Actor.ID, at, c.Scope, change.ThreadID, change.LifecycleVersion)
+	result = api.RevisionRepairResult{ThreadID: change.ThreadID, LifecycleVersion: change.LifecycleVersion, CodingPin: change.Pin}
+	record.Result, err = json.Marshal(RepairReceipt{Result: result, BindingID: next.RepositoryBindingID, BindingSHA256: next.RepositoryBindingSHA256})
 	if err != nil {
-		return u, err
+		return result, err
 	}
-	u.Event.Data, err = json.Marshal(change)
+	envelope, err := s.newEvent(typ, c.Actor.ID, at, c.Scope, change.ThreadID, change.LifecycleVersion)
 	if err != nil {
-		return u, err
+		return result, err
+	}
+	envelope.Data, err = json.Marshal(change)
+	if err != nil {
+		return result, err
 	}
 	detail, err := json.Marshal(struct {
 		api.RevisionChange
@@ -245,6 +221,7 @@ func (s *Service) planRepair(c RepairCommand, t Thread, o observation.GitObserva
 		Initiator id.PrincipalID `json:"initiator"`
 		Previous  *api.CodingPin `json:"previous_pin"`
 	}{change, string(c.Operation), c.Request.Reason, t.Initiator, t.CodingPin()})
-	u.Audit.Detail = string(detail)
-	return u, err
+	audit.Detail = string(detail)
+	tx.Receipt, tx.Audit, tx.Events = &record, []event.Audit{audit}, []event.Envelope{envelope}
+	return result, err
 }

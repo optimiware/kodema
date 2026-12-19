@@ -58,7 +58,7 @@ func (s *Service) defaultsAuthority(ctx context.Context, actor authorize.Princip
 	if !op.Requires.Allows(actor) {
 		return nil, fault.New(fault.Forbidden, "coding defaults access denied")
 	}
-	return s.projectUpdate.CodingAuthority(ctx, actor, authorityReads(op, scope, actor.ID))
+	return s.config.ProjectUpdate.CodingAuthority(ctx, actor, op.Reads(scope, actor.ID))
 }
 
 func (s *Service) observeDefaults(ctx context.Context, actor authorize.Principal, scope tenancy.Scope, name authorize.OperationName) (api.CodingDefaultsResult, []store.Lock, error) {
@@ -66,7 +66,7 @@ func (s *Service) observeDefaults(ctx context.Context, actor authorize.Principal
 	if err != nil {
 		return api.CodingDefaultsResult{}, nil, err
 	}
-	p, err := s.projectUpdate.ReadProject(ctx, scope)
+	p, err := s.config.ProjectUpdate.ReadProject(ctx, scope)
 	if err != nil {
 		return api.CodingDefaultsResult{}, nil, err
 	}
@@ -102,7 +102,7 @@ func (s *Service) ChangeCodingDefaults(ctx context.Context, cmd CodingDefaultsCo
 	}
 	var observed selection.Result
 	if cmd.Next != nil {
-		resolver := selection.Resolver{Reader: s.projectUpdate}
+		resolver := selection.Resolver{Reader: s.config.ProjectUpdate}
 		observed, err = resolver.ValidateDefaults(ctx, cmd.Scope, *cmd.Next)
 		if err != nil {
 			return api.CodingDefaultsResult{}, err
@@ -113,12 +113,8 @@ func (s *Service) ChangeCodingDefaults(ctx context.Context, cmd CodingDefaultsCo
 	if err := next.Validate(); err != nil {
 		return api.CodingDefaultsResult{}, err
 	}
-	at := s.clock.Now()
-	record, err := s.buildReceipt(cmd.Scope, cmd.Actor.ID, name, cmd.CallerKey, cmd.Content, at, next)
-	if err != nil {
-		return api.CodingDefaultsResult{}, err
-	}
-	audit, err := s.buildAudit(cmd.Scope, cmd.Actor.ID, name, at)
+	at := s.config.Clock.Now()
+	record, audit, err := event.CommandRecords(s.config.IDs, cmd.Scope, cmd.Actor.ID, name, cmd.CallerKey, cmd.Content, at, next)
 	if err != nil {
 		return api.CodingDefaultsResult{}, err
 	}
@@ -127,7 +123,7 @@ func (s *Service) ChangeCodingDefaults(ctx context.Context, cmd CodingDefaultsCo
 		return api.CodingDefaultsResult{}, err
 	}
 	audit.Detail = string(detail)
-	envelope, err := s.buildConfigEvent(cmd.Scope, next.ProjectID, next.CodingDefaultsVersion, cmd.Actor.ID, at)
+	envelope, err := event.ShellEvent(s.config.IDs, event.TypeConfigChanged, cmd.Scope, next.ProjectID, next.CodingDefaultsVersion, cmd.Actor.ID, at)
 	if err != nil {
 		return api.CodingDefaultsResult{}, err
 	}
@@ -135,7 +131,7 @@ func (s *Service) ChangeCodingDefaults(ctx context.Context, cmd CodingDefaultsCo
 	if cmd.Next != nil {
 		envelope.Type = event.TypeCodingDefaultsSet
 	}
-	result, err := s.projectUpdate.CommitCodingDefaults(ctx, CodingDefaultsUnit{
+	result, err := s.config.ProjectUpdate.CommitCodingDefaults(ctx, CodingDefaultsUnit{
 		Scope: cmd.Scope, ExpectedVersion: cmd.ExpectedVersion, Next: cmd.Next, Authority: locks,
 		Selection: observed, Receipt: record, Audit: audit, Event: envelope,
 	})

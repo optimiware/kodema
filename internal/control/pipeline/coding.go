@@ -143,11 +143,7 @@ func (p *revisionPlan) add(action definition.Action, d RevisionDeclarations, can
 }
 
 func (doc parsedDocument) codingPolicy() (CodingPolicy, error) {
-	settings := Snapshot{CompletesThread: doc.completesThread, SettlesThread: doc.settlesThread, WritesWorkRef: doc.writesWorkRef}
-	policy := CodingPolicy{
-		WritesWorkRef:   settings.WritesWorkRefEnabled(),
-		CompletesThread: settings.CompletesThreadOnSuccess(),
-	}
+	policy := doc.policy
 	candidates := make(map[id.InputKey]bool)
 	for _, spec := range doc.inputs {
 		policy.Coding = policy.Coding || spec.From != ""
@@ -186,20 +182,33 @@ func (doc parsedDocument) codingPolicy() (CodingPolicy, error) {
 	return policy, nil
 }
 
-// ValidateIntent checks eligibility before live observation and again when
-// compiling the exact selected bytes into a snapshot.
-func (p CodingPolicy) ValidateIntent(intent string, completes bool) error {
+// WithCompletion applies only the admission override, never changing the
+// eligibility of the stored definition as a Build producer.
+func (p CodingPolicy) WithCompletion(override *bool) CodingPolicy {
+	if override != nil {
+		p.CompletesThread = *override
+	}
+	return p
+}
+
+// ValidateIntent applies to a bound workspace. A generic stage on that
+// workspace must be a non-completing reader.
+func (p CodingPolicy) ValidateIntent(intent string) error {
 	switch intent {
+	case "":
+		if !p.Coding && !p.WritesWorkRef && !p.CompletesThread {
+			return nil
+		}
 	case api.IntentBuild:
-		if p.BuildEligible && !completes {
+		if p.BuildEligible && !p.CompletesThread {
 			return nil
 		}
 	case api.IntentStage:
-		if p.Coding && p.ProducerAction == "" && !completes {
+		if p.Coding && p.ProducerAction == "" && !p.CompletesThread {
 			return nil
 		}
 	case api.IntentDelivery:
-		if p.Coding && p.ProducerAction == "" && p.WritesWorkRef && completes {
+		if p.Coding && p.ProducerAction == "" && p.WritesWorkRef && p.CompletesThread {
 			return nil
 		}
 	}
@@ -210,11 +219,11 @@ func (p CodingPolicy) ValidateIntent(intent string, completes bool) error {
 // admitted bytes. Never expand uses, read a current definition or call a
 // resolver here. Historical admissions need no new YAML interpretation.
 func (s Snapshot) ValidateRevisions(actions []AdmittedAction) error {
-	if s.coding != (s.WorkOrder != nil && s.WorkOrder.Version == 2) {
-		return invalidInputf("work order version differs from admission")
-	}
-	if err := s.validateBindings(); err != nil {
+	if err := s.validate(); err != nil {
 		return err
+	}
+	if s.YAMLSHA256 != sha256.Sum256(s.yaml) {
+		return invalidInputf("admitted YAML digest changed")
 	}
 	if !s.coding {
 		for _, action := range actions {
@@ -224,9 +233,6 @@ func (s Snapshot) ValidateRevisions(actions []AdmittedAction) error {
 		}
 		return nil
 	}
-	if s.YAMLSHA256 != sha256.Sum256(s.yaml) {
-		return invalidInputf("coding admission YAML digest changed")
-	}
 	root, err := decodeSingleYAMLRoot(s.yaml, DefaultLimits, "admitted pipeline")
 	if err != nil {
 		return err
@@ -235,18 +241,14 @@ func (s Snapshot) ValidateRevisions(actions []AdmittedAction) error {
 	if err != nil {
 		return err
 	}
-	if err := doc.policy.ValidateIntent(s.WorkOrder.Intent, *s.CompletesThread); err != nil {
+	if err := doc.policy.WithCompletion(s.CompletesThread).ValidateIntent(s.WorkOrder.Intent); err != nil {
 		return err
 	}
 	if *s.WritesWorkRef != doc.policy.WritesWorkRef || len(actions) != len(doc.pipeline.Actions) {
 		return invalidInputf("coding writer policy or actions differ from admission")
 	}
-	values, bindings, err := doc.bindInputs(s.WorkOrder, s.OrdinaryInputs())
-	if err != nil {
+	if err := doc.checkInventory(s); err != nil {
 		return err
-	}
-	if !maps.Equal(values, s.Inputs) || !maps.Equal(bindings, s.InputBindings) {
-		return invalidInputf("coding inputs or binding inventory differ from admission")
 	}
 	for i, action := range actions {
 		declared := doc.pipeline.Actions[i]
@@ -267,6 +269,34 @@ func (s Snapshot) ValidateRevisions(actions []AdmittedAction) error {
 		}
 	}
 	return nil
+}
+
+// checkInventory compares the stored inventory to independently parsed YAML.
+// Never reapply defaults or trust recorded sources to classify caller inputs:
+// a missing optional binding must be detectable even when it has no value.
+func (doc parsedDocument) checkInventory(s Snapshot) error {
+	var bound, present int
+	for _, spec := range doc.inputs {
+		source, recorded := s.InputBindings[spec.Key]
+		if source != spec.From || recorded != (spec.From != "") {
+			return invalidInputf("binding for %q differs from admission", spec.Key)
+		}
+		if recorded {
+			bound++
+		}
+		if value, ok := s.Inputs[spec.Key]; ok {
+			present++
+			if err := validateInputValue(spec, value); err != nil {
+				return err
+			}
+		} else if spec.Required || spec.Default != nil || spec.From == "thread.expected_base" {
+			return invalidInputf("missing admitted input %q", spec.Key)
+		}
+	}
+	if bound != len(s.InputBindings) || present != len(s.Inputs) {
+		return invalidInputf("undeclared input or binding in snapshot")
+	}
+	return validateSubjects(doc.pipeline.Actions, s.Inputs)
 }
 
 func sameDeclaration[T comparable](a, b *T) bool {

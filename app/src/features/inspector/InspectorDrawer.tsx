@@ -2,6 +2,7 @@ import { Changes, WorkOrder } from "../thread/Changes";
 import { ReviewGate } from "../thread/ReviewGate";
 import {
   KodemaApiError,
+  workGuard,
   type KodemaClient,
   type ThreadFrame,
   type components,
@@ -802,12 +803,7 @@ export function InspectorDrawer({
           pipelineStartPerm.isRetryOnly && taskDetail
             ? {
                 expected_version: taskDetail.lifecycle_version,
-                input: taskDetail.base_commit
-                  ? {
-                      expected_work_commit: taskDetail.work_commit ?? "",
-                      expected_work_revision: taskDetail.work_revision ?? 0,
-                    }
-                  : {},
+                input: taskDetail.base_commit ? workGuard(taskDetail) : {},
               }
             : plan.body,
       });

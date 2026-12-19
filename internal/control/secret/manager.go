@@ -17,11 +17,11 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/store/guard"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
@@ -29,16 +29,8 @@ import (
 
 const (
 	secretsTable          = "secrets"
-	membershipsTable      = "memberships"
-	servicesTable         = "services"
 	secretWriteOperation  = "secret.write"
 	secretDeleteOperation = "secret.delete"
-	rowIDColumn           = "id"
-	rowRolesColumn        = "roles"
-	rowVersionColumn      = "version"
-	membershipPrincipal   = "principal_id"
-	serviceStateColumn    = "state"
-	serviceEnabledState   = "enabled"
 	secretTableVersionCol = "version"
 	secretTableCreatedCol = "created_at"
 	secretTableUpdatedCol = "updated_at"
@@ -57,14 +49,7 @@ const (
 // Manager writes, replaces and deletes one current secret value through one
 // guarded store commit unit. Reads return Metadata only.
 type Manager struct {
-	installationID string
-	keyVersion     KeyVersion
-	clock          Clock
-	ids            IDSource
-	executor       store.Executor
-	scanner        store.Scanner
-	cipher         EnvelopeCipher
-	lookup         NameLookup
+	config ManagerConfig
 }
 
 // NewManager validates every injected boundary and returns the management
@@ -89,16 +74,7 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 	case config.Lookup == nil:
 		return nil, fault.New(fault.InvalidInput, "secret manager requires a name lookup")
 	}
-	return &Manager{
-		installationID: config.InstallationID,
-		keyVersion:     config.KeyVersion,
-		clock:          config.Clock,
-		ids:            config.IDs,
-		executor:       config.Executor,
-		scanner:        config.Scanner,
-		cipher:         config.Cipher,
-		lookup:         config.Lookup,
-	}, nil
+	return &Manager{config: config}, nil
 }
 
 // Put inserts or replaces one current encrypted value and returns its readable
@@ -108,7 +84,7 @@ func (manager *Manager) Put(ctx context.Context, command PutCommand) (Metadata, 
 	if err != nil {
 		return Metadata{}, err
 	}
-	now := manager.clock.Now()
+	now := manager.config.Clock.Now()
 	if now.IsZero() {
 		return Metadata{}, fault.New(fault.InvalidInput, "secret commit time is zero")
 	}
@@ -121,7 +97,7 @@ func (manager *Manager) Put(ctx context.Context, command PutCommand) (Metadata, 
 		insert    bool
 	)
 	if command.ExpectedVersion == 0 {
-		allocated, err := manager.ids.NewSecretID()
+		allocated, err := manager.config.IDs.NewSecretID()
 		if err != nil {
 			return Metadata{}, err
 		}
@@ -130,7 +106,7 @@ func (manager *Manager) Put(ctx context.Context, command PutCommand) (Metadata, 
 		version = 1
 		insert = true
 	} else {
-		stored, err := manager.lookup.Lookup(ctx, command.Scope, command.Name)
+		stored, err := manager.config.Lookup.Lookup(ctx, command.Scope, command.Name)
 		if err != nil {
 			return Metadata{}, err
 		}
@@ -148,17 +124,17 @@ func (manager *Manager) Put(ctx context.Context, command PutCommand) (Metadata, 
 	}
 
 	associated := AssociatedData{
-		InstallationID: manager.installationID,
+		InstallationID: manager.config.InstallationID,
 		TenantID:       command.Scope.TenantID,
 		ProjectID:      command.Scope.ProjectID,
 		SecretID:       secretID,
 		Name:           command.Name,
-		KeyVersion:     manager.keyVersion,
+		KeyVersion:     manager.config.KeyVersion,
 	}
 	if err := associated.Validate(); err != nil {
 		return Metadata{}, err
 	}
-	envelope, err := manager.cipher.Seal(ctx, associated, []byte(command.Value))
+	envelope, err := manager.config.Cipher.Seal(ctx, associated, []byte(command.Value))
 	if err != nil {
 		return Metadata{}, err
 	}
@@ -185,7 +161,7 @@ func (manager *Manager) Put(ctx context.Context, command PutCommand) (Metadata, 
 		return Metadata{}, err
 	}
 	unit.Writes = []store.Write{write}
-	result, err := manager.executor.Execute(ctx, command.Scope, unit)
+	result, err := manager.config.Executor.Execute(ctx, command.Scope, unit)
 	if err != nil {
 		return Metadata{}, err
 	}
@@ -219,11 +195,11 @@ func (manager *Manager) Delete(ctx context.Context, command DeleteCommand) error
 	if err != nil {
 		return err
 	}
-	now := manager.clock.Now()
+	now := manager.config.Clock.Now()
 	if now.IsZero() {
 		return fault.New(fault.InvalidInput, "secret commit time is zero")
 	}
-	stored, err := manager.lookup.Lookup(ctx, command.Scope, command.Name)
+	stored, err := manager.config.Lookup.Lookup(ctx, command.Scope, command.Name)
 	switch {
 	case err == nil:
 		if err := validateStoredIdentity(stored, command.Scope, command.Name); err != nil {
@@ -234,7 +210,7 @@ func (manager *Manager) Delete(ctx context.Context, command DeleteCommand) error
 		// executor's receipt replay, and a delete with no matching receipt must
 		// fail its guard instead of silently succeeding. Guard a fresh identity
 		// that cannot alias a committed row with the caller's expected version.
-		placeholder, allocErr := manager.ids.NewSecretID()
+		placeholder, allocErr := manager.config.IDs.NewSecretID()
 		if allocErr != nil {
 			return allocErr
 		}
@@ -260,7 +236,7 @@ func (manager *Manager) Delete(ctx context.Context, command DeleteCommand) error
 		return err
 	}
 	unit.Writes = []store.Write{write}
-	_, err = manager.executor.Execute(ctx, command.Scope, unit)
+	_, err = manager.config.Executor.Execute(ctx, command.Scope, unit)
 	return err
 }
 
@@ -274,7 +250,7 @@ func (manager *Manager) Get(ctx context.Context, scope tenancy.Scope, secretID S
 	if _, err := ParseSecretID(string(secretID)); err != nil {
 		return Metadata{}, err
 	}
-	row, err := manager.executor.Read(ctx, scope, secretsTable, string(secretID))
+	row, err := manager.config.Executor.Read(ctx, scope, secretsTable, string(secretID))
 	if err != nil {
 		return Metadata{}, err
 	}
@@ -292,7 +268,7 @@ func (manager *Manager) GetByName(ctx context.Context, scope tenancy.Scope, name
 	if err != nil {
 		return Metadata{}, fault.Wrap(fault.InvalidInput, "secret name is invalid", err)
 	}
-	stored, err := manager.lookup.Lookup(ctx, scope, parsed)
+	stored, err := manager.config.Lookup.Lookup(ctx, scope, parsed)
 	if err != nil {
 		return Metadata{}, err
 	}
@@ -373,394 +349,23 @@ func (manager *Manager) commitUnit(
 	result any,
 	at time.Time,
 ) (store.Unit, error) {
-	guards, err := manager.authorityGuard(ctx, scope, actor, actorKind, operation)
+	guards, err := guard.Actor(ctx, manager.config.Executor, manager.config.Scanner, scope, actor, actorKind, operation)
 	if err != nil {
 		return store.Unit{}, err
 	}
-	key := receipt.Key{
-		TenantID:    scope.TenantID,
-		ProjectID:   scope.ProjectID,
-		PrincipalID: actor,
-		Operation:   operation,
-		CallerKey:   callerKey,
+	// Historical delete receipts contain a completed JSON null, not SQL NULL.
+	if result == nil {
+		result = json.RawMessage("null")
 	}
-	if err := key.Validate(); err != nil {
-		return store.Unit{}, err
-	}
-	receiptID, err := manager.ids.NewReceiptID()
+	record, audit, err := event.HashedCommandRecords(manager.config.IDs, scope, actor, operation, callerKey, contentHash, at, result)
 	if err != nil {
 		return store.Unit{}, err
 	}
-	resultBody, err := json.Marshal(result)
-	if err != nil {
-		return store.Unit{}, fault.Wrap(fault.InternalFailure, "secret receipt result could not be encoded", err)
-	}
-	auditID, err := manager.ids.NewEventID()
+	envelope, err := event.ShellEvent(manager.config.IDs, event.TypeConfigChanged, scope, subject, subjectVersion, actor, at)
 	if err != nil {
 		return store.Unit{}, err
 	}
-	eventID, err := manager.ids.NewEventID()
-	if err != nil {
-		return store.Unit{}, err
-	}
-	audit := event.Audit{
-		ID:        auditID,
-		Scope:     scope,
-		Actor:     actor,
-		Operation: operation,
-		At:        at,
-	}
-	envelope := event.Envelope{
-		ID:             eventID,
-		Type:           event.TypeConfigChanged,
-		Source:         event.Source{Kind: event.SourceShell, PrincipalID: actor},
-		At:             at,
-		Scope:          scope,
-		SubjectID:      subject,
-		SubjectVersion: subjectVersion,
-	}
-	if err := envelope.Validate(); err != nil {
-		return store.Unit{}, err
-	}
-	return store.Unit{
-		Locks: guards,
-		Receipt: &receipt.Record{
-			ID:          receiptID,
-			Key:         key,
-			ContentHash: contentHash,
-			Result:      resultBody,
-			At:          at,
-		},
-		Audit:  []event.Audit{audit},
-		Events: []event.Envelope{envelope},
-	}, nil
-}
-
-// authorityGuard builds the commit-boundary authority locks for a secret
-// mutation. A human actor is guarded by its membership union (both present-row
-// identity+version pins and absent-row unique-key pins) and a service actor by
-// its current service-account row, because the registry grants secret writes to
-// human membership roles and to service roles separately.
-func (manager *Manager) authorityGuard(ctx context.Context, scope tenancy.Scope, actor id.PrincipalID, kind identity.PrincipalKind, operation string) ([]store.Lock, error) {
-	switch kind {
-	case identity.KindHuman:
-		return manager.membershipGuard(ctx, scope, actor, operation)
-	case identity.KindService:
-		guard, err := manager.serviceGuard(ctx, scope, actor, operation)
-		if err != nil {
-			return nil, err
-		}
-		return []store.Lock{guard}, nil
-	default:
-		return nil, fault.New(fault.Forbidden, "secret mutation requires a human or service actor")
-	}
-}
-
-// membershipGuard evaluates the membership union for a human actor and emits
-// commit-boundary locks for every applicable target. A project-scoped mutation
-// scans both the tenant-wide row and the exact project row so a narrower
-// project grant never shadows a tenant-wide grant, and pins absent rows with
-// ExpectAbsent so any concurrent grant, revoke or role change refuses the whole
-// unit with version_conflict.
-func (manager *Manager) membershipGuard(ctx context.Context, scope tenancy.Scope, actor id.PrincipalID, operation string) ([]store.Lock, error) {
-	registered, ok := authorize.LookupOperation(authorize.OperationName(operation))
-	if !ok {
-		return nil, fault.New(fault.InternalFailure, "secret operation is not registered")
-	}
-	tenantScope := tenancy.Scope{TenantID: scope.TenantID}
-	tenantRow, err := manager.readObservedMembership(ctx, tenantScope, actor)
-	if err != nil {
-		return nil, err
-	}
-	var projectRow authorize.MembershipRow
-	if scope.ProjectScoped() {
-		projectRow, err = manager.readObservedMembership(ctx, scope, actor)
-		if err != nil {
-			return nil, err
-		}
-	}
-	fact, err := authorize.EvaluateMembership(authorize.AuthorityRead{
-		Operation:   registered.Name,
-		Required:    registered.Requires,
-		Check:       authorize.CheckMembership,
-		Scope:       scope,
-		PrincipalID: actor,
-	}, false, authorize.MembershipRows{
-		TenantWide: tenantRow,
-		Project:    projectRow,
-	})
-	if err != nil {
-		return nil, err
-	}
-	locks := make([]store.Lock, 0, len(fact.Targets))
-	for _, target := range fact.Targets {
-		if target.Absent {
-			var projectOrNil any
-			if target.Scope.ProjectScoped() {
-				projectOrNil = string(target.Scope.ProjectID)
-			}
-			locks = append(locks, store.Lock{
-				Table:        membershipsTable,
-				ExpectAbsent: true,
-				Key: map[string]any{
-					secretTableTenantCol:  string(scope.TenantID),
-					secretTableProjectCol: projectOrNil,
-					membershipPrincipal:   string(actor),
-				},
-			})
-			continue
-		}
-		locks = append(locks, store.Lock{
-			Table:         membershipsTable,
-			IDs:           []string{target.RowID},
-			ExpectVersion: target.ExpectedVersion,
-			TenantWide:    scope.ProjectScoped() && target.Scope.TenantScoped(),
-			Expect:        map[string]any{membershipPrincipal: string(actor)},
-		})
-	}
-	return locks, nil
-}
-
-// readObservedMembership scans one scope for the acting principal's membership
-// row and decodes its observed identity, roles and version. A missing row
-// returns the zero MembershipRow so EvaluateMembership pins its absence.
-func (manager *Manager) readObservedMembership(ctx context.Context, scope tenancy.Scope, actor id.PrincipalID) (authorize.MembershipRow, error) {
-	row, found, err := manager.scanMembership(ctx, scope, actor)
-	if err != nil {
-		return authorize.MembershipRow{}, err
-	}
-	if !found {
-		return authorize.MembershipRow{}, nil
-	}
-	principal, ok := row.Values[membershipPrincipal].(string)
-	if !ok || principal != string(actor) {
-		return authorize.MembershipRow{}, fault.New(fault.Forbidden, "acting principal's current membership does not match the actor")
-	}
-	roles, err := rowRoles(row.Values[rowRolesColumn])
-	if err != nil {
-		return authorize.MembershipRow{}, err
-	}
-	version, ok := rowVersion(row.Values)
-	if !ok {
-		return authorize.MembershipRow{}, fault.New(fault.InternalFailure, "acting principal's membership has no usable version")
-	}
-	observedID, err := rowIdentity(row)
-	if err != nil {
-		return authorize.MembershipRow{}, err
-	}
-	return authorize.MembershipRow{
-		RowID: observedID,
-		Membership: &tenancy.Membership{
-			Scope:       scope,
-			PrincipalID: actor,
-			Roles:       roles,
-			Version:     version,
-		},
-	}, nil
-}
-
-// scanMembership reads at most two membership rows for one principal in one
-// scope. The declared schema allows exactly one row per (tenant, project,
-// principal), so a second row is an internal inconsistency and fails closed
-// instead of silently choosing one. A scan error fails closed as well.
-func (manager *Manager) scanMembership(ctx context.Context, scope tenancy.Scope, actor id.PrincipalID) (store.Row, bool, error) {
-	page, err := manager.scanner.Query(ctx, scope, store.ScanQuery{
-		Table:   membershipsTable,
-		Equals:  map[string]any{membershipPrincipal: string(actor)},
-		OrderBy: []store.Order{{Column: rowIDColumn}},
-		Limit:   2,
-	})
-	if err != nil {
-		return store.Row{}, false, err
-	}
-	if len(page.Rows) > 1 || (len(page.Rows) == 1 && page.HasMore) {
-		return store.Row{}, false, fault.New(fault.InternalFailure, "acting principal has more than one membership row in one scope")
-	}
-	if len(page.Rows) == 0 {
-		return store.Row{}, false, nil
-	}
-	return page.Rows[0], true, nil
-}
-
-// serviceGuard locks the service-account row that currently grants a service
-// actor. The row must still be enabled and hold the registry's exact service
-// role for the operation; the observed version and enabled state are pinned so
-// a disable or role change between this read and the commit fails closed.
-func (manager *Manager) serviceGuard(ctx context.Context, scope tenancy.Scope, actor id.PrincipalID, operation string) (store.Lock, error) {
-	row, tenantWide, err := manager.readAuthorityRow(ctx, scope, servicesTable, actor)
-	if err != nil {
-		if isNotFound(err) {
-			return store.Lock{}, fault.New(fault.Forbidden, "acting service has no current service account granting the secret operation")
-		}
-		return store.Lock{}, err
-	}
-	state, ok := row.Values[serviceStateColumn].(string)
-	if !ok {
-		return store.Lock{}, fault.New(fault.InternalFailure, "acting service row has no usable state")
-	}
-	if state != serviceEnabledState {
-		return store.Lock{}, fault.New(fault.Forbidden, "acting service is not enabled")
-	}
-	if err := rowAllowsOperation(row.Values, operation); err != nil {
-		return store.Lock{}, err
-	}
-	version, ok := rowVersion(row.Values)
-	if !ok {
-		return store.Lock{}, fault.New(fault.InternalFailure, "acting service row has no usable version")
-	}
-	observedID, err := rowIdentity(row)
-	if err != nil {
-		return store.Lock{}, err
-	}
-	// A service principal's identity is its service id, so the observed row
-	// must be that same service account rather than another enabled service.
-	if observedID != string(actor) {
-		return store.Lock{}, fault.New(fault.Forbidden, "acting service row does not match the actor")
-	}
-	return store.Lock{
-		Table:         servicesTable,
-		IDs:           []string{observedID},
-		TenantWide:    tenantWide,
-		ExpectVersion: version,
-		Expect:        map[string]any{serviceStateColumn: serviceEnabledState},
-	}, nil
-}
-
-// readAuthorityRow reads the service-account row that currently grants a
-// service actor. A service principal's identity is its service id, so the row
-// is read by that id rather than scanned. A project-scoped mutation reads its
-// own project row first and reads the tenant-wide row only when the project row
-// is absent, so a tenant-wide-only service is resolved without widening the
-// project scope. The boolean reports that the observed row is tenant-wide
-// (project_id IS NULL).
-func (manager *Manager) readAuthorityRow(ctx context.Context, scope tenancy.Scope, table string, actor id.PrincipalID) (store.Row, bool, error) {
-	row, err := manager.executor.Read(ctx, scope, table, string(actor))
-	if err == nil {
-		return row, rowTenantWide(row), nil
-	}
-	if !isNotFound(err) || !scope.ProjectScoped() {
-		return store.Row{}, false, err
-	}
-	tenant := tenancy.Scope{TenantID: scope.TenantID}
-	row, err = manager.executor.Read(ctx, tenant, table, string(actor))
-	if err != nil {
-		return store.Row{}, false, err
-	}
-	return row, true, nil
-}
-
-// rowTenantWide reports whether the observed row is the NULL-project row. The
-// fallback read is always tenant-wide, and a tenant-scoped direct read is too,
-// so the lock is pinned with TenantWide in both cases.
-func rowTenantWide(row store.Row) bool {
-	value, present := row.Values["project_id"]
-	if !present || value == nil {
-		return present
-	}
-	text, ok := value.(string)
-	return ok && text == ""
-}
-
-// rowAllowsOperation re-evaluates the registry's declared service role set
-// against the service-account row read at the commit boundary. Service grants
-// are never unioned with human grants: a service cannot use a human-only role.
-func rowAllowsOperation(values map[string]any, operation string) error {
-	registered, ok := authorize.LookupOperation(authorize.OperationName(operation))
-	if !ok {
-		return fault.New(fault.InternalFailure, "secret operation is not registered")
-	}
-	roles, err := rowRoles(values[rowRolesColumn])
-	if err != nil {
-		return err
-	}
-	if registered.Requires.AllowsRoles(true, roles) {
-		return nil
-	}
-	return fault.New(fault.Forbidden, "acting principal's current roles do not grant the secret operation")
-}
-
-// rowIdentity returns the real identity of the authority row that was
-// observed. The lock targets this value, so the guard never guesses that a
-// membership or service row id equals the actor id.
-func rowIdentity(row store.Row) (string, error) {
-	value, ok := row.Values[rowIDColumn].(string)
-	if !ok || value == "" {
-		return "", fault.New(fault.InternalFailure, "authority row has no usable identity")
-	}
-	return value, nil
-}
-
-// rowVersion normalizes the integer shapes an adapter may return for an
-// authority row's optimistic version column.
-func rowVersion(values map[string]any) (uint64, bool) {
-	return membershipRowVersion(values[rowVersionColumn])
-}
-
-// rowRoles decodes the adapter's jsonb roles column into the declared role
-// vocabulary. A malformed or unknown role fails closed.
-func rowRoles(value any) ([]tenancy.Role, error) {
-	switch stored := value.(type) {
-	case []byte:
-		var names []string
-		if err := json.Unmarshal(stored, &names); err != nil {
-			return nil, fault.Wrap(fault.InternalFailure, "membership roles could not be decoded", err)
-		}
-		return parseMembershipRoles(names)
-	case []string:
-		return parseMembershipRoles(stored)
-	case []any:
-		names := make([]string, 0, len(stored))
-		for _, item := range stored {
-			name, ok := item.(string)
-			if !ok {
-				return nil, fault.New(fault.InternalFailure, "membership role is not a string")
-			}
-			names = append(names, name)
-		}
-		return parseMembershipRoles(names)
-	default:
-		return nil, fault.New(fault.InternalFailure, "membership row has no usable roles")
-	}
-}
-
-func parseMembershipRoles(names []string) ([]tenancy.Role, error) {
-	roles := make([]tenancy.Role, 0, len(names))
-	for _, name := range names {
-		role := tenancy.Role(name)
-		if !role.Valid() {
-			return nil, fault.New(fault.InternalFailure, "membership row carries an unknown role")
-		}
-		roles = append(roles, role)
-	}
-	return roles, nil
-}
-
-// membershipRowVersion normalizes the integer shapes an adapter may return for
-// a membership version column.
-func membershipRowVersion(value any) (uint64, bool) {
-	switch number := value.(type) {
-	case int64:
-		if number <= 0 {
-			return 0, false
-		}
-		return uint64(number), true
-	case uint64:
-		return number, number > 0
-	case int:
-		if number <= 0 {
-			return 0, false
-		}
-		return uint64(number), true
-	case uint32:
-		return uint64(number), number > 0
-	case float64:
-		if number <= 0 || number != float64(uint64(number)) {
-			return 0, false
-		}
-		return uint64(number), true
-	default:
-		return 0, false
-	}
+	return store.Unit{Locks: guards, Receipt: &record, Audit: []event.Audit{audit}, Events: []event.Envelope{envelope}}, nil
 }
 
 // secretRowValues renders the caller-owned durable row columns for one sealed

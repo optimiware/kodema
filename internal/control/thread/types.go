@@ -200,13 +200,8 @@ type StartResult struct {
 	Replayed            bool           `json:"replayed"`
 }
 
-// RestartResult is the committed restart result.
-type RestartResult struct {
-	ExecutionID         id.ExecutionID `json:"execution_id"`
-	SupersededExecution id.ExecutionID `json:"superseded_execution,omitempty"`
-	LifecycleVersion    uint64         `json:"lifecycle_version"`
-	Replayed            bool           `json:"replayed"`
-}
+// Restart uses the same receipt as start, including any superseded writer.
+type RestartResult = StartResult
 
 // AskUnit is the complete atomic conversation-handoff commit unit. It appends
 // the question, marks the task waiting, cancels the nonterminal execution,

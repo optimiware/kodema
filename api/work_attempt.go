@@ -29,6 +29,22 @@ type VerifiedWorkPush struct {
 	CheckoutCommit           string      `json:"checkout_commit" schema:"oid"`
 }
 
+// ExpectedTip is the old value for a managed write. After a ref rotation,
+// the checkout still has a commit but the new ref must not exist.
+func (p CodingPin) ExpectedTip() string {
+	if p.WorkRefUnborn {
+		return ""
+	}
+	return p.WorkCommit
+}
+
+func (p CodingPin) WorkLease(attempt WorkAttempt) VerifiedWorkPush {
+	return VerifiedWorkPush{
+		WorkAttempt: attempt, RepositoryBindingVersion: p.RepositoryBindingVersion,
+		WorkRevision: p.WorkRevision, OldTip: p.ExpectedTip(), CheckoutCommit: p.CheckoutCommit,
+	}
+}
+
 func (p *VerifiedWorkPush) UnmarshalJSON(data []byte) error {
 	type wire VerifiedWorkPush
 	return decodeContinuity(data, (*wire)(p), "work_revision", "old_tip")

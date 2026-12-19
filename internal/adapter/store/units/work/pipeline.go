@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/optimiware/kodema/internal/adapter/store/units/authrow"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/service"
@@ -14,6 +15,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/trigger"
 	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/id"
 )
 
 // Change commits one complete pipeline-management unit. The receipt is consulted
@@ -144,7 +146,7 @@ func (adapter *Pipelines) Change(ctx context.Context, unit pipeline.ChangeUnit) 
 			return pipeline.ChangeResult{}, err
 		}
 		if !replaying {
-			pushLocks, err := pushServiceLocks(ctx, adapter.executor, adapter.scanner, unit.Owner, unit.PushTriggers)
+			pushLocks, err := pushServiceLocks(ctx, adapter.executor, unit.Owner, unit.PushTriggers)
 			if err != nil {
 				// A concurrent identical retry may have committed between the
 				// pre-flight lookup and the service read, after which the
@@ -193,11 +195,9 @@ func (adapter *Pipelines) Change(ctx context.Context, unit pipeline.ChangeUnit) 
 func pushServiceLocks(
 	ctx context.Context,
 	executor store.Executor,
-	scanner store.Scanner,
 	scope tenancy.Scope,
 	triggers []pipeline.PushTrigger,
 ) ([]store.Lock, error) {
-	resolver := authorityResolver{executor: executor, scanner: scanner}
 	seen := make(map[service.ServiceID]struct{}, len(triggers))
 	locks := make([]store.Lock, 0, len(triggers))
 	for _, trigger := range triggers {
@@ -211,34 +211,20 @@ func pushServiceLocks(
 			continue
 		}
 		seen[trigger.Service] = struct{}{}
-		row, found, tenantWide, err := resolver.readNullableScope(ctx, scope, "services", string(trigger.Service))
+		svc, pins, err := authrow.Service(ctx, executor, scope, id.PrincipalID(trigger.Service))
 		if err != nil {
 			return nil, err
 		}
-		if !found {
+		if svc.Kind == "" {
 			return nil, fault.New(fault.InvalidInput, fmt.Sprintf("on.push service %q does not exist in scope", trigger.Service))
 		}
-		if textValue(row, "state") != serviceStateEnabled {
+		if !svc.Enabled {
 			return nil, fault.New(fault.InvalidInput, fmt.Sprintf("on.push service %q is disabled; enable it before binding an on.push trigger", trigger.Service))
 		}
-		roles, err := decodeAuthorityRoles(bytesValue(row, "roles"))
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Contains(tenancy.AssignableServiceRoles(roles), tenancy.RoleEngineer) {
+		if !slices.Contains(svc.Roles, tenancy.RoleEngineer) {
 			return nil, fault.New(fault.InvalidInput, fmt.Sprintf("on.push service %q does not hold the %q role required to start executions on push", trigger.Service, tenancy.RoleEngineer))
 		}
-		version := versionValue(row, "version")
-		if version == 0 {
-			return nil, fault.New(fault.InternalFailure, fmt.Sprintf("on.push service %q has no version", trigger.Service))
-		}
-		locks = append(locks, store.Lock{
-			Table:         "services",
-			IDs:           []string{string(trigger.Service)},
-			ExpectVersion: version,
-			Expect:        map[string]any{"state": serviceStateEnabled},
-			TenantWide:    tenantWide,
-		})
+		locks = append(locks, pins...)
 	}
 	return locks, nil
 }

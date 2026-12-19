@@ -58,20 +58,7 @@ type ProcessorConfig struct {
 // selection/start commit units. Each pass queries the durable pending set.
 // A retry resumes from the persisted first selection and its receipt.
 type Processor struct {
-	events         EventReader
-	candidates     CandidateReader
-	selections     SelectionReader
-	selectPort     SelectPort
-	topics         TopicThreadPort
-	admission      AdmissionPort
-	startPort      StartPort
-	completion     CompletionPort
-	clock          Clock
-	ids            IDSource
-	batchSize      int
-	defaultTimeout time.Duration
-	idle           func(context.Context) error
-
+	config ProcessorConfig
 	// startMu orders execution-id allocation with the idempotent start commit.
 	// Two concurrent passes may select and admit at the same time, but only one
 	// can allocate the first execution identity before its start is persisted.
@@ -104,33 +91,16 @@ func NewProcessor(config ProcessorConfig) (*Processor, error) {
 	case config.DefaultTimeout <= 0:
 		return nil, fault.New(fault.InternalFailure, "trigger processor requires a positive default action timeout")
 	}
-	batchSize := config.BatchSize
-	if batchSize <= 0 {
-		batchSize = defaultBatchSize
+	if config.BatchSize <= 0 {
+		config.BatchSize = defaultBatchSize
 	}
-	topics := config.Topics
-	if topics == nil {
-		if discovered, ok := config.Select.(TopicThreadPort); ok {
-			topics = discovered
-		} else if discovered, ok := config.Selections.(TopicThreadPort); ok {
-			topics = discovered
-		}
+	if config.Topics == nil {
+		config.Topics, _ = config.Select.(TopicThreadPort)
 	}
-	return &Processor{
-		events:         config.Events,
-		candidates:     config.Candidates,
-		selections:     config.Selections,
-		selectPort:     config.Select,
-		topics:         topics,
-		admission:      config.Admission,
-		startPort:      config.Start,
-		completion:     config.Completion,
-		clock:          config.Clock,
-		ids:            config.IDs,
-		batchSize:      batchSize,
-		defaultTimeout: config.DefaultTimeout,
-		idle:           config.Idle,
-	}, nil
+	if config.Topics == nil {
+		config.Topics, _ = config.Selections.(TopicThreadPort)
+	}
+	return &Processor{config: config}, nil
 }
 
 // Run processes committed events until the context is canceled. A pass with
@@ -148,10 +118,10 @@ func (processor *Processor) Run(ctx context.Context) error {
 		if result.More && len(result.Deferred) == 0 {
 			continue
 		}
-		if processor.idle == nil {
+		if processor.config.Idle == nil {
 			return nil
 		}
-		if err := processor.idle(ctx); err != nil {
+		if err := processor.config.Idle(ctx); err != nil {
 			return err
 		}
 	}
@@ -174,11 +144,11 @@ type lane struct {
 // Process runs one bounded pass. Only an unfinished selection's own lane
 // must wait. Independent selections and later unrelated events can proceed.
 func (processor *Processor) Process(ctx context.Context) (ProcessResult, error) {
-	rows, err := processor.events.Pending(ctx, 0, processor.batchSize)
+	rows, err := processor.config.Events.Pending(ctx, 0, processor.config.BatchSize)
 	if err != nil {
 		return ProcessResult{}, err
 	}
-	queue, _ := processor.events.(WorkQueue)
+	queue, _ := processor.config.Events.(WorkQueue)
 	if queue == nil {
 		return processor.processRows(ctx, rows, nil)
 	}
@@ -213,7 +183,7 @@ func (processor *Processor) Process(ctx context.Context) (ProcessResult, error) 
 		})
 	}
 	wg.Wait()
-	result.More = len(rows) >= processor.batchSize
+	result.More = len(rows) >= processor.config.BatchSize
 	return result, firstErr
 }
 
@@ -239,7 +209,7 @@ func (processor *Processor) processRows(ctx context.Context, rows []event.Pendin
 			}
 			continue
 		}
-		if err := processor.completion.Complete(ctx, CompletionUnit{
+		if err := processor.config.Completion.Complete(ctx, CompletionUnit{
 			Owner:    row.Event.Scope,
 			Sequence: row.Sequence,
 			EventID:  row.Event.ID,
@@ -248,7 +218,7 @@ func (processor *Processor) processRows(ctx context.Context, rows []event.Pendin
 		}
 		result.Completed = append(result.Completed, row.Sequence)
 	}
-	if len(result.Deferred) == 0 && len(rows) >= processor.batchSize {
+	if len(result.Deferred) == 0 && len(rows) >= processor.config.BatchSize {
 		result.More = true
 	}
 	return result, nil
@@ -275,7 +245,7 @@ func (processor *Processor) processEvent(ctx context.Context, row event.PendingE
 	if blocked[key] {
 		return eventOutcome{deferred: true}, nil
 	}
-	candidates, err := processor.candidates.Candidates(ctx, envelope.Scope)
+	candidates, err := processor.config.Candidates.Candidates(ctx, envelope.Scope)
 	if err != nil {
 		blocked[key] = true
 		return eventOutcome{deferred: true}, nil
@@ -321,7 +291,7 @@ func (processor *Processor) processEvent(ctx context.Context, row event.PendingE
 	// again. List every persisted selection of the event that still has no
 	// durable result and permanently refuse the ones no current candidate
 	// covers; the event cannot complete while any of them is unfinished.
-	unfinished, err := processor.selections.Unfinished(ctx, envelope.Scope, envelope.ID)
+	unfinished, err := processor.config.Selections.Unfinished(ctx, envelope.Scope, envelope.ID)
 	if err != nil {
 		outcome.deferred = true
 		blocked[key] = true
@@ -348,7 +318,7 @@ func (processor *Processor) processEvent(ctx context.Context, row event.PendingE
 // definition, binding or service is used. Only a candidate with no persisted
 // selection is matched against the current configuration.
 func (processor *Processor) processCandidate(ctx context.Context, envelope event.Envelope, report Report, candidate Candidate, outcome *eventOutcome) (bool, error) {
-	stored, found, err := processor.selections.Lookup(ctx, envelope.Scope, candidate.Definition.ID, envelope.ID)
+	stored, found, err := processor.config.Selections.Lookup(ctx, envelope.Scope, candidate.Definition.ID, envelope.ID)
 	if err != nil {
 		return true, nil
 	}
@@ -371,9 +341,9 @@ func (processor *Processor) processCandidate(ctx context.Context, envelope event
 	}); topicErr == nil {
 		topicKind = topic.Kind
 		topicKey = topic.Key
-		if ShouldOpenVisibleTopicThread(topic, true, false) && processor.topics != nil {
+		if ShouldOpenVisibleTopicThread(topic, true, false) && processor.config.Topics != nil {
 			title := topicThreadTitle(candidate.Definition.Name, report.Ref)
-			tid, _, topicThreadErr := processor.topics.FindOrOpenTopicThread(
+			tid, _, topicThreadErr := processor.config.Topics.FindOrOpenTopicThread(
 				ctx,
 				envelope.Scope,
 				topic,
@@ -399,7 +369,7 @@ func (processor *Processor) processCandidate(ctx context.Context, envelope event
 	if err != nil {
 		return true, nil
 	}
-	selected, err := processor.selectPort.Select(ctx, unit)
+	selected, err := processor.config.Select.Select(ctx, unit)
 	if err != nil {
 		// Select never commits a refusal. A permanent selection fault is
 		// recorded and published exactly once through the shared start commit,
@@ -473,7 +443,7 @@ func (processor *Processor) start(ctx context.Context, envelope event.Envelope, 
 	// The request carries both the identity and the persisted exact bytes: the
 	// admission port must treat the supplied YAML as authoritative and never
 	// re-read a definition that may have been edited since the first selection.
-	admitted, err := processor.admission.Admit(ctx, pipeline.AdmitRequest{
+	admitted, err := processor.config.Admission.Admit(ctx, pipeline.AdmitRequest{
 		Scope: envelope.Scope,
 		Actor: authorize.Principal{
 			ID:      id.PrincipalID(selection.ServiceID),
@@ -495,7 +465,7 @@ func (processor *Processor) start(ctx context.Context, envelope event.Envelope, 
 		// explicit timeout. Admission refuses an out-of-range fallback, so a
 		// misconfigured processor fails closed instead of queuing a zero
 		// deadline.
-		DefaultTimeout: processor.defaultTimeout,
+		DefaultTimeout: processor.config.DefaultTimeout,
 	})
 	if err != nil {
 		if reason, permanent := permanentRefusalReason(err); permanent {
@@ -512,7 +482,7 @@ func (processor *Processor) start(ctx context.Context, envelope event.Envelope, 
 	// durable result applies nothing, returns the original execution and never
 	// consumes a fresh identity. A read failure falls through to the start
 	// commit, whose receipt compare-and-set remains the durable guard.
-	if stored, found, err := processor.selections.Lookup(ctx, envelope.Scope, selection.PipelineID, selection.EventID); err == nil && found {
+	if stored, found, err := processor.config.Selections.Lookup(ctx, envelope.Scope, selection.PipelineID, selection.EventID); err == nil && found {
 		switch {
 		case stored.Status == StatusRefused:
 			outcome.refused = append(outcome.refused, envelope.ID)
@@ -522,7 +492,7 @@ func (processor *Processor) start(ctx context.Context, envelope event.Envelope, 
 			return false, nil
 		}
 	}
-	executionID, err := processor.ids.NewExecutionID()
+	executionID, err := processor.config.IDs.NewExecutionID()
 	if err != nil {
 		return true, nil
 	}
@@ -530,7 +500,7 @@ func (processor *Processor) start(ctx context.Context, envelope event.Envelope, 
 	if err != nil {
 		return true, nil
 	}
-	started, err := processor.startPort.Start(ctx, unit)
+	started, err := processor.config.Start.Start(ctx, unit)
 	if err != nil {
 		return true, nil
 	}
@@ -554,7 +524,7 @@ func (processor *Processor) refuse(ctx context.Context, envelope event.Envelope,
 	if err != nil {
 		return true, nil
 	}
-	started, err := processor.startPort.Start(ctx, unit)
+	started, err := processor.config.Start.Start(ctx, unit)
 	if err != nil {
 		return true, nil
 	}
@@ -594,31 +564,14 @@ func (processor *Processor) newSelection(envelope event.Envelope, report Report,
 		Inputs:           selectionInputs(keys, report),
 		EventContentHash: fingerprint,
 	}
-	receiptID, err := processor.ids.NewReceiptID()
-	if err != nil {
-		return SelectUnit{}, Selection{}, receipt.Record{}, err
-	}
-	auditID, err := processor.ids.NewEventID()
-	if err != nil {
-		return SelectUnit{}, Selection{}, receipt.Record{}, err
-	}
-	now := processor.clock.Now()
+	// Freeze the first selection with an incomplete receipt. Start will
+	// complete this exact key and content hash after external admission.
 	principal := id.PrincipalID(selection.ServiceID)
-	// The select unit's declared receipt mode is ReceiptInsert: the adapter
-	// inserts this common receipt incomplete (completed_at NULL, no result).
-	// The shared start completes the exact same key and content hash under
-	// ReceiptComplete, so one (pipeline, event) pair never inserts two receipts.
-	record := receipt.Record{
-		ID: receiptID,
-		Key: receipt.Key{
-			TenantID:    envelope.Scope.TenantID,
-			ProjectID:   envelope.Scope.ProjectID,
-			PrincipalID: principal,
-			Operation:   string(startOperation),
-			CallerKey:   string(selection.PipelineID) + "/" + string(selection.EventID),
-		},
-		ContentHash: contentHash(fingerprint),
-		At:          now,
+	key := string(selection.PipelineID) + "/" + string(selection.EventID)
+	record, audit, err := event.HashedCommandRecords(processor.config.IDs, envelope.Scope, principal, string(startOperation),
+		key, contentHash(fingerprint), processor.config.Clock.Now(), nil)
+	if err != nil {
+		return SelectUnit{}, Selection{}, receipt.Record{}, err
 	}
 	unit := SelectUnit{
 		Owner:                   envelope.Scope,
@@ -628,14 +581,8 @@ func (processor *Processor) newSelection(envelope event.Envelope, report Report,
 		ExpectedBindingVersion:  candidate.Binding.Version,
 		Selection:               selection,
 		Receipt:                 record,
-		Audit: []event.Audit{{
-			ID:        auditID,
-			Scope:     envelope.Scope,
-			Actor:     principal,
-			Operation: string(startOperation),
-			At:        now,
-		}},
-		Authority: authorityReads(envelope.Scope, principal, candidate),
+		Audit:                   []event.Audit{audit},
+		Authority:               authorityReads(envelope.Scope, principal, candidate),
 	}
 	return unit, selection, record, nil
 }
@@ -643,15 +590,15 @@ func (processor *Processor) newSelection(envelope event.Envelope, report Report,
 // startUnit builds the complete shared-start commit unit with the current
 // automatic-service authority reads.
 func (processor *Processor) startUnit(envelope event.Envelope, candidate Candidate, selection Selection, record receipt.Record, admitted pipeline.AdmissionResult, status Status, executionID id.ExecutionID, reason RefusalReason) (StartUnit, error) {
-	auditID, err := processor.ids.NewEventID()
+	auditID, err := processor.config.IDs.NewEventID()
 	if err != nil {
 		return StartUnit{}, err
 	}
-	eventID, err := processor.ids.NewEventID()
+	eventID, err := processor.config.IDs.NewEventID()
 	if err != nil {
 		return StartUnit{}, err
 	}
-	now := processor.clock.Now()
+	now := processor.config.Clock.Now()
 	principal := id.PrincipalID(selection.ServiceID)
 	unitEvent, err := startEvent(eventID, envelope, selection, candidate, status, executionID, reason, principal, now)
 	if err != nil {

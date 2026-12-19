@@ -18,10 +18,7 @@ import (
 
 // SecretResolver authorizes and resolves declared names at activation.
 type SecretResolver struct {
-	installationID string
-	policy         NamePolicy
-	lookup         NameLookup
-	cipher         EnvelopeCipher
+	config ResolverConfig
 }
 
 // NewResolver validates the activation-resolution boundaries. A missing port or
@@ -37,12 +34,7 @@ func NewResolver(config ResolverConfig) (*SecretResolver, error) {
 	case config.Cipher == nil:
 		return nil, fault.New(fault.InvalidInput, "secret resolver requires an envelope cipher")
 	}
-	return &SecretResolver{
-		installationID: config.InstallationID,
-		policy:         config.Policy,
-		lookup:         config.Lookup,
-		cipher:         config.Cipher,
-	}, nil
+	return &SecretResolver{config: config}, nil
 }
 
 // Resolve authorizes and resolves every declared name in request order. It
@@ -53,7 +45,7 @@ func (resolver *SecretResolver) Resolve(ctx context.Context, request ResolveRequ
 	}
 	resolved := make([]Resolved, 0, len(request.Names))
 	for _, name := range request.Names {
-		if err := resolver.policy.Check(ctx, request.Scope, name); err != nil {
+		if err := resolver.config.Policy.Check(ctx, request.Scope, name); err != nil {
 			return nil, err
 		}
 		stored, foundScope, err := resolver.lookupName(ctx, request.Scope, name)
@@ -64,7 +56,7 @@ func (resolver *SecretResolver) Resolve(ctx context.Context, request ResolveRequ
 			return nil, err
 		}
 		associated := AssociatedData{
-			InstallationID: resolver.installationID,
+			InstallationID: resolver.config.InstallationID,
 			TenantID:       foundScope.TenantID,
 			ProjectID:      foundScope.ProjectID,
 			SecretID:       stored.Metadata.ID,
@@ -77,7 +69,7 @@ func (resolver *SecretResolver) Resolve(ctx context.Context, request ResolveRequ
 		if err := stored.Envelope.ValidateFor(associated); err != nil {
 			return nil, err
 		}
-		plaintext, err := resolver.cipher.Open(ctx, associated, stored.Envelope)
+		plaintext, err := resolver.config.Cipher.Open(ctx, associated, stored.Envelope)
 		if err != nil {
 			return nil, err
 		}
@@ -98,7 +90,7 @@ func (resolver *SecretResolver) Resolve(ctx context.Context, request ResolveRequ
 // other failure is returned without a fallback read.
 func (resolver *SecretResolver) lookupName(ctx context.Context, scope tenancy.Scope, name id.SecretName) (Stored, tenancy.Scope, error) {
 	if scope.ProjectScoped() {
-		stored, err := resolver.lookup.Lookup(ctx, scope, name)
+		stored, err := resolver.config.Lookup.Lookup(ctx, scope, name)
 		if err == nil {
 			return stored, scope, nil
 		}
@@ -106,13 +98,13 @@ func (resolver *SecretResolver) lookupName(ctx context.Context, scope tenancy.Sc
 			return Stored{}, tenancy.Scope{}, err
 		}
 		tenant := tenancy.Scope{TenantID: scope.TenantID}
-		stored, err = resolver.lookup.Lookup(ctx, tenant, name)
+		stored, err = resolver.config.Lookup.Lookup(ctx, tenant, name)
 		if err != nil {
 			return Stored{}, tenancy.Scope{}, err
 		}
 		return stored, tenant, nil
 	}
-	stored, err := resolver.lookup.Lookup(ctx, scope, name)
+	stored, err := resolver.config.Lookup.Lookup(ctx, scope, name)
 	if err != nil {
 		return Stored{}, tenancy.Scope{}, err
 	}

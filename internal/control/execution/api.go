@@ -226,12 +226,5 @@ type Config struct {
 // Service builds complete execution-operation commit units and performs
 // scoped reads. It owns no scheduler and no second state machine.
 type Service struct {
-	clock       Clock
-	ids         IDSource
-	authorizer  authorize.Authorizer
-	authority   authorize.AuthorityReader
-	reader      Reader
-	state       StateReader
-	transitions TransitionPort
-	starts      StartPort
+	config Config
 }

@@ -358,10 +358,6 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 		return unsupportedErr
 	}
 
-	// Legacy turns alone may need a first-claim patch. Bound coding turns
-	// already have a complete server admission, including at revision zero.
-	claimPinned := a.resolvePinnedContextForFirstClaim(turnCtx, scanned.TurnID)
-
 	// 3. Claim the turn with a worker-generated 32-byte claim_nonce and a
 	// deterministic idempotency key derived from it so a lost HTTP response can
 	// safely retry turn.claim without fencing or incrementing attempt.
@@ -369,7 +365,7 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 	if err != nil {
 		return err
 	}
-	claimed, err := a.claimDisposableTurnWithRetry(turnCtx, scanned.TurnID, claimNonce, claimPinned)
+	claimed, err := a.claimDisposableTurnWithRetry(turnCtx, scanned.TurnID, claimNonce)
 	if err != nil {
 		if isTurnFencedError(err) {
 			return nil
@@ -842,12 +838,10 @@ func (a *Adapter) executeDisposableTurn(turnCtx context.Context, active *activeT
 func (a *Adapter) claimDisposableTurnWithRetry(
 	ctx context.Context,
 	turnID, claimNonce string,
-	pinned *api.TurnPinnedContext,
 ) (api.TurnClaimResult, error) {
 	req := api.TurnClaimRequest{
-		TurnID:        turnID,
-		ClaimNonce:    claimNonce,
-		PinnedContext: pinned,
+		TurnID:     turnID,
+		ClaimNonce: claimNonce,
 	}
 	idemKey := claimIdempotencyKey(turnID, claimNonce)
 	var lastErr error
@@ -877,54 +871,6 @@ func (a *Adapter) claimDisposableTurnWithRetry(
 	return api.TurnClaimResult{}, lastErr
 }
 
-func (a *Adapter) resolvePinnedContextForFirstClaim(ctx context.Context, turnID string) *api.TurnPinnedContext {
-	roMgr, ok := a.worktrees.(ReadOnlyWorktreeManager)
-	if !ok || roMgr == nil {
-		return nil
-	}
-	raw, err := servicekit.InvokePublicOperation(ctx, a.handler, OperationTurnRead, api.TurnReadRequest{
-		TurnID: turnID,
-	}, nil, "")
-	if err != nil {
-		return nil
-	}
-	readRes, ok := raw.(api.TurnReadResult)
-	if !ok || readRes.Turn.Attempt != 0 || readRes.Turn.PinnedContext == nil {
-		return nil
-	}
-	pinned := *readRes.Turn.PinnedContext
-	if pinned.CodingRevision != nil {
-		return nil
-	}
-	repo := strings.TrimSpace(pinned.Repository)
-	if repo == "" || strings.TrimSpace(pinned.WorkCommit) != "" {
-		return nil
-	}
-	sha, err := resolveReadOnlyWorkCommit(ctx, roMgr, repo, pinned.WorkRef)
-	if err != nil || sha == "" {
-		return nil
-	}
-	pinned.WorkCommit = sha
-	return &pinned
-}
-
-func resolveReadOnlyWorkCommit(ctx context.Context, roMgr ReadOnlyWorktreeManager, repo, workRef string) (string, error) {
-	ref := strings.TrimSpace(workRef)
-	if ref == "" {
-		ref = DefaultBaseRef
-	}
-	sha, err := roMgr.ResolveRef(ctx, repo, ref)
-	if err == nil && sha != "" {
-		return sha, nil
-	}
-	if ref != DefaultBaseRef && errors.Is(err, ErrBaseRefUnborn) {
-		if fallbackSHA, fbErr := roMgr.ResolveRef(ctx, repo, DefaultBaseRef); fbErr == nil && fallbackSHA != "" {
-			return fallbackSHA, nil
-		}
-	}
-	return "", err
-}
-
 func (a *Adapter) prepareDisposableReadOnlyWorkspace(
 	ctx context.Context,
 	turnView api.TurnView,
@@ -936,7 +882,7 @@ func (a *Adapter) prepareDisposableReadOnlyWorkspace(
 		}
 	}
 
-	var repo, workRef, pinnedCommit string
+	var repo, pinnedCommit string
 	if turnView.PinnedContext != nil {
 		if pin := turnView.PinnedContext.Pin(); pin != nil {
 			if DriverReadOnlyPolicy(a.driver.Name()) != ReadOnlyPolicyConfinedTools {
@@ -963,25 +909,19 @@ func (a *Adapter) prepareDisposableReadOnlyWorkspace(
 			return ws, ws.Dir(), cleanup, nil
 		}
 		repo = strings.TrimSpace(turnView.PinnedContext.Repository)
-		workRef = strings.TrimSpace(turnView.PinnedContext.WorkRef)
 		pinnedCommit = strings.TrimSpace(turnView.PinnedContext.WorkCommit)
 	}
 
 	var roWS *ReadOnlyWorkspace
 	var roWorkdir string
 	if repo != "" {
+		if !isValidCommitSHA(pinnedCommit) {
+			return nil, "", cleanup, fmt.Errorf("%w: missing admitted checkout; resubmit the turn", ErrNonTransientTurn)
+		}
 		if roMgr, ok := a.worktrees.(ReadOnlyWorktreeManager); ok && roMgr != nil {
-			commitToPin := pinnedCommit
-			if commitToPin == "" {
-				resolved, err := resolveReadOnlyWorkCommit(ctx, roMgr, repo, workRef)
-				if err != nil {
-					return nil, "", cleanup, fmt.Errorf("resolve read-only commit for %s: %w", repo, err)
-				}
-				commitToPin = resolved
-			}
-			checkout, err := roMgr.PrepareReadOnly(ctx, repo, commitToPin, turnView.TurnID)
+			checkout, err := roMgr.PrepareReadOnly(ctx, repo, pinnedCommit, turnView.TurnID)
 			if err != nil {
-				return nil, "", cleanup, fmt.Errorf("prepare pinned read-only checkout for %s@%s: %w", repo, commitToPin, err)
+				return nil, "", cleanup, fmt.Errorf("prepare pinned read-only checkout for %s@%s: %w", repo, pinnedCommit, err)
 			}
 			if checkout.Cleanup != nil {
 				cleanups = append(cleanups, func() { _ = checkout.Cleanup() })

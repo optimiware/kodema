@@ -40,6 +40,8 @@ type GitObservationRequest struct {
 	CheckoutCommit    string   `json:"checkout_commit,omitempty"`
 	RequireDescendant bool     `json:"require_descendant,omitempty"`
 	FenceReceives     bool     `json:"fence_receives,omitempty"`
+	// Explore only retains the selected branch tip. It reserves no writer.
+	Explore bool `json:"explore,omitempty"`
 	// Repair requires human write access on both refs. With FenceReceives
 	// the worker must also confirm RecoveryRef is absent and creatable.
 	Repair      bool   `json:"repair,omitempty"`
@@ -60,7 +62,7 @@ func (r GitObservationRequest) Valid() bool {
 		return false
 	}
 	if !r.GitRepository.Valid() || !validGuardID(r.GuardID) || !r.Actor.valid() || r.Roles == nil ||
-		!validWorkRef(r.Ref) || r.TargetRef != "" && !validTargetRef(r.TargetRef) {
+		!r.Explore && !validWorkRef(r.Ref) || r.TargetRef != "" && !validTargetRef(r.TargetRef) {
 		return false
 	}
 	if r.Actor.Kind == "human" && len(r.Roles) == 0 || r.Actor.Kind == "execution" && len(r.Roles) != 0 {
@@ -70,6 +72,11 @@ func (r GitObservationRequest) Valid() bool {
 		if !validHumanRole(role) || role == "admin" && r.Actor.Kind != "human" {
 			return false
 		}
+	}
+	if r.Explore {
+		return r.Actor.Kind == "human" && (validTargetRef(r.Ref) || validWorkRef(r.Ref)) &&
+			r.BaseCommit == "" && r.CheckoutCommit == "" && r.TargetRef == "" &&
+			!r.RequireDescendant && !r.FenceReceives && !r.Repair && !r.AuthorizeOnly
 	}
 	if r.AuthorizeOnly {
 		return r.Repair && r.BaseCommit == "" && r.CheckoutCommit == ""
@@ -115,7 +122,7 @@ type GitObservationResult struct {
 func (r GitObservationResult) Matches(q GitObservationRequest) bool {
 	if !q.Valid() || q.AuthorizeOnly || r.AuthorizeOnly || r.GitRepository != q.GitRepository || r.GuardID != q.GuardID ||
 		r.Actor != q.Actor || r.Roles == nil || !slices.Equal(r.Roles, q.Roles) ||
-		r.Ref != q.Ref || r.TargetRef != q.TargetRef || r.CheckoutCommit != q.CheckoutCommit ||
+		r.Explore != q.Explore || r.Ref != q.Ref || r.TargetRef != q.TargetRef || r.CheckoutCommit != q.CheckoutCommit ||
 		r.BaseCommit != q.BaseCommit || r.FenceReceives != q.FenceReceives ||
 		r.Repair != q.Repair || r.RecoveryRef != q.RecoveryRef ||
 		r.RequireDescendant != q.RequireDescendant || !r.Retained ||

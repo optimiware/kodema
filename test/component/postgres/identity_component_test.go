@@ -212,7 +212,7 @@ func testSharedEnforcerRace(t *testing.T, withGit bool) {
 			// Exercise the combined lock set. Taking a stronger worker lock
 			// here would deadlock the same registration as a stale selection.
 			live := &observedGit{db: db, scope: scope, serviceID: serviceForScope(scope)}
-			reader := readers.CodingGit{DB: db, Scanner: db, Principals: adapter, Live: live, Now: live.Now}
+			reader := readers.CodingGit{DB: db, Scanner: db, Live: live, Now: live.Now}
 			selected <- reader.WithObservation(ctx, observation.Request{
 				Scope: scope, ThreadID: "new-thread", Actor: humanAdmin(scope, "principal-1"),
 				First: &observation.FirstBinding{Binding: result.Binding, TargetRef: result.TargetRef},

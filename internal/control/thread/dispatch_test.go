@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/optimiware/kodema/internal/control/tenancy"
-	"github.com/optimiware/kodema/internal/control/thread"
 )
 
 // TestDispatchRequiresPredecessorStopEvidence proves a queued execution is
@@ -27,13 +26,10 @@ func TestDispatchRequiresPredecessorStopEvidence(t *testing.T) {
 		requireNoDispatch(t, unit.PostCommit)
 	})
 
-	t.Run("reply retry with unknown predecessor", func(t *testing.T) {
+	t.Run("reply with unknown predecessor", func(t *testing.T) {
 		env := newTestEnv(t)
 		actor := humanActor(reviewerPrincipal, tenancy.RoleReviewer)
-		env.reader.put(baseTask())
-		env.ports.setReply(func(unit thread.ReplyUnit) (thread.ReplyResult, error) {
-			return thread.ReplyResult{ExecutionID: "execution-original", LifecycleVersion: 5, QuestionVersion: 2, Replayed: true}, nil
-		})
+		env.reader.put(waitingTask(t))
 
 		_, err := env.service.Reply(t.Context(), replyCommand(actor, 4, questionID, 1, "Answer"))
 		requireNoError(t, err, "Reply retry")

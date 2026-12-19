@@ -315,7 +315,7 @@ func (executor *fakeExecutor) Execute(_ context.Context, scope tenancy.Scope, un
 // Query mirrors the neutral scanner's membership read for the basic manager
 // tests: one synthetic current membership row per acting principal. The
 // identity-shaped row proofs live in manager_membership_scan_test.go.
-func (executor *fakeExecutor) Query(_ context.Context, _ tenancy.Scope, query store.ScanQuery) (store.QueryPage, error) {
+func (executor *fakeExecutor) Query(_ context.Context, scope tenancy.Scope, query store.ScanQuery) (store.QueryPage, error) {
 	executor.mu.Lock()
 	defer executor.mu.Unlock()
 	if executor.readErr != nil {
@@ -331,10 +331,18 @@ func (executor *fakeExecutor) Query(_ context.Context, _ tenancy.Scope, query st
 	if principal == "" {
 		return store.QueryPage{}, nil
 	}
+	var project any
+	roles := []byte(`["admin"]`)
+	if scope.ProjectScoped() {
+		project = string(scope.ProjectID)
+		roles = []byte(`["engineer"]`)
+	}
 	return store.QueryPage{Rows: []store.Row{{Table: query.Table, Values: map[string]any{
-		"id":           "membership-" + principal,
+		"id":           "membership-" + principal + "-" + string(scope.ProjectID),
+		"tenant_id":    string(scope.TenantID),
+		"project_id":   project,
 		"principal_id": principal,
-		"roles":        []byte(`["engineer"]`),
+		"roles":        roles,
 		"version":      int64(1),
 	}}}}, nil
 }

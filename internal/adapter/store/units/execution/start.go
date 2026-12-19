@@ -12,7 +12,6 @@ import (
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/fault"
-	"github.com/optimiware/kodema/internal/id"
 )
 
 // Start applies one complete thread-free execution-start commit unit: the queued
@@ -26,24 +25,12 @@ func (s *Store) Start(ctx context.Context, unit execution.StartUnit) (execution.
 	if err != nil {
 		return execution.StartResult{}, err
 	}
-	if _, err := id.ParseExecutionID(string(unit.NewExecutionID)); err != nil {
-		return execution.StartResult{}, fault.Wrap(fault.InvalidInput, "start execution id is invalid", err)
-	}
-	actions, err := snapshotdoc.ActionRows(unit.NewExecutionID, unit.Actions)
+	admission := snapshotdoc.Admitted{PipelineID: unit.PipelineID, PipelineVersion: unit.ExpectedPipelineVersion,
+		Snapshot: unit.Snapshot, Actions: unit.Actions, StartedBy: unit.Initiator}
+	writes, err := admission.Queue(unit.NewExecutionID, unit.ExecutionPrincipal, unit.Snapshot.ThreadID, unit.At)
 	if err != nil {
 		return execution.StartResult{}, err
 	}
-	snapshot, err := snapshotdoc.Encode(snapshotdoc.Admitted{
-		PipelineID:      unit.PipelineID,
-		PipelineVersion: unit.ExpectedPipelineVersion,
-		Snapshot:        unit.Snapshot,
-		Actions:         unit.Actions,
-		StartedBy:       unit.Initiator,
-	})
-	if err != nil {
-		return execution.StartResult{}, err
-	}
-
 	result := execution.StartResult{
 		ExecutionID:      unit.NewExecutionID,
 		ExecutionVersion: 1,
@@ -52,33 +39,6 @@ func (s *Store) Start(ctx context.Context, unit execution.StartUnit) (execution.
 	record, err := resultReceipt(unit.Receipt, result)
 	if err != nil {
 		return execution.StartResult{}, err
-	}
-
-	digest := unit.Snapshot.YAMLSHA256
-	executionValues := map[string]any{
-		"pipeline_id":  nullableText(string(unit.PipelineID)),
-		"thread_id":    nullableText(string(unit.Snapshot.ThreadID)),
-		"principal_id": string(unit.ExecutionPrincipal),
-		"state":        "queued",
-		"version":      int64(1),
-		"yaml_sha256":  append([]byte(nil), digest[:]...),
-		"snapshot":     snapshot,
-		"workspace_id": string(snapshotdoc.DeriveWorkspaceID(unit.NewExecutionID)),
-		"created_at":   unit.At,
-	}
-	writes := []store.Write{{
-		Table:  tableExecutions,
-		ID:     string(unit.NewExecutionID),
-		Insert: true,
-		Values: executionValues,
-	}}
-	for _, action := range actions {
-		writes = append(writes, store.Write{
-			Table:  tableActions,
-			ID:     action.ID,
-			Insert: true,
-			Values: action.Values,
-		})
 	}
 
 	locks, err := s.authorityLocks(ctx, unit.Authority)

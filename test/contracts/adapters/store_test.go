@@ -8,6 +8,22 @@ import (
 	"github.com/optimiware/kodema/internal/control/store"
 )
 
+func TestSchemaProjectionCannotRelaxRevisionGuards(t *testing.T) {
+	for _, table := range store.SchemaDesign().Tables {
+		for i := range table.Columns {
+			table.Columns[i].Name = "other"
+		}
+	}
+	for _, tc := range []struct{ table, column string }{
+		{"threads", "work_revision"}, {"threads", "work_commit"}, {"projects", "coding_defaults_version"},
+	} {
+		write := store.Write{Table: tc.table, ID: "one", Insert: true, Values: map[string]any{tc.column: int64(2)}}
+		if err := store.ValidateWrite(write); err == nil {
+			t.Fatalf("schema copy changed protection for %s.%s", tc.table, tc.column)
+		}
+	}
+}
+
 // TestSchemaRequiredTables pins the relational record families S04 requires.
 // It checks the schema design, not the migration files.
 func TestSchemaRequiredTables(t *testing.T) {

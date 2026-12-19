@@ -43,3 +43,32 @@ const (
  AND (work_actor_kind = 'service' OR (work_actor_kind = 'execution' AND work_actor_id = work_execution_id))
  AND (summary_ref IS NULL OR summary_ref ~ '^kv:sha256:[0-9a-f]{64}$')))))) IS TRUE`
 )
+
+// Keep the guarded columns in declaration order. SchemaDesign appends copies
+// so callers cannot change the fields protected by ValidateWrite.
+var codingColumns = map[string][]Column{
+	"projects": {
+		column("coding_defaults_version", "bigint", false, "1"),
+		column("default_coding_pipeline_id", "text", true),
+		column("default_repository_resource_id", "text", true),
+		column("default_target_ref", "text", true),
+		column("default_agent_service_id", "text", true),
+	},
+	"threads": {
+		column("repository_binding_id", "text", true),
+		column("repository_binding_sha256", "bytea", true),
+		column("repository_binding_version", "bigint", true),
+		column("repository", "text", true),
+		column("target_ref", "text", true),
+		column("base_commit", "text", true),
+		column("work_ref_unborn", "boolean", true),
+		column("work_revision", "bigint", false, "0"),
+		column("work_commit", "text", true),
+		column("work_origin", "text", true),
+		column("work_actor_kind", "text", true),
+		column("work_actor_id", "text", true),
+		column("work_at", "timestamptz", true),
+		column("work_execution_id", "text", true),
+		column("work_action_name", "text", true),
+	},
+}

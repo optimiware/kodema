@@ -335,21 +335,6 @@ func (h *turnTestHandler) Invoke(_ context.Context, inv api.Invocation) (api.Res
 		if !ok {
 			return api.Result{}, &api.Error{Code: api.CodeNotFound, Message: "turn not found"}
 		}
-		if tv.Attempt == 0 && req.PinnedContext != nil {
-			merged := *req.PinnedContext
-			if tv.PinnedContext != nil {
-				if tv.PinnedContext.Repository != "" {
-					merged.Repository = tv.PinnedContext.Repository
-				}
-				if tv.PinnedContext.WorkRef != "" {
-					merged.WorkRef = tv.PinnedContext.WorkRef
-				}
-				if tv.PinnedContext.WorkCommit != "" {
-					merged.WorkCommit = tv.PinnedContext.WorkCommit
-				}
-			}
-			tv.PinnedContext = &merged
-		}
 		tv.Attempt++
 		tv.State = api.TurnStateRunning
 		h.turns[req.TurnID] = tv
@@ -651,7 +636,7 @@ func TestDisposableTurnPinnedReadOnlyWorkspaceAndMCPConcurrentWriterAdvance(t *t
 		PinnedContext: &api.TurnPinnedContext{
 			Repository: "acme/app",
 			WorkRef:    "refs/heads/work/thr-pin-1",
-			// Intentionally empty WorkCommit so first claim resolves & pins commit1SHA!
+			WorkCommit: commit1SHA, // frozen before the worker claims the turn
 		},
 		State:     api.TurnStateQueued,
 		Version:   1,
@@ -784,15 +769,12 @@ func TestDisposableTurnPinnedReadOnlyWorkspaceAndMCPConcurrentWriterAdvance(t *t
 		t.Fatalf("RunOnce: %v", err)
 	}
 
-	// Verify first claim resolved & pinned WorkCommit and supplied deterministic IdempotencyKey!
+	// The claim carries only the turn identity and retry nonce.
 	h.mu.Lock()
 	if len(h.claimCalls) != 1 {
 		t.Fatalf("claimCalls = %d; want 1", len(h.claimCalls))
 	}
 	cc := h.claimCalls[0]
-	if cc.Req.PinnedContext == nil || cc.Req.PinnedContext.WorkCommit != commit1SHA {
-		t.Fatalf("claim PinnedContext = %+v; want WorkCommit=%s", cc.Req.PinnedContext, commit1SHA)
-	}
 	if cc.IdemKey != claimIdempotencyKey("turn-pin-1", cc.Req.ClaimNonce) {
 		t.Fatalf("claim IdemKey = %q; want deterministic key from nonce", cc.IdemKey)
 	}
@@ -839,7 +821,7 @@ func TestCodingExploreClaimReclaimAndPlanCAS(t *testing.T) {
 		if err := a.RunOnce(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if len(h.completeCalls) != i+1 || h.claimCalls[i].Req.PinnedContext != nil {
+		if len(h.completeCalls) != i+1 {
 			t.Fatalf("claim or completion %+v failures %+v", h.claimCalls, h.failCalls)
 		}
 		c := h.completeCalls[i]

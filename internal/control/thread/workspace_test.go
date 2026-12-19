@@ -32,12 +32,13 @@ func TestGitWorkspaceRotatedLeaseAndObservationOutcome(t *testing.T) {
 		WorkRevision: 1, WorkCommit: c1, WorkOrigin: coding.Adoption,
 		WorkActor: &coding.Actor{Kind: "human", ID: "alice"}, WorkAt: &at,
 	}}
-	req := WorkspaceRequest{Operation: "thread.restart", Actor: identity.Principal{ID: "alice"},
+	req := workspacePlan{Operation: "thread.restart", Actor: identity.Principal{ID: "alice"},
 		Thread: Thread{ID: "t1", Pin: f.Pin}, Bound: &f,
-		Intent: api.IntentBuild, Policy: pipeline.CodingPolicy{WritesWorkRef: true}}
+		Intent: api.IntentBuild}
+	req.Policy = pipeline.CodingPolicy{WritesWorkRef: true}
 	var tip string
 	var outcome observation.Outcome
-	resolver := GitWorkspace{Reader: gitReadFunc(func(q observation.Request, decide func(observation.GitObservation) (observation.Outcome, error)) error {
+	reader := gitReadFunc(func(q observation.Request, decide func(observation.GitObservation) (observation.Outcome, error)) error {
 		if !q.FenceReceives || q.ObserveTarget || q.Source != observation.Authenticated || q.Actor.ID != "alice" || q.First != nil {
 			t.Fatalf("incorrect continuation authority or lease: %+v", q)
 		}
@@ -45,26 +46,26 @@ func TestGitWorkspaceRotatedLeaseAndObservationOutcome(t *testing.T) {
 		outcome = observation.Uncertain
 		outcome, err = decide(observation.GitObservation{Fence: f, WorkTip: tip, Authority: []store.Lock{{Table: "memberships"}}})
 		return err
-	})}
+	})
 	tip = c1
-	err := resolver.WithWorkspace(t.Context(), req, func(Workspace) (WorkspaceOutcome, error) {
+	_, err := observeWorkspace(t.Context(), req, reader, func(observation.GitObservation) (int, observation.Outcome, error) {
 		t.Fatal("adopted a populated recovery ref")
-		return WorkspaceCommitted, nil
+		return 0, observation.Committed, nil
 	})
 	drift, ok := errors.AsType[*api.Error](err)
 	if !ok || drift.Validate() != nil || drift.Code != api.CodeRevisionDrift || *drift.Details.WorkRevision != 1 || outcome != observation.RolledBack {
 		t.Fatalf("expected confirmed drift at positive revision: %v", err)
 	}
 	tip = ""
-	for decision, want := range map[WorkspaceOutcome]observation.Outcome{
-		WorkspaceCommitted: observation.Committed, WorkspaceRolledBack: observation.RolledBack,
-		WorkspaceUncertain: observation.Uncertain, 99: observation.Uncertain,
+	for decision, want := range map[observation.Outcome]observation.Outcome{
+		observation.Committed: observation.Committed, observation.RolledBack: observation.RolledBack,
+		observation.Uncertain: observation.Uncertain, 99: observation.Uncertain,
 	} {
-		_ = resolver.WithWorkspace(t.Context(), req, func(w Workspace) (WorkspaceOutcome, error) {
+		_, _ = observeWorkspace(t.Context(), req, reader, func(w observation.GitObservation) (int, observation.Outcome, error) {
 			if w.Fence.Pin.CheckoutCommit() != c1 {
 				t.Fatal("recovery forgot the published checkout")
 			}
-			return decision, nil
+			return 0, decision, nil
 		})
 		if outcome != want {
 			t.Fatalf("decision %v: got %v, want %v", decision, outcome, want)
@@ -75,59 +76,53 @@ func TestGitWorkspaceRotatedLeaseAndObservationOutcome(t *testing.T) {
 			t.Fatal("panic must preserve the hold")
 		}
 	}()
-	_ = resolver.WithWorkspace(t.Context(), req, func(Workspace) (WorkspaceOutcome, error) { panic("lost commit") })
+	_, _ = observeWorkspace(t.Context(), req, reader, func(observation.GitObservation) (int, observation.Outcome, error) { panic("lost commit") })
 }
 
 func TestReplyDoesNotForwardGitRefusals(t *testing.T) {
-	req := WorkspaceRequest{Operation: "thread.reply", Actor: identity.Principal{ID: "alice"},
-		Respondent: &identity.Principal{ID: "ruth"}, Bound: &store.CodingFence{}}
+	req := workspacePlan{Operation: "thread.reply", Actor: identity.Principal{ID: "alice"},
+		Bound: &store.CodingFence{}}
 	for _, class := range []fault.Class{fault.NotFound, fault.Forbidden, fault.VersionConflict, fault.DependencyUnavailable} {
-		resolver := GitWorkspace{Reader: gitReadFunc(func(q observation.Request, _ func(observation.GitObservation) (observation.Outcome, error)) error {
+		reader := gitReadFunc(func(q observation.Request, _ func(observation.GitObservation) (observation.Outcome, error)) error {
 			if q.Source != observation.BoundContinuation || q.Actor.ID != "alice" {
 				t.Fatal("reply did not observe as the initiator")
 			}
 			return fault.New(class, "private repository information")
-		})}
-		err := resolver.WithWorkspace(t.Context(), req, nil)
+		})
+		_, err := observeWorkspace[int](t.Context(), req, reader, nil)
 		if got, _ := fault.ClassOf(err); got != fault.Forbidden || strings.Contains(err.Error(), "private") {
 			t.Fatalf("disclosed Git refusal: %v", err)
 		}
 	}
 }
 
-type observationFunc func(func(Workspace) (WorkspaceOutcome, error)) error
-
-func (f observationFunc) WithWorkspace(_ context.Context, _ WorkspaceRequest, decide func(Workspace) (WorkspaceOutcome, error)) error {
-	return f(decide)
-}
-
 func TestWorkspaceDecisionRequiresOneCommit(t *testing.T) {
-	var late func(Workspace) (WorkspaceOutcome, error)
+	var late func(observation.GitObservation) (observation.Outcome, error)
 	calls := 0
-	commit := func(Workspace) (int, WorkspaceOutcome, error) {
+	commit := func(observation.GitObservation) (int, observation.Outcome, error) {
 		calls++
-		return 1, WorkspaceCommitted, nil
+		return 1, observation.Committed, nil
 	}
-	skip := observationFunc(func(decide func(Workspace) (WorkspaceOutcome, error)) error {
+	skip := gitReadFunc(func(_ observation.Request, decide func(observation.GitObservation) (observation.Outcome, error)) error {
 		late = decide
 		return nil
 	})
-	if _, err := decideWorkspace(t.Context(), skip, WorkspaceRequest{}, commit); err == nil {
+	if _, err := observation.Decide(t.Context(), skip, observation.Request{}, commit); err == nil {
 		t.Fatal("accepted an observer that never called the decision")
 	}
-	if outcome, err := late(Workspace{}); outcome != WorkspaceUncertain || err == nil || calls != 0 {
+	if outcome, err := late(observation.GitObservation{}); outcome != observation.Uncertain || err == nil || calls != 0 {
 		t.Fatal("allowed a commit after the observer left")
 	}
-	double := observationFunc(func(decide func(Workspace) (WorkspaceOutcome, error)) error {
-		if outcome, err := decide(Workspace{}); err != nil || outcome != WorkspaceCommitted {
+	double := gitReadFunc(func(_ observation.Request, decide func(observation.GitObservation) (observation.Outcome, error)) error {
+		if outcome, err := decide(observation.GitObservation{}); err != nil || outcome != observation.Committed {
 			t.Fatalf("first decision: %d %v", outcome, err)
 		}
-		if outcome, err := decide(Workspace{}); err == nil || outcome != WorkspaceUncertain {
+		if outcome, err := decide(observation.GitObservation{}); err == nil || outcome != observation.Uncertain {
 			t.Fatal("accepted a repeated decision")
 		}
 		return nil
 	})
-	if got, err := decideWorkspace(t.Context(), double, WorkspaceRequest{}, commit); err != nil || got != 1 || calls != 1 {
+	if got, err := observation.Decide(t.Context(), double, observation.Request{}, commit); err != nil || got != 1 || calls != 1 {
 		t.Fatalf("commit count=%d; result=%d, %v", calls, got, err)
 	}
 	for _, failure := range []error{
@@ -136,14 +131,14 @@ func TestWorkspaceDecisionRequiresOneCommit(t *testing.T) {
 		fault.Wrap(fault.DeadlineExpired, "database operation was canceled", context.Canceled),
 		fault.New(fault.DeadlineExpired, "database statement was canceled"),
 	} {
-		swallow := observationFunc(func(decide func(Workspace) (WorkspaceOutcome, error)) error {
-			if outcome, err := decide(Workspace{}); outcome != WorkspaceUncertain || err == nil {
+		swallow := gitReadFunc(func(_ observation.Request, decide func(observation.GitObservation) (observation.Outcome, error)) error {
+			if outcome, err := decide(observation.GitObservation{}); outcome != observation.Uncertain || err == nil {
 				t.Fatal("observer may release the hold on an ambiguous commit")
 			}
 			return nil
 		})
-		_, err := decideWorkspace(t.Context(), swallow, WorkspaceRequest{}, func(Workspace) (int, WorkspaceOutcome, error) {
-			return 0, commitOutcome(failure), failure
+		_, err := observation.Decide(t.Context(), swallow, observation.Request{}, func(observation.GitObservation) (int, observation.Outcome, error) {
+			return 0, observation.AfterCommit(failure), failure
 		})
 		if !errors.Is(err, failure) {
 			t.Fatalf("observer swallowed %v: %v", failure, err)

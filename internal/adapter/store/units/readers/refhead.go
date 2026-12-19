@@ -355,199 +355,98 @@ func (resolver *AdmissionRefHeadResolver) ResolveRefHead(
 	}, nil
 }
 
-func (resolver *AdmissionRefHeadResolver) findDefaultGitBinding(
-	ctx context.Context,
-	scope tenancy.Scope,
-) (resource.Binding, error) {
-	query := store.ScanQuery{
-		Table:   "resource_bindings",
-		OrderBy: []store.Order{{Column: "id"}},
-		Limit:   store.MaxQueryLimit,
+func (resolver *AdmissionRefHeadResolver) findDefaultGitBinding(ctx context.Context, scope tenancy.Scope) (resource.Binding, error) {
+	// Group aliases by resource. A reserved alias excludes the entire resource.
+	type candidate struct {
+		binding                          resource.Binding
+		reserved, conflict, projectMatch bool
 	}
-	var (
-		candidates           []resource.Binding
-		candidateIndex       = make(map[resource.ResourceID]int)
-		excludedResources    = make(map[resource.ResourceID]bool)
-		conflictingResources = make(map[resource.ResourceID]bool)
-		projectMatchedIDs    = make(map[resource.ResourceID]bool)
-	)
-	projectRepo := string(scope.ProjectID)
-	for {
-		page, err := resolver.scanner.Query(ctx, scope, query)
+	resources := map[resource.ResourceID]*candidate{}
+	for row, err := range Bindings(ctx, resolver.scanner, scope, "") {
 		if err != nil {
 			return resource.Binding{}, err
 		}
-		for _, row := range page.Rows {
-			binding, err := bindingFromRow(row)
-			if err != nil {
-				return resource.Binding{}, err
-			}
-			if binding.Scope != scope || !isGitResourceBinding(binding) {
-				continue
-			}
-			if isReservedAdminGitBinding(binding) {
-				excludedResources[binding.ResourceID] = true
-				continue
-			}
-			newRepo := bindingRepositoryName(binding)
-			if newRepo == projectRepo {
-				projectMatchedIDs[binding.ResourceID] = true
-			}
-			if idx, seen := candidateIndex[binding.ResourceID]; seen {
-				existing := candidates[idx]
-				existingRepo := bindingRepositoryName(existing)
-				switch {
-				case existingRepo == "" && newRepo != "":
-					candidates[idx] = binding
-				case existingRepo != "" && newRepo != "" && existingRepo != newRepo:
-					conflictingResources[binding.ResourceID] = true
-				case existingRepo == newRepo && strings.TrimSpace(existing.Metadata["default_branch"]) == "" && strings.TrimSpace(binding.Metadata["default_branch"]) != "":
-					candidates[idx] = binding
-				}
-				continue
-			}
-			candidateIndex[binding.ResourceID] = len(candidates)
-			candidates = append(candidates, binding)
+		b := row.Binding
+		if !isGitResourceBinding(b) {
+			continue
 		}
-		if !page.HasMore || page.Next == "" {
-			break
+		c := resources[b.ResourceID]
+		if c == nil {
+			c = &candidate{binding: b}
+			resources[b.ResourceID] = c
 		}
-		query.After = page.Next
+		if isReservedAdminGitBinding(b) {
+			c.reserved = true
+			continue
+		}
+		old, name := bindingRepositoryName(c.binding), bindingRepositoryName(b)
+		c.projectMatch = c.projectMatch || name == string(scope.ProjectID)
+		switch {
+		case old != "" && name != "" && old != name:
+			c.conflict = true
+		case old == "" && name != "" || old == name && strings.TrimSpace(c.binding.Metadata["default_branch"]) == "" && strings.TrimSpace(b.Metadata["default_branch"]) != "":
+			c.binding = b
+		}
 	}
-
-	if len(excludedResources) > 0 {
-		filtered := candidates[:0]
-		for _, candidate := range candidates {
-			if !excludedResources[candidate.ResourceID] {
-				filtered = append(filtered, candidate)
-			}
+	var selected *candidate
+	var count, matches int
+	for _, c := range resources {
+		if c.reserved {
+			continue
 		}
-		candidates = filtered
+		count++
+		if c.projectMatch {
+			matches++
+		}
+		if count == 1 || c.projectMatch {
+			selected = c
+		}
 	}
-
-	switch len(candidates) {
-	case 0:
-		return resource.Binding{}, fault.New(fault.NotFound,
-			fmt.Sprintf("project %q has no registered git repository; pass repository or resource_id or create a repository", scope.ProjectID))
-	case 1:
-		if conflictingResources[candidates[0].ResourceID] {
-			return resource.Binding{}, fault.New(fault.InvalidInput,
-				fmt.Sprintf("resource %q in project %q has conflicting git repository metadata; pass repository or resource_id explicitly",
-					candidates[0].ResourceID, scope.ProjectID))
-		}
-		return candidates[0], nil
-	default:
-		var (
-			projectMatch resource.Binding
-			matchCount   int
-		)
-		for _, candidate := range candidates {
-			if projectMatchedIDs[candidate.ResourceID] {
-				if conflictingResources[candidate.ResourceID] {
-					return resource.Binding{}, fault.New(fault.InvalidInput,
-						fmt.Sprintf("resource %q in project %q has conflicting git repository metadata; pass repository or resource_id explicitly",
-							candidate.ResourceID, scope.ProjectID))
-				}
-				projectMatch = candidate
-				matchCount++
-			}
-		}
-		if matchCount == 1 {
-			return projectMatch, nil
-		}
-		return resource.Binding{}, fault.New(fault.InvalidInput,
-			fmt.Sprintf("project %q has multiple git repositories; expected_base: auto requires a repository or resource_id input", scope.ProjectID))
+	if count == 0 {
+		return resource.Binding{}, fault.New(fault.NotFound, fmt.Sprintf("project %q has no registered git repository; pass repository or resource_id or create a repository", scope.ProjectID))
 	}
+	if count > 1 && matches != 1 {
+		return resource.Binding{}, fault.New(fault.InvalidInput, fmt.Sprintf("project %q has multiple git repositories; expected_base: auto requires a repository or resource_id input", scope.ProjectID))
+	}
+	if selected.conflict {
+		return resource.Binding{}, fault.New(fault.InvalidInput, fmt.Sprintf("resource %q in project %q has conflicting git repository metadata; pass repository or resource_id explicitly", selected.binding.ResourceID, scope.ProjectID))
+	}
+	return selected.binding, nil
 }
 
-func (resolver *AdmissionRefHeadResolver) findGitBinding(
-	ctx context.Context,
-	scope tenancy.Scope,
-	repo string,
-) (resource.Binding, error) {
-	// Fast path: exact match on resource_id within scope (paginated).
-	fastQuery := store.ScanQuery{
-		Table:   "resource_bindings",
-		Equals:  map[string]any{"resource_id": repo},
-		OrderBy: []store.Order{{Column: "id"}},
-		Limit:   store.MaxQueryLimit,
-	}
-	sawResourceRow := false
-	for {
-		page, err := resolver.scanner.Query(ctx, scope, fastQuery)
+func (resolver *AdmissionRefHeadResolver) findGitBinding(ctx context.Context, scope tenancy.Scope, repo string) (resource.Binding, error) {
+	// An exact resource shadows a repository alias, even when it isn't Git.
+	found := false
+	for row, err := range Bindings(ctx, resolver.scanner, scope, repo) {
 		if err != nil {
 			return resource.Binding{}, err
 		}
-		for _, row := range page.Rows {
-			binding, err := bindingFromRow(row)
-			if err != nil {
-				return resource.Binding{}, err
-			}
-			if binding.Scope != scope || string(binding.ResourceID) != repo {
-				continue
-			}
-			sawResourceRow = true
-			if isGitResourceBinding(binding) {
-				return binding, nil
-			}
+		found = true
+		if isGitResourceBinding(row.Binding) {
+			return row.Binding, nil
 		}
-		if !page.HasMore || page.Next == "" {
-			break
-		}
-		fastQuery.After = page.Next
 	}
-	if sawResourceRow {
-		return resource.Binding{}, fault.New(fault.InvalidInput,
-			fmt.Sprintf("resource %q in project %q is not a git repository binding", repo, scope.ProjectID))
+	if found {
+		return resource.Binding{}, fault.New(fault.InvalidInput, fmt.Sprintf("resource %q in project %q is not a git repository binding", repo, scope.ProjectID))
 	}
-
-	// Fallback: match by repository name stored in binding metadata["repository"]
-	// (trimming an optional ".git" suffix, and matching "admin" for git-admin
-	// when metadata["repository"] is empty).
-	wantRepo := strings.TrimSuffix(repo, ".git")
-	query := store.ScanQuery{
-		Table:   "resource_bindings",
-		OrderBy: []store.Order{{Column: "id"}},
-		Limit:   store.MaxQueryLimit,
-	}
-	var (
-		matched     resource.Binding
-		matchedOnce bool
-	)
-	for {
-		page, err := resolver.scanner.Query(ctx, scope, query)
+	name := strings.TrimSuffix(repo, ".git")
+	var match resource.Binding
+	for row, err := range Bindings(ctx, resolver.scanner, scope, "") {
 		if err != nil {
 			return resource.Binding{}, err
 		}
-		for _, row := range page.Rows {
-			binding, err := bindingFromRow(row)
-			if err != nil {
-				return resource.Binding{}, err
-			}
-			if binding.Scope != scope || !isGitResourceBinding(binding) {
-				continue
-			}
-			bindingRepo := bindingRepositoryName(binding)
-			if bindingRepo == "" || bindingRepo != wantRepo {
-				continue
-			}
-			if matchedOnce && matched.ResourceID != binding.ResourceID {
-				return resource.Binding{}, fault.New(fault.InvalidInput,
-					fmt.Sprintf("repository %q matches multiple resource bindings in project %q; pass resource_id explicitly", repo, scope.ProjectID))
-			}
-			matched = binding
-			matchedOnce = true
+		if name == "" || !isGitResourceBinding(row.Binding) || bindingRepositoryName(row.Binding) != name {
+			continue
 		}
-		if !page.HasMore || page.Next == "" {
-			break
+		if match.ResourceID != "" && match.ResourceID != row.ResourceID {
+			return resource.Binding{}, fault.New(fault.InvalidInput, fmt.Sprintf("repository %q matches multiple resource bindings in project %q; pass resource_id explicitly", repo, scope.ProjectID))
 		}
-		query.After = page.Next
+		match = row.Binding
 	}
-	if !matchedOnce {
-		return resource.Binding{}, fault.New(fault.NotFound,
-			fmt.Sprintf("repository %q is not registered in project %q", repo, scope.ProjectID))
+	if match.ResourceID == "" {
+		return resource.Binding{}, fault.New(fault.NotFound, fmt.Sprintf("repository %q is not registered in project %q", repo, scope.ProjectID))
 	}
-	return matched, nil
+	return match, nil
 }
 
 func bindingRepositoryName(binding resource.Binding) string {

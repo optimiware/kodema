@@ -1,6 +1,7 @@
 package thread_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"reflect"
@@ -502,7 +503,7 @@ func TestConversationSnapshotBoundsLargeThreadRoom(t *testing.T) {
 }
 
 func TestWorkOrderFieldsPopulatedOnCreateStartRestartReply(t *testing.T) {
-	t.Run("create_and_start populates work order instruction and repo/work_ref", func(t *testing.T) {
+	t.Run("create_and_start keeps ordinary inputs and metadata out of the work identity and brief", func(t *testing.T) {
 		env := newTestEnv(t)
 		actor := humanActor(engineerPrincipal, tenancy.RoleEngineer)
 		cmd := createCommand(actor, "Ship work order")
@@ -515,10 +516,10 @@ func TestWorkOrderFieldsPopulatedOnCreateStartRestartReply(t *testing.T) {
 		requireNoError(t, err, "Create(Start=true)")
 
 		admitted := env.admission.requestsSnapshot()[0]
-		if admitted.Thread.RepositoryResourceID != "repo-meta-1" ||
-			admitted.Thread.WorkRef != "refs/heads/work/1" ||
-			admitted.Thread.WorkCommit != "sha-meta-1" ||
-			admitted.Thread.Instruction != "Explicit create instruction" {
+		if admitted.Thread.RepositoryResourceID != "" || admitted.Thread.WorkRef != "" ||
+			admitted.Thread.WorkCommit != "" || admitted.Thread.Instruction != "" || admitted.Thread.Description != cmd.Description ||
+			admitted.Inputs["instruction"] != cmd.Inputs["instruction"] || admitted.Inputs["work_ref"] != cmd.Inputs["work_ref"] ||
+			!bytes.Equal(admitted.Thread.Metadata, cmd.Metadata) {
 			t.Fatalf("create_and_start ThreadContext = %+v", admitted.Thread)
 		}
 	})
@@ -541,10 +542,10 @@ func TestWorkOrderFieldsPopulatedOnCreateStartRestartReply(t *testing.T) {
 		admitted := env.admission.requestsSnapshot()[0]
 		if admitted.Thread.RepositoryResourceID != "repo-row-1" ||
 			admitted.Thread.WorkRef != "refs/heads/work/row-1" ||
-			admitted.Thread.WorkCommit != "commit-start-1" ||
+			admitted.Thread.WorkCommit != "" || admitted.Inputs["work_commit"] != "commit-start-1" ||
 			admitted.Thread.PlanRef != "kv:sha256:plan-1" ||
 			admitted.Thread.PlanRevision != 4 ||
-			admitted.Thread.Instruction != "Start brief" {
+			admitted.Thread.Instruction != "" || admitted.Thread.Description != "Start brief" {
 			t.Fatalf("start ThreadContext = %+v", admitted.Thread)
 		}
 	})
@@ -567,7 +568,7 @@ func TestWorkOrderFieldsPopulatedOnCreateStartRestartReply(t *testing.T) {
 			admitted.Thread.WorkRef != "refs/heads/work/row-2" ||
 			admitted.Thread.PlanRef != "kv:sha256:plan-2" ||
 			admitted.Thread.PlanRevision != 2 ||
-			admitted.Thread.Instruction != value.Description {
+			admitted.Thread.Instruction != "" || admitted.Thread.Description != value.Description {
 			t.Fatalf("restart ThreadContext = %+v", admitted.Thread)
 		}
 	})
@@ -627,7 +628,7 @@ func TestRunOptionsValidatedBeforeAdmission(t *testing.T) {
 	_, err := env.service.Start(t.Context(), cmd)
 	requireNoError(t, err, "bounded run")
 	admitted := env.admission.requestsSnapshot()[0]
-	if admitted.Thread.Instruction != cmd.Run.Instruction || admitted.Thread.References[0] != "kv:sha256:"+strings.Repeat("b", 64) ||
+	if admitted.Thread.Instruction != cmd.Run.Instruction || admitted.Thread.References[0] != cmd.Run.References[0] ||
 		!strings.HasPrefix(cmd.Run.References[0], "kv://") {
 		t.Fatalf("lost text or mutated caller references: %v", admitted.Thread.References)
 	}

@@ -88,10 +88,9 @@ type ReadOnlyCheckout struct {
 }
 
 // ReadOnlyWorktreeManager is an optional extension of WorktreeManager that
-// resolves refs and materializes ephemeral immutable detached checkouts at a
+// materializes ephemeral immutable detached checkouts at a
 // pinned commit SHA isolated from writer worktrees.
 type ReadOnlyWorktreeManager interface {
-	ResolveRef(ctx context.Context, repository, ref string) (string, error)
 	PrepareReadOnly(ctx context.Context, repository, commitSHA, turnID string) (ReadOnlyCheckout, error)
 }
 

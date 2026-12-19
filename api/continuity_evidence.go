@@ -53,35 +53,45 @@ func (a ExecutionAction) validateContinuity() error {
 	return nil
 }
 
-// The projection is checked against the admitted order only. Never resolve
-// missing sources from a live thread, input names or an earlier execution.
-func (w ExecutionWorkOrder) bindingValues() map[string]string {
-	return map[string]string{
-		"thread.repository":             w.Repository,
-		"thread.repository_resource_id": w.RepositoryResourceID,
-		"thread.target_ref":             w.TargetRef,
-		"thread.work_ref":               w.WorkRef,
-		"thread.base_commit":            w.BaseCommit,
-		"thread.checkout_commit":        w.CheckoutCommit,
-		"thread.work_commit":            w.WorkCommit,
-		"thread.expected_base":          w.ExpectedBase,
-		"thread.work_revision":          strconv.FormatUint(w.WorkRevision, 10),
-		"thread.plan_revision":          strconv.FormatUint(w.PlanRevision, 10),
-		"thread.work_ref_unborn":        strconv.FormatBool(w.WorkRefUnborn),
-		"thread.instruction":            w.Instruction,
-		"thread.plan_ref":               w.PlanRef,
-		"thread.summary_ref":            w.SummaryRef,
+// One scalar grammar for authoring, binding and snapshot verification. Empty
+// means absent; zero and false have nonempty representations.
+var threadSources = map[string]func(*WorkOrderDocument) string{
+	"thread.repository":             func(w *WorkOrderDocument) string { return w.Repository },
+	"thread.repository_resource_id": func(w *WorkOrderDocument) string { return w.RepositoryResourceID },
+	"thread.target_ref":             func(w *WorkOrderDocument) string { return w.TargetRef },
+	"thread.work_ref":               func(w *WorkOrderDocument) string { return w.WorkRef },
+	"thread.base_commit":            func(w *WorkOrderDocument) string { return w.BaseCommit },
+	"thread.checkout_commit":        func(w *WorkOrderDocument) string { return w.CheckoutCommit },
+	"thread.work_commit":            func(w *WorkOrderDocument) string { return w.WorkCommit },
+	"thread.expected_base":          func(w *WorkOrderDocument) string { return w.ExpectedBase },
+	"thread.work_revision":          func(w *WorkOrderDocument) string { return strconv.FormatUint(w.WorkRevision, 10) },
+	"thread.plan_revision":          func(w *WorkOrderDocument) string { return strconv.FormatUint(w.PlanRevision, 10) },
+	"thread.work_ref_unborn":        func(w *WorkOrderDocument) string { return strconv.FormatBool(w.WorkRefUnborn) },
+	"thread.instruction":            func(w *WorkOrderDocument) string { return w.Instruction },
+	"thread.plan_ref":               func(w *WorkOrderDocument) string { return w.PlanRef },
+	"thread.summary_ref":            func(w *WorkOrderDocument) string { return w.SummaryRef },
+}
+
+// ValidThreadSource is the closed authoring vocabulary for bound inputs.
+func ValidThreadSource(source string) bool {
+	return threadSources[source] != nil
+}
+
+// Binding returns the scalar value and whether this is a known source.
+// An absent optional field is distinct from an unsupported source.
+func (w *WorkOrderDocument) Binding(source string) (string, bool) {
+	read := threadSources[source]
+	if read == nil || w == nil || w.Version != 2 || w.CodingRevision == nil {
+		return "", false
 	}
+	return read(w), true
 }
 
 func (r ExecutionInspectResult) validateBindings() error {
-	var values map[string]string
-	if r.WorkOrder != nil && r.WorkOrder.Version == 2 {
-		values = r.WorkOrder.bindingValues()
-	}
+	order := (*WorkOrderDocument)(r.WorkOrder)
 	candidateBound := false
 	for key, source := range r.InputBindings {
-		expected, known := values[source]
+		expected, known := order.Binding(source)
 		if !validKey(key) || !known {
 			return invalid("invalid bound input")
 		}
@@ -98,7 +108,7 @@ func (r ExecutionInspectResult) validateBindings() error {
 	producerSource := ""
 	names, ids := map[string]bool{}, map[string]bool{}
 	for i, action := range r.Actions {
-		if values != nil {
+		if order != nil && order.Version == 2 {
 			if action.Index != i || names[action.Name] || ids[action.ActionID] {
 				return invalid("ambiguous coding action identity or order")
 			}

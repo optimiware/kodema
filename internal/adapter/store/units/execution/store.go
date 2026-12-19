@@ -183,7 +183,7 @@ func aggregateFromRowWithAdmitted(ctx context.Context, source aggregateSource, r
 	if err != nil {
 		return engine.Execution{}, snapshotdoc.Admitted{}, nil, err
 	}
-	coding := admitted.Snapshot.WorkOrder != nil && admitted.Snapshot.WorkOrder.Version == 2
+	coding := admitted.Snapshot.WorkOrder.IsCoding()
 	if coding && row.Values["thread_id"] != string(admitted.Snapshot.ThreadID) {
 		return engine.Execution{}, snapshotdoc.Admitted{}, nil, fault.New(fault.InternalFailure, "execution thread differs from coding admission")
 	}
@@ -195,6 +195,7 @@ func aggregateFromRowWithAdmitted(ctx context.Context, source aggregateSource, r
 	if err != nil {
 		return engine.Execution{}, snapshotdoc.Admitted{}, nil, err
 	}
+	// Pipeline returns a deep copy. Each runtime action owns its declaration.
 	actions, current, assignments, err := actionsOf(ctx, source, id.ExecutionID(executionID), snapshot.Pipeline().Actions, id.WorkspaceID(workspace))
 	if err != nil {
 		return engine.Execution{}, snapshotdoc.Admitted{}, nil, err
@@ -371,7 +372,7 @@ func decodeAction(values map[string]any, definitions []definition.Action, worksp
 	switch action.Kind {
 	case definition.ActionKindContainer:
 		container := &engine.ContainerAction{
-			Definition:  cloneContainer(admitted.Container),
+			Definition:  *admitted.Container,
 			WorkloadID:  id.WorkloadID(workloadID),
 			WorkspaceID: workspace,
 		}
@@ -390,7 +391,7 @@ func decodeAction(values map[string]any, definitions []definition.Action, worksp
 		}
 		action.Container = container
 	case definition.ActionKindRequest:
-		requestAction := &engine.RequestAction{Definition: cloneRequest(admitted.Request)}
+		requestAction := &engine.RequestAction{Definition: *admitted.Request}
 		var subject definition.Subject
 		if err := decodeJSON(values["request_subject"], &subject); err != nil {
 			return engine.Action{}, err
@@ -440,37 +441,6 @@ func decodeAction(values map[string]any, definitions []definition.Action, worksp
 		return engine.Action{}, fault.New(fault.InternalFailure, fmt.Sprintf("action %q has unknown kind %q", actionIDText, kind))
 	}
 	return action, nil
-}
-
-func cloneContainer(value *definition.Container) definition.Container {
-	if value == nil {
-		return definition.Container{}
-	}
-	clone := *value
-	clone.Commands = append([]string(nil), value.Commands...)
-	clone.Env = append([]definition.EnvVar(nil), value.Env...)
-	clone.Secrets = append([]id.SecretName(nil), value.Secrets...)
-	clone.Outputs = append([]id.OutputKey(nil), value.Outputs...)
-	clone.Caches = append([]string(nil), value.Caches...)
-	clone.Scripts = append([]definition.ScriptMount(nil), value.Scripts...)
-	if value.Resources != nil {
-		resources := *value.Resources
-		clone.Resources = &resources
-	}
-	if value.Budget != nil {
-		budget := *value.Budget
-		clone.Budget = &budget
-	}
-	return clone
-}
-
-func cloneRequest(value *definition.Request) definition.Request {
-	if value == nil {
-		return definition.Request{}
-	}
-	clone := *value
-	clone.Outputs = append([]id.OutputKey(nil), value.Outputs...)
-	return clone
 }
 
 // cleanupOf reads the durable cleanup row. A missing row means no cleanup is owed.
@@ -536,7 +506,7 @@ func (s *Store) Inspect(ctx context.Context, scope tenancy.Scope, executionID id
 		return execution.View{}, err
 	}
 	result, err := view(scope, row, aggregate, admitted, assignments, decisionIDs)
-	if err != nil || result.WorkOrder == nil || result.WorkOrder.Version != 2 {
+	if err != nil || !result.WorkOrder.IsCoding() {
 		return result, err
 	}
 	facts, err := s.projectFacts(ctx, scope, aggregate, admitted, decisionIDs, result.CreatedAt)

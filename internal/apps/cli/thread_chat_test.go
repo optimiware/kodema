@@ -811,49 +811,6 @@ func TestTaskChatLiveThreadRoomRenderingAndSettledReadOnly(t *testing.T) {
 	}
 }
 
-type syncNotifyWriter struct {
-	mu      sync.Mutex
-	buf     strings.Builder
-	updated chan struct{}
-}
-
-func newSyncNotifyWriter() *syncNotifyWriter {
-	return &syncNotifyWriter{updated: make(chan struct{}, 1)}
-}
-
-func (w *syncNotifyWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	n, err := w.buf.Write(p)
-	w.mu.Unlock()
-	select {
-	case w.updated <- struct{}{}:
-	default:
-	}
-	return n, err
-}
-
-func (w *syncNotifyWriter) String() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.buf.String()
-}
-
-func (w *syncNotifyWriter) waitFor(t *testing.T, substr string, timeout time.Duration) {
-	t.Helper()
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
-	for {
-		if strings.Contains(w.String(), substr) {
-			return
-		}
-		select {
-		case <-w.updated:
-		case <-deadline.C:
-			t.Fatalf("timed out waiting for %q in output:\n%s", substr, w.String())
-		}
-	}
-}
-
 func TestThreadPromptDisposableTurnSingleSendNoSyntheticPipeline(t *testing.T) {
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 

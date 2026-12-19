@@ -122,8 +122,7 @@ func (s State) Terminal() bool {
 	}
 }
 
-// PinnedContext is fixed at submission on coding threads. Only legacy turns
-// may supplement missing fields at first claim.
+// PinnedContext is frozen at frame submission, before the first claim.
 type PinnedContext = coding.Pin
 
 // ControlDirective is the latest server-authorized steer directive recorded on

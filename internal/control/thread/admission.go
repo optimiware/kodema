@@ -11,7 +11,7 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
-	"github.com/optimiware/kodema/internal/control/identity"
+	"github.com/optimiware/kodema/internal/control/coding/observation"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/store"
@@ -24,10 +24,6 @@ type Evidence struct {
 	Checks    []api.CandidateCheck
 	Revisions []api.RevisionChange
 	Feedback  []api.RevisionFeedback
-}
-
-type EvidenceReader interface {
-	Evidence(ctx context.Context, current Thread, feedbackOnly bool) (Evidence, error)
 }
 
 // runPlan is local to one command. An explicit Build has no binding, even if
@@ -74,17 +70,9 @@ func validHandoffText(text string) bool {
 // A direct service caller also needs CMD-01 before reading a potentially
 // changed execution, pipeline, default or workspace. The store reader checks
 // result visibility, not first-use conditions like the failed-current gate.
-type commandReceipts interface {
-	ReadThreadReceipt(context.Context, receipt.Key, receipt.Content, identity.PrincipalKind) ([]byte, error)
-}
-
 func recoverCommand[R any](ctx context.Context, s *Service, scope tenancy.Scope, actor authorize.Principal, operation authorize.OperationName, key string, content receipt.Content) (R, bool, error) {
 	var result R
-	reader, ok := s.reader.(commandReceipts)
-	if !ok {
-		return result, false, nil
-	}
-	data, err := reader.ReadThreadReceipt(ctx, receipt.Key{Operation: string(operation), TenantID: scope.TenantID,
+	data, err := s.config.Reader.ReadThreadReceipt(ctx, receipt.Key{Operation: string(operation), TenantID: scope.TenantID,
 		ProjectID: scope.ProjectID, PrincipalID: actor.ID, CallerKey: key}, content, actor.Kind)
 	if err != nil || data == nil {
 		return result, false, err
@@ -111,18 +99,6 @@ func recoverWinner[R any](ctx context.Context, s *Service, scope tenancy.Scope, 
 	}
 }
 
-// Only call after fingerprinting the submitted spelling. Opaque question
-// pointers are not interpreted, fetched or promoted into caller inputs.
-func normalizedRefs(refs []string) []string {
-	out := slices.Clone(refs)
-	for i, ref := range out {
-		if key, _, ok := api.ParseKVRef(ref); ok && ref == strings.TrimSpace(ref) {
-			out[i] = key
-		}
-	}
-	return out
-}
-
 func (r *runPlan) resume(binding *Continuation) {
 	r.binding = binding
 	r.pipelineID, r.inputs, r.completes = binding.PipelineID, binding.Inputs, binding.CompletesThread
@@ -143,25 +119,18 @@ func (r runPlan) threadContext(coding *pipeline.ResolvedCodingContext) pipeline.
 	task := pipeline.ThreadContext{
 		ThreadID: t.ID, ParentID: t.ParentID, Title: t.Title, Description: t.Description,
 		Conversation: r.conversation, Metadata: marshalMetadata(t.Metadata),
-		References: normalizedRefs(r.options.References), Instruction: r.options.Instruction,
-		HandoffAnswer: r.answer, LegacyExplicit: r.options.Instruction != "", Coding: coding,
+		References: slices.Clone(r.options.References), Instruction: r.options.Instruction,
+		HandoffAnswer: r.answer, Coding: coding,
+		RepositoryResourceID: t.RepositoryResourceID, WorkRef: t.WorkRef,
+		PlanRef: t.PlanRef, PlanRevision: t.PlanRevision,
 	}
 	if r.operation == "thread.create_and_start" {
-		task.Metadata = cloneBytes(r.metadata)
-	}
-	if coding == nil {
-		// Only legacy snapshots consult aliases. Coding gets every pin
-		// from its authorized observation and instruction from the compiler.
-		task.RepositoryResourceID = firstNonEmpty(t.RepositoryResourceID, t.Metadata["repository_resource_id"], r.inputs["repository_resource_id"])
-		task.WorkRef = firstNonEmpty(t.WorkRef, r.inputs["work_ref"], t.Metadata["work_ref"])
-		task.WorkCommit = firstNonEmpty(r.inputs["work_commit"], t.Metadata["work_commit"])
-		task.PlanRef, task.PlanRevision = t.PlanRef, t.PlanRevision
-		task.Instruction = firstNonEmpty(r.options.Instruction, r.answer, r.inputs["instruction"], t.Description)
+		task.Metadata = slices.Clone(r.metadata)
 	}
 	if coding == nil && r.operator {
 		// Even an empty prior brief is part of the exact retry. A content
 		// edit cannot supply a new instruction under the operator grant.
-		task.Instruction = r.prior.Instruction
+		task.RetryBrief = &r.prior.Instruction
 	}
 	if coding != nil && coding.Intent == api.IntentBuild && r.binding != nil && r.operation != "thread.reply" &&
 		r.options.Instruction == "" && r.answer == "" {
@@ -175,13 +144,13 @@ func (r runPlan) threadContext(coding *pipeline.ResolvedCodingContext) pipeline.
 
 func (r runPlan) admit(ctx context.Context, s *Service, def pipeline.Definition, coding *pipeline.ResolvedCodingContext) (pipeline.AdmissionResult, error) {
 	req := pipeline.AdmitRequest{
-		Scope: r.current.Scope, Actor: r.actor, Definition: def, Inputs: cloneInputs(r.inputs),
-		Thread: r.threadContext(coding), CompletesThread: cloneOptionalBool(r.completes), DefaultTimeout: s.defaultTimeout,
+		Scope: r.current.Scope, Actor: r.actor, Definition: def, Inputs: maps.Clone(r.inputs),
+		Thread: r.threadContext(coding), CompletesThread: cloneOptionalBool(r.completes), DefaultTimeout: s.config.DefaultTimeout,
 	}
 	if r.binding != nil {
 		req.ExpectedYAML = &r.binding.Hash
 	}
-	result, err := s.admission.Admit(ctx, req)
+	result, err := s.config.Admission.Admit(ctx, req)
 	if err != nil {
 		if be, ok := errors.AsType[*pipeline.BindingError](err); ok {
 			return result, &api.Error{Code: api.CodeInvalidInput, Message: "invalid bound pipeline input",
@@ -199,6 +168,16 @@ func (r runPlan) admit(ctx context.Context, s *Service, def pipeline.Definition,
 // and assigned reply. No live inputs are resolved on the receipt path.
 func withAdmission[R any](ctx context.Context, s *Service, r runPlan, commit func(pipeline.AdmissionResult, AdmissionGuard, []authorize.AuthorityRead) (R, error)) (R, error) {
 	var zero R
+	// Workspace selection contributes observations and transaction guards;
+	// it never substitutes its own pipeline admission or commit.
+	finish := func(def pipeline.Definition, coding *pipeline.ResolvedCodingContext, guard AdmissionGuard, authority []authorize.AuthorityRead) (R, observation.Outcome, error) {
+		admitted, err := r.admit(ctx, s, def, coding)
+		if err != nil {
+			return zero, observation.RolledBack, err
+		}
+		result, err := commit(admitted, guard, authority)
+		return result, observation.AfterCommit(err), err
+	}
 	if r.options.Intent == "" {
 		if r.options.ExpectedWorkCommit != nil || r.options.ExpectedWorkRevision != nil {
 			return zero, fault.New(fault.InvalidInput, "candidate guards require coding intent or a coding continuation")
@@ -207,56 +186,37 @@ func withAdmission[R any](ctx context.Context, s *Service, r runPlan, commit fun
 			return zero, fault.New(fault.InvalidInput, "incomplete coding continuation")
 		}
 		if r.current.BaseCommit == "" {
-			// Older versions may still replay at a legacy receipt-first port.
 			// A future version must never prepare against an unbound thread
 			// and then succeed after a concurrent first binding.
 			if r.operation != "thread.create_and_start" && r.expected > r.current.LifecycleVersion {
 				return zero, fault.New(fault.VersionConflict, "thread lifecycle changed")
 			}
-			result, err := r.admit(ctx, s, pipeline.Definition{ID: r.pipelineID}, nil)
-			if err != nil {
-				return zero, err
-			}
-			return commit(result, nil, nil)
+			result, _, err := finish(pipeline.Definition{ID: r.pipelineID}, nil, nil, nil)
+			return result, err
 		}
 	}
-	req, locks, err := r.resolveWorkspace(ctx, s)
+	req, err := r.resolveWorkspace(ctx, s)
 	if err != nil {
 		return zero, err
 	}
 	if r.prior.ID != "" {
-		locks = append(locks, store.Lock{Table: "executions", IDs: []string{string(r.prior.ID)}, ExpectVersion: r.prior.Version})
+		req.locks = append(req.locks, store.Lock{Table: "executions", IDs: []string{string(r.prior.ID)}, ExpectVersion: r.prior.Version})
 	}
-	return decideWorkspace(ctx, s.coding.Workspace, req, func(w Workspace) (R, WorkspaceOutcome, error) {
-		guard, err := req.checkWorkspace(s, w, locks)
-		if err != nil {
-			return zero, WorkspaceRolledBack, err
-		}
+	return observeWorkspace(ctx, req, s.config.Coding.Workspace, func(w observation.GitObservation) (R, observation.Outcome, error) {
 		var coding *pipeline.ResolvedCodingContext
 		if req.Intent != "" {
-			coding = &pipeline.ResolvedCodingContext{Intent: req.Intent, Pin: *Thread{Pin: w.Fence.Pin}.CodingPin(),
-				ExpectedBase: w.ExpectedBase}
+			coding = &pipeline.ResolvedCodingContext{Intent: req.Intent, Pin: *w.Fence.Pin.CodingPin()}
+			if req.Policy.NeedsExpectedBase {
+				coding.ExpectedBase = w.TargetTip
+			}
 			if req.Intent == api.IntentBuild && w.Fence.Pin.WorkRevision > 0 {
-				reader, ok := s.reader.(EvidenceReader)
-				if !ok {
-					return zero, WorkspaceRolledBack, fault.New(fault.DependencyUnavailable, "coding feedback unavailable")
-				}
-				evidence, err := reader.Evidence(ctx, req.Thread, true)
+				evidence, err := s.config.Reader.Evidence(ctx, req.Thread, true)
 				if err != nil {
-					return zero, WorkspaceRolledBack, err
+					return zero, observation.RolledBack, err
 				}
 				coding.Feedback = evidence.Feedback
 			}
 		}
-		admitted, err := r.admit(ctx, s, req.Definition, coding)
-		if err != nil {
-			return zero, WorkspaceRolledBack, err
-		}
-		var authority []authorize.AuthorityRead
-		if req.Selected != nil {
-			authority = req.Selected.Authority
-		}
-		result, err := commit(admitted, guard, authority)
-		return result, commitOutcome(err), err
+		return finish(req.Definition, coding, req.guard(s, w), req.Authority)
 	})
 }

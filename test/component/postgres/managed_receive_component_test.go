@@ -101,14 +101,18 @@ func managedReceive(t *testing.T, mode string, publish bool) {
 		f, err = readers.ReadCodingFence(ctx, db, scope, "t1")
 		must(err)
 		var adopt store.Unit
-		must(f.Adopt(&adopt, 1, "alice", pin.WorkCommit, pgtest.FixtureTime))
+		if _, err := f.Adopt(&adopt, 1, "alice", pin.WorkCommit, pgtest.FixtureTime); err != nil {
+			t.Fatal(err)
+		}
 		_, err = db.Execute(ctx, scope, adopt)
 		must(err)
 		if mode == "rotated" {
 			f, err = readers.ReadCodingFence(ctx, db, scope, "t1")
 			must(err)
 			var reset store.Unit
-			must(f.Reset(&reset, 2, ref))
+			if _, err := f.Reset(&reset, 2, ref); err != nil {
+				t.Fatal(err)
+			}
 			_, err = db.Execute(ctx, scope, reset)
 			must(err)
 		}

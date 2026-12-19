@@ -237,6 +237,14 @@ func RunDefaults(t *testing.T, db backend) {
 		t.Fatalf("default inherited prior inputs or selection: %+v", a)
 	}
 	checkGuard(a, "")
+	// A continuation uses the admitted definition and producer, independently
+	// of later defaults. It must still fence a same-version producer rewrite.
+	stage, err := resolver.Stage(ctx, scope, a.Definition.ID, &a.Hash, a.Policy.ProducerServiceID)
+	must(t, err)
+	_, err = resolver.Stage(ctx, scope, a.Definition.ID, &b.Hash, a.Policy.ProducerServiceID)
+	requireReason(t, err, "selection_changed")
+	_, err = resolver.Stage(ctx, scope, a.Definition.ID, &a.Hash, "")
+	requireReason(t, err, "selection_changed")
 	// IDs and versions can be reused after deletion. Vary exactly one
 	// authority-bearing fact, keeping the row identity and version fixed.
 	replace := func(row store.Write) {
@@ -263,6 +271,7 @@ func RunDefaults(t *testing.T, db backend) {
 		}
 		replace(producer)
 		checkGuard(a, fault.VersionConflict)
+		checkGuard(stage, fault.VersionConflict)
 		replace(svc("agent-a"))
 	}
 	serviceActor := identity.Principal{ID: "starter", Kind: identity.KindService, Scope: scope,
@@ -298,6 +307,7 @@ func RunDefaults(t *testing.T, db backend) {
 	_, err = change("replace", 2, &tenancy.CodingDefaults{DefaultCodingPipelineID: "container"})
 	must(t, err)
 	checkGuard(a, fault.VersionConflict)
+	checkGuard(stage, "")
 	sole := resolve(selection.Request{})
 	apply(scope, repo("git-shop", "shop")...)
 	checkGuard(sole, fault.VersionConflict)

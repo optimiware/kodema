@@ -282,13 +282,7 @@ type IngressConfig struct {
 // per-attempt state and every retry authenticates and re-reads current
 // authority afresh.
 type Ingress struct {
-	credentials  authorize.CurrentPrincipal
-	authority    authorize.AuthorityReader
-	authorizer   authorize.Authorizer
-	port         IngressPort
-	clock        Clock
-	newEventID   func() (id.EventID, error)
-	newReceiptID func() (id.ReceiptID, error)
+	config IngressConfig
 }
 
 // NewIngress validates the composition and returns an ingress.
@@ -309,15 +303,7 @@ func NewIngress(config IngressConfig) (*Ingress, error) {
 	case config.NewReceiptID == nil:
 		return nil, fault.New(fault.InvalidInput, "ingress requires a receipt identity generator")
 	}
-	return &Ingress{
-		credentials:  config.Credentials,
-		authority:    config.Authority,
-		authorizer:   config.Authorizer,
-		port:         config.Port,
-		clock:        config.Clock,
-		newEventID:   config.NewEventID,
-		newReceiptID: config.NewReceiptID,
-	}, nil
+	return &Ingress{config: config}, nil
 }
 
 // Publish authenticates the presenting principal credential, derives the event
@@ -338,7 +324,7 @@ func (ingress *Ingress) Publish(ctx context.Context, attempt PublishAttempt) (In
 		return IngressResult{}, err
 	}
 
-	principal, err := ingress.credentials.Resolve(ctx, attempt.Credential)
+	principal, err := ingress.config.Credentials.Resolve(ctx, attempt.Credential)
 	if err != nil {
 		return IngressResult{}, err
 	}
@@ -353,9 +339,9 @@ func (ingress *Ingress) Publish(ctx context.Context, attempt PublishAttempt) (In
 		return IngressResult{}, err
 	}
 
-	now := ingress.clock.Now()
+	now := ingress.config.Clock.Now()
 
-	eventID, err := ingress.newEventID()
+	eventID, err := ingress.config.NewEventID()
 	if err != nil {
 		return IngressResult{}, fault.Wrap(fault.InternalFailure, "event identity generator failed", err)
 	}
@@ -375,7 +361,7 @@ func (ingress *Ingress) Publish(ctx context.Context, attempt PublishAttempt) (In
 		return IngressResult{}, err
 	}
 
-	receiptID, err := ingress.newReceiptID()
+	receiptID, err := ingress.config.NewReceiptID()
 	if err != nil {
 		return IngressResult{}, fault.Wrap(fault.InternalFailure, "receipt identity generator failed", err)
 	}
@@ -410,7 +396,7 @@ func (ingress *Ingress) Publish(ctx context.Context, attempt PublishAttempt) (In
 	}
 
 	reads := ingressAuthorityReads(principal, source.Kind)
-	facts, err := ingress.authority.Read(ctx, reads)
+	facts, err := ingress.config.Authority.Read(ctx, reads)
 	if err != nil {
 		return IngressResult{}, err
 	}
@@ -431,7 +417,7 @@ func (ingress *Ingress) Publish(ctx context.Context, attempt PublishAttempt) (In
 		return IngressResult{}, err
 	}
 
-	return ingress.port.Ingest(ctx, unit)
+	return ingress.config.Port.Ingest(ctx, unit)
 }
 
 // validateAttempt checks the structural request shape before any dependency is
@@ -494,7 +480,7 @@ func (ingress *Ingress) authorizeActor(ctx context.Context, principal identity.P
 // authorizeGrant applies the shared matrix to a human or service publisher in
 // the authenticated scope.
 func (ingress *Ingress) authorizeGrant(ctx context.Context, principal identity.Principal, operation authorize.Operation) error {
-	decision, err := ingress.authorizer.Authorize(ctx, principal, operation.Name, principal.Scope)
+	decision, err := ingress.config.Authorizer.Authorize(ctx, principal, operation.Name, principal.Scope)
 	if err != nil {
 		return err
 	}

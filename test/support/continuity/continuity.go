@@ -234,7 +234,9 @@ func Run(t *testing.T, db backend) {
 	}
 	writer(nil, "e1")
 	var repairWhileOwned store.Unit
-	must(t, f.Adopt(&repairWhileOwned, 1, "bob", c1, at))
+	if _, err := f.Adopt(&repairWhileOwned, 1, "bob", c1, at); err != nil {
+		t.Fatal(err)
+	}
 	requireClass(t, execute(repairWhileOwned), fault.VersionConflict)
 	summary := "kv:sha256:" + strings.Repeat("c", 64)
 	producer := store.RevisionProducer{ExecutionID: "e1", ActionID: "action-e1", ActionName: "implement",
@@ -242,7 +244,9 @@ func Run(t *testing.T, db backend) {
 	publish := func(r store.RevisionProducer) store.Unit {
 		t.Helper()
 		var u store.Unit
-		must(t, f.Publish(&u, r))
+		if _, err := f.Publish(&u, r); err != nil {
+			t.Fatal(err)
+		}
 		u.Writes = append(u.Writes, store.Write{Table: "actions", ID: string(r.ActionID), ExpectVersion: 1,
 			Values: map[string]any{"state": "succeeded"}})
 		return u
@@ -283,11 +287,17 @@ func Run(t *testing.T, db backend) {
 	f.Pin = get().Pin
 	var observed store.Unit
 	must(t, f.Guard(&observed))
+	var pendingRepair store.Unit
+	if _, err := f.Adopt(&pendingRepair, 1, "bob", c2, at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	plan := "kv:sha256:" + strings.Repeat("f", 64)
 	update(map[string]any{"content_version": 1}, map[string]any{"title": "edited", "content_version": 2})
 	must(t, execute(observed))
 	update(map[string]any{"plan_revision": 0}, map[string]any{"plan_revision": 1, "plan_ref": plan})
 	requireClass(t, execute(observed), fault.VersionConflict)
+	// A repair event must not describe the plan from before a concurrent selection.
+	requireClass(t, execute(pendingRepair), fault.VersionConflict)
 	f.Pin = get().Pin
 	if p := f.Pin; p.WorkCommit != c1 || p.WorkRevision != 1 || p.WorkRefUnborn || p.WorkExecutionID != "e1" ||
 		p.WorkActionName != "implement" || p.WorkOrigin != coding.Producer || *p.WorkActor != producer.Actor || !p.WorkAt.Equal(at) ||
@@ -295,8 +305,16 @@ func Run(t *testing.T, db backend) {
 		t.Fatalf("lost publication or plan after writer release: %+v", p)
 	}
 	beforeReset := f.Pin
+	// A stale plan ref cannot be paired with the current revision number.
+	stalePlan := f
+	stalePlan.Pin.PlanRef = "kv:sha256:" + strings.Repeat("e", 64)
+	var staleGuard store.Unit
+	must(t, stalePlan.Guard(&staleGuard))
+	requireClass(t, execute(staleGuard), fault.VersionConflict)
 	var reset store.Unit
-	must(t, f.Reset(&reset, 1, "refs/heads/work/recovery."+strings.Repeat("a", 32)))
+	if _, err := f.Reset(&reset, 1, "refs/heads/work/recovery."+strings.Repeat("a", 32)); err != nil {
+		t.Fatal(err)
+	}
 	must(t, execute(reset))
 	writer(nil, "e2")
 	second := store.RevisionProducer{ExecutionID: "e2", ActionID: "action-e2", ActionName: "implement",
@@ -314,7 +332,9 @@ func Run(t *testing.T, db backend) {
 		t.Fatalf("second publication: %+v", p)
 	}
 	var adopt store.Unit
-	must(t, f.Adopt(&adopt, 2, "bob", c1, at.Add(time.Hour)))
+	if _, err := f.Adopt(&adopt, 2, "bob", c1, at.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	must(t, execute(adopt))
 	v := get()
 	if v.WorkRevision != 3 || v.WorkCommit != c1 || v.WorkOrigin != coding.Adoption || v.WorkExecutionID != "" ||
@@ -324,7 +344,9 @@ func Run(t *testing.T, db backend) {
 	f.Pin = v.Pin
 	f.Pin.WorkRevision = beforeReset.WorkRevision // isolate ABA: every other expectation matches
 	var stale store.Unit
-	must(t, f.Adopt(&stale, 3, "bob", c2, at))
+	if _, err := f.Adopt(&stale, 3, "bob", c2, at); err != nil {
+		t.Fatal(err)
+	}
 	requireClass(t, execute(stale), fault.VersionConflict)
 
 	// A create-and-start must be able to compare its own insert. At zero,
@@ -341,11 +363,15 @@ func Run(t *testing.T, db backend) {
 	must(t, err)
 	var rotate store.Unit
 	newRef := "refs/heads/work/recovery." + strings.Repeat("d", 32)
-	must(t, zero.Reset(&rotate, 1, newRef))
+	if _, err := zero.Reset(&rotate, 1, newRef); err != nil {
+		t.Fatal(err)
+	}
 	must(t, execute(rotate))
 	zero.Pin.WorkRef = newRef
 	var first store.Unit
-	must(t, zero.Adopt(&first, 2, "bob", strings.Repeat("3", 64), at))
+	if _, err := zero.Adopt(&first, 2, "bob", strings.Repeat("3", 64), at); err != nil {
+		t.Fatal(err)
+	}
 	must(t, execute(first))
 	adopted, err := tasks.Get(ctx, scope, "first")
 	must(t, err)
@@ -355,7 +381,9 @@ func Run(t *testing.T, db backend) {
 	}
 	f.Pin = v.Pin
 	var redirect store.Unit
-	must(t, f.Adopt(&redirect, 3, "bob", c2, at))
+	if _, err := f.Adopt(&redirect, 3, "bob", c2, at); err != nil {
+		t.Fatal(err)
+	}
 	must(t, execute(store.Unit{Writes: []store.Write{{Table: "resource_bindings", ID: "binding-shop", ExpectVersion: 3,
 		Values: map[string]any{"metadata": []byte(`{"repository":"new/path"}`)}}}}))
 	requireClass(t, execute(redirect), fault.VersionConflict)

@@ -416,19 +416,12 @@ type ExecutionWorkOrder struct {
 
 // Validate checks bounded UTF-8 fields on an admitted execution work order.
 func (wo ExecutionWorkOrder) Validate() error {
-	switch wo.Version {
-	case 0, 1:
-		if wo.CodingRevision != nil || wo.Intent != "" || wo.Repository != "" || wo.SummaryRef != "" || wo.ExpectedBase != "" || wo.Feedback != nil {
-			return invalid("legacy work order contains coding fields")
-		}
-		if wo.Version == 0 && (wo.ThreadID != "" || wo.ParentID != "") || wo.Version == 1 && (!validID(wo.ThreadID) || wo.ParentID != "" && !validID(wo.ParentID)) {
-			return invalid("invalid legacy work order identity")
-		}
-	case 2:
+	if wo.Version == 2 {
 		_, err := wo.encodeV2()
 		return err
-	default:
-		return invalid("unsupported work order version")
+	}
+	if err := wo.validateUnbound(); err != nil {
+		return err
 	}
 	if wo.RepositoryResourceID != "" && !validID(wo.RepositoryResourceID) {
 		return invalid("work_order repository_resource_id is invalid")

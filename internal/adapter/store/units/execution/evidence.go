@@ -106,7 +106,7 @@ func (s *Store) RevisionFacts(ctx context.Context, scope tenancy.Scope, row stor
 		return nil, err
 	}
 	w := doc.Snapshot.WorkOrder
-	if w == nil || w.Version != 2 {
+	if !w.IsCoding() {
 		return nil, nil
 	}
 	ids, err := s.approvalDecisionIDs(ctx, scope, e)

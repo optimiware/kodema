@@ -122,13 +122,5 @@ type Config struct {
 // owns no request entity and no second lifecycle: the Kernel reducer settles
 // the action, and every authority fact is re-read at the commit boundary.
 type Service struct {
-	clock       Clock
-	ids         IDSource
-	authorizer  authorize.Authorizer
-	authority   authorize.AuthorityReader
-	state       StateReader
-	activations ActivationPort
-	resolutions ResolvePort
-	refHeads    RefHeadReader
-	decisionTTL time.Duration
+	config Config
 }

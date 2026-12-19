@@ -687,6 +687,7 @@ func TestContinuityClosedProjections(t *testing.T) {
 			t.Errorf("resource report forged %s", typ)
 		}
 	}
+	requireRequestRefusal(t, codecFor(t, "turn.claim"), []byte(`{"turn_id":"t","pinned_context":{"work_commit":"legacy-sha"}}`), "claim cannot replace the submission checkout")
 	for _, field := range []string{"work_ref_unborn", "work_revision", "work_actor", "base_commit", "summary_ref"} {
 		requireRequestRefusal(t, codecFor(t, "turn.claim"), []byte(`{"turn_id":"t","pinned_context":{"`+field+`":null}}`), "read-only pin patch")
 	}

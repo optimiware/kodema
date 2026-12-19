@@ -588,7 +588,7 @@ func testCodingProgress(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	fence.Pin = bound.Pin
-	if err := fence.Adopt(&adopt, 1, "alice", strings.Repeat("1", 40), testNow); err != nil {
+	if _, err := fence.Adopt(&adopt, 1, "alice", strings.Repeat("1", 40), testNow); err != nil {
 		t.Fatal(err)
 	}
 	commit(adopt)

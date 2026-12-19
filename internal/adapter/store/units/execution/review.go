@@ -27,7 +27,7 @@ func (s *Store) CodingReview(ctx context.Context, scope tenancy.Scope, exec id.E
 		return false, err
 	}
 	w := doc.Snapshot.WorkOrder
-	return w != nil && w.Version == 2, nil
+	return w.IsCoding(), nil
 }
 
 func (s *Store) resolveReview(ctx context.Context, row store.Row, u request.ResolveUnit, tx store.Unit, review snapshotdoc.ReviewGuard) (store.UnitResult, error) {
@@ -46,38 +46,28 @@ func (s *Store) resolveReview(ctx context.Context, row store.Row, u request.Reso
 		return result, unavailable
 	}
 	q := observation.Request{ThreadID: review.ThreadID, Scope: u.Owner, Actor: u.Respondent, ObserveTarget: true, FenceReceives: true}
-	var attempted, committed bool
-	err = s.publisher.Git.WithObservation(ctx, q, func(o observation.GitObservation) (observation.Outcome, error) {
-		if attempted {
-			return observation.RolledBack, unavailable
-		}
+	attempted := false
+	result, err = observation.Transact(ctx, s.publisher.Git, q, tx, func(o observation.GitObservation, unit *store.Unit) error {
 		attempted = true
 		switch thread.ReviewReason(o, review.ThreadID, &review.Pin, review.Target.ExpectedBase) {
 		case "":
 		case "target_moved":
 			if !u.AllowStale {
-				return observation.RolledBack, &api.Error{Code: api.CodeVersionConflict, Message: "Review target moved.", Details: &api.ContinuityErrorDetails{Reason: "target_moved", CurrentRefCommit: o.TargetTip}}
+				return &api.Error{Code: api.CodeVersionConflict, Message: "Review target moved.", Details: &api.ContinuityErrorDetails{Reason: "target_moved", CurrentRefCommit: o.TargetTip}}
 			}
 		case "stale_candidate", "superseded":
-			return observation.RolledBack, fault.New(fault.VersionConflict, "review was superseded")
+			return fault.New(fault.VersionConflict, "review was superseded")
 		default:
-			return observation.RolledBack, unavailable
+			return unavailable
 		}
-		if err := o.GuardAuthority(&tx); err != nil {
-			return observation.RolledBack, err
-		}
-		if err := o.Fence.Guard(&tx); err != nil {
-			return observation.RolledBack, err
-		}
-		var commitErr error
-		result, commitErr = s.executor.Execute(ctx, u.Owner, tx)
-		committed = commitErr == nil
-		return thread.ReviewOutcome(commitErr), commitErr
+		return o.Fence.Guard(unit)
+	}, func(unit store.Unit) (store.UnitResult, error) {
+		return s.executor.Execute(ctx, u.Owner, unit)
 	})
-	if committed {
+	if err == nil {
 		return result, nil
 	}
-	if err == nil || !attempted {
+	if !attempted {
 		// Do not expose companion errors or an unauthorized observation.
 		err = unavailable
 		if next, readErr := s.executor.Read(ctx, u.Owner, tableTasks, string(review.ThreadID)); readErr == nil && (next.Values["work_revision"] != current.Values["work_revision"] || next.Values["work_commit"] != current.Values["work_commit"]) {

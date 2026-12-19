@@ -403,8 +403,6 @@ func concurrentThreadReplay(result any) bool {
 		return r.Replayed
 	case thread.StartResult:
 		return r.Replayed
-	case thread.RestartResult:
-		return r.Replayed
 	case thread.AskResult:
 		return r.Replayed
 	case thread.ReplyResult:

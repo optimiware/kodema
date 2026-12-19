@@ -80,23 +80,11 @@ func turnHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			var pinned *turn.PinnedContext
-			if request.PinnedContext != nil {
-				pinned = &turn.PinnedContext{
-					RepositoryResourceID: request.PinnedContext.RepositoryResourceID,
-					Repository:           request.PinnedContext.Repository,
-					WorkRef:              request.PinnedContext.WorkRef,
-					WorkCommit:           request.PinnedContext.WorkCommit,
-					PlanRef:              request.PinnedContext.PlanRef,
-					PlanRevision:         request.PinnedContext.PlanRevision,
-				}
-			}
 			claimed, err := svc.Claim(ctx, turn.ClaimCommand{
-				Actor:         call.Principal,
-				Scope:         call.Scope,
-				TurnID:        turn.TurnID(request.TurnID),
-				ClaimNonce:    request.ClaimNonce,
-				PinnedContext: pinned,
+				Actor:      call.Principal,
+				Scope:      call.Scope,
+				TurnID:     turn.TurnID(request.TurnID),
+				ClaimNonce: request.ClaimNonce,
 			})
 			if err != nil {
 				return api.Result{}, err

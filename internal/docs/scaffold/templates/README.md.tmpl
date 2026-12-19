@@ -73,7 +73,9 @@ and a guarded push. Publication requires verified settlement. Same-run checks se
 The supplied Git integrity check is advisory; add your project tests. Coding Build
 and verify use `settles_thread: false`. Artifact publication is a separate operation.
 
-## Legacy generic workflows (unbound threads only)
+## Generic workflows (unbound threads only)
+
+Inputs stay in `/kodema/inputs/`; metadata stays in `/kodema/thread/metadata.json`. For a new run, pass `--instruction` rather than relying on an input of the same name to populate the WorkOrder. To resume a published change, use the coding pipelines above.
 
 A generic, out-of-the-box 3-pipeline Software Development Life Cycle covering
 **implement -> verify -> review -> rebase/merge -> build -> publish** using

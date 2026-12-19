@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/identity"
@@ -33,6 +34,7 @@ type Resolver struct {
 // actual command and applies Guard in that same commit unit.
 type Result struct {
 	Definition                                  pipeline.Definition
+	Hash                                        [32]byte
 	Inputs                                      map[id.InputKey]string
 	Policy                                      pipeline.CodingPolicy
 	Binding                                     store.Row `json:"-"`
@@ -83,7 +85,7 @@ func (r Resolver) Resolve(ctx context.Context, actor authorize.Principal, scope 
 	if err != nil {
 		return Result{}, err
 	}
-	out, err := r.definition(ctx, scope, choice)
+	out, err := r.definition(ctx, scope, choice, true, nil)
 	if err != nil {
 		return Result{}, err
 	}
@@ -119,7 +121,7 @@ func (r Resolver) ValidateDefaults(ctx context.Context, scope tenancy.Scope, d t
 	}
 	choice := Choice{PipelineID: d.DefaultCodingPipelineID, AgentServiceID: d.DefaultAgentServiceID,
 		RepositoryResourceID: d.DefaultRepositoryResourceID, TargetRef: d.DefaultTargetRef}
-	out, err := r.definition(ctx, scope, choice)
+	out, err := r.definition(ctx, scope, choice, true, nil)
 	if err != nil {
 		return Result{}, err
 	}
@@ -134,23 +136,44 @@ func (r Resolver) ValidateDefaults(ctx context.Context, scope tenancy.Scope, d t
 	return out, nil
 }
 
-func (r Resolver) definition(ctx context.Context, scope tenancy.Scope, choice Choice) (Result, error) {
+// Stage pins an explicit definition without consulting Build defaults. A
+// continuation must still name the exact admitted YAML and producer.
+func (r Resolver) Stage(ctx context.Context, scope tenancy.Scope, key pipeline.PipelineID, hash *[32]byte, agent string) (Result, error) {
+	return r.definition(ctx, scope, Choice{PipelineID: string(key), AgentServiceID: agent}, false, hash)
+}
+
+func (r Resolver) definition(ctx context.Context, scope tenancy.Scope, choice Choice, build bool, expected *[32]byte) (Result, error) {
 	def, err := r.Reader.ReadCodingDefinition(ctx, scope, pipeline.PipelineID(choice.PipelineID))
 	if err != nil {
 		return Result{}, err
 	}
+	hash := sha256.Sum256(def.YAML)
+	changed := &api.Error{Code: api.CodeVersionConflict, Message: "interrupted pipeline or producer changed", Details: &api.ContinuityErrorDetails{Reason: "selection_changed"}}
 	if string(def.ID) != choice.PipelineID || def.Version == 0 {
+		if !build {
+			return Result{}, changed
+		}
 		return Result{}, fault.New(fault.NotFound, "coding pipeline not found")
 	}
+	if !build && (len(def.YAML) == 0 || expected != nil && *expected != hash) {
+		return Result{}, changed
+	}
 	policy, err := pipeline.InspectCoding(def.YAML)
-	if err != nil || !policy.BuildEligible {
+	if build && (err != nil || !policy.BuildEligible) {
 		return Result{}, invalid("ineligible_pipeline", "pipeline_id", "choose a non-completing Build pipeline with one revision producer")
 	}
-	if choice.AgentServiceID != "" && choice.AgentServiceID != policy.ProducerServiceID {
-		return Result{}, invalid("invalid_field", "agent_service_id", "agent must match the pipeline's fixed service producer")
+	if err != nil {
+		return Result{}, err
 	}
-	hash := sha256.Sum256(def.YAML)
-	out := Result{Definition: def, Policy: policy, Inputs: choice.Inputs}
+	if choice.AgentServiceID != policy.ProducerServiceID {
+		if expected != nil {
+			return Result{}, changed
+		}
+		if choice.AgentServiceID != "" {
+			return Result{}, invalid("invalid_field", "agent_service_id", "agent must match the pipeline's fixed service producer")
+		}
+	}
+	out := Result{Definition: def, Hash: hash, Policy: policy, Inputs: choice.Inputs}
 	out.locks = []store.Lock{{Table: "pipelines", IDs: []string{choice.PipelineID}, ExpectVersion: def.Version,
 		Expect: map[string]any{"yaml_sha256": hash[:]}}}
 	if policy.ProducerServiceID != "" {
@@ -158,10 +181,15 @@ func (r Resolver) definition(ctx context.Context, scope tenancy.Scope, choice Ch
 		if err != nil {
 			return Result{}, err
 		}
-		if agent.Scope != scope || string(agent.ID) != policy.ProducerServiceID {
+		matched := agent.Scope == scope && string(agent.ID) == policy.ProducerServiceID
+		active := agent.Active() && agent.Version != 0 && agent.HasCapability(service.CapabilityAgent)
+		if !build && (!matched || !active) {
+			return Result{}, fault.New(fault.Forbidden, "interrupted producer is unavailable")
+		}
+		if !matched {
 			return Result{}, fault.New(fault.NotFound, "project agent not found")
 		}
-		if !agent.Active() || agent.Version == 0 || !agent.HasCapability(service.CapabilityAgent) {
+		if !active {
 			return Result{}, invalid("ineligible_pipeline", "agent_service_id", "producer must be an enabled project agent")
 		}
 		out.AgentVersion = agent.Version

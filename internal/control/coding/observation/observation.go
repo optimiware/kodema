@@ -14,6 +14,7 @@ import (
 type FirstBinding struct {
 	Binding   store.Row // exact selection, never caller-provided metadata
 	TargetRef string
+	Explore   bool // observe the source only; do not reserve a work ref
 }
 
 // Source distinguishes a live authenticated caller from a Control-owned

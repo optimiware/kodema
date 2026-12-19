@@ -152,32 +152,17 @@ func ValidateWrite(write Write) error {
 	if write.Table == KVObjectsTable && !write.Insert {
 		return fault.New(fault.InvalidInput, "kv_objects is write-once immutable and does not allow updates or deletes")
 	}
-	if write.Delete {
-		if len(write.Values) > 0 {
-			return fault.New(fault.InvalidInput, "a delete cannot carry value columns")
-		}
-		switch {
-		case hasVersion && write.ExpectVersion == 0:
-			return fault.New(fault.InvalidInput, fmt.Sprintf("a delete from %q must carry its expected version", write.Table))
-		case !hasVersion && write.ExpectVersion != 0:
-			return fault.New(fault.InvalidInput, fmt.Sprintf("table %q has no version column", write.Table))
-		case !hasVersion && len(write.Expect) == 0:
-			return fault.New(fault.InvalidInput, fmt.Sprintf("a delete from %q must carry an explicit expected-column guard", write.Table))
-		}
-	}
-	if write.Insert && write.ExpectVersion != 0 {
+	switch {
+	case write.Delete && len(write.Values) > 0:
+		return fault.New(fault.InvalidInput, "a delete cannot carry value columns")
+	case write.Insert && write.ExpectVersion != 0:
 		return fault.New(fault.InvalidInput, "an insert cannot carry an expected version")
-	}
-	if !write.Insert && !write.Delete {
-		switch {
-		case hasVersion && write.ExpectVersion == 0:
-			return fault.New(fault.InvalidInput, fmt.Sprintf("an update to %q must carry its expected version", write.Table))
-		case !hasVersion && write.ExpectVersion != 0:
-			return fault.New(fault.InvalidInput, fmt.Sprintf("table %q has no version column", write.Table))
-		}
-		if write.Table == "threads" && len(write.Expect) == 0 {
-			return fault.New(fault.InvalidInput, "a task update must carry an explicit expected-column guard")
-		}
+	case !write.Insert && hasVersion && write.ExpectVersion == 0:
+		return fault.New(fault.InvalidInput, fmt.Sprintf("a mutation of %q must carry its expected version", write.Table))
+	case !hasVersion && write.ExpectVersion != 0:
+		return fault.New(fault.InvalidInput, fmt.Sprintf("table %q has no version column", write.Table))
+	case !write.Insert && !hasVersion && (write.Delete || write.Table == "threads") && len(write.Expect) == 0:
+		return fault.New(fault.InvalidInput, fmt.Sprintf("a mutation of %q must carry an explicit expected-column guard", write.Table))
 	}
 	if write.Table == "events" {
 		return validateEventPublishWrite(write)

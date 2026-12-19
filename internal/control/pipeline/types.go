@@ -17,7 +17,10 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -80,45 +83,8 @@ type InputSpec struct {
 // without a default, and values that do not parse as their declared kind are
 // refused with invalid_input.
 func ValidateInputs(specs []InputSpec, values map[id.InputKey]string) error {
-	declared := make(map[id.InputKey]InputSpec, len(specs))
-	for _, spec := range specs {
-		if spec.From != "" {
-			return invalidInputf("input %q requires a resolved coding context", spec.Key)
-		}
-		if _, err := id.ParseInputKey(string(spec.Key)); err != nil {
-			return fault.Wrap(fault.InvalidInput, "declared input key is invalid", err)
-		}
-		if !spec.Kind.Valid() {
-			return fault.New(fault.InvalidInput, fmt.Sprintf("declared input %q has unknown kind %q", spec.Key, spec.Kind))
-		}
-		if _, duplicate := declared[spec.Key]; duplicate {
-			return fault.New(fault.InvalidInput, fmt.Sprintf("declared input %q is duplicated", spec.Key))
-		}
-		if spec.Default != nil {
-			if err := validateInputValue(spec, *spec.Default); err != nil {
-				return fault.Wrap(fault.InvalidInput, fmt.Sprintf("declared input %q has invalid default", spec.Key), err)
-			}
-		}
-		declared[spec.Key] = spec
-	}
-	for key, value := range values {
-		spec, ok := declared[key]
-		if !ok {
-			return fault.New(fault.InvalidInput, fmt.Sprintf("input %q is not declared", key))
-		}
-		if err := validateInputValue(spec, value); err != nil {
-			return err
-		}
-	}
-	for _, spec := range specs {
-		if !spec.Required || spec.Default != nil {
-			continue
-		}
-		if _, present := values[spec.Key]; !present {
-			return fault.New(fault.InvalidInput, fmt.Sprintf("required input %q is missing", spec.Key))
-		}
-	}
-	return nil
+	_, _, err := resolveInputs(specs, values, nil)
+	return err
 }
 
 // ResolveInputs validates caller-supplied inputs against specs and returns a
@@ -126,29 +92,14 @@ func ValidateInputs(specs []InputSpec, values map[id.InputKey]string) error {
 // omitted inputs that declare a Default. Omitted optional inputs with no
 // Default remain absent from the returned map. Caller values are never mutated.
 func ResolveInputs(specs []InputSpec, values map[id.InputKey]string) (map[id.InputKey]string, error) {
-	if err := ValidateInputs(specs, values); err != nil {
-		return nil, err
-	}
-	var resolved map[id.InputKey]string
-	if len(values) > 0 {
-		resolved = cloneInputs(values)
-	}
-	for _, spec := range specs {
-		if spec.Default == nil {
-			continue
-		}
-		if _, present := resolved[spec.Key]; present {
-			continue
-		}
-		if resolved == nil {
-			resolved = make(map[id.InputKey]string)
-		}
-		resolved[spec.Key] = *spec.Default
-	}
-	return resolved, nil
+	resolved, _, err := resolveInputs(specs, values, nil)
+	return resolved, err
 }
 
 func validateInputValue(spec InputSpec, value string) error {
+	if !utf8.ValidString(value) || strings.ContainsRune(value, 0) || len(value) > api.MaxRequestBytes {
+		return invalidInputf("invalid input %q", spec.Key)
+	}
 	switch spec.Kind {
 	case InputString:
 		return nil
@@ -224,6 +175,8 @@ type PushTrigger struct {
 	Refs       []string            `json:"refs"`
 }
 
+type WorkOrder = api.WorkOrderDocument
+
 // CloneWorkOrder detaches the nested pin, feedback and run pointers for each
 // consumer of the admitted order. Presence of an empty v2 collection matters.
 func CloneWorkOrder(order *WorkOrder) *WorkOrder {
@@ -237,7 +190,7 @@ func CloneWorkOrder(order *WorkOrder) *WorkOrder {
 	for i := range out.Feedback {
 		out.Feedback[i].References = slices.Clone(order.Feedback[i].References)
 	}
-	out.CodingRevision = order.cloneRevision()
+	out.CodingRevision = order.CodingRevision.Clone()
 	return &out
 }
 
@@ -260,7 +213,6 @@ type SnapshotInput struct {
 	References      []string
 	Metadata        map[string]string
 	CompletesThread *bool
-	SettlesThread   *bool
 	WritesWorkRef   *bool
 	WorkOrder       *WorkOrder
 
@@ -294,7 +246,6 @@ type Snapshot struct {
 	References      []string               `json:"references,omitempty"`
 	Metadata        map[string]string      `json:"metadata,omitempty"`
 	CompletesThread *bool                  `json:"completes_thread,omitempty"`
-	SettlesThread   *bool                  `json:"settles_thread,omitempty"`
 	WritesWorkRef   *bool                  `json:"writes_work_ref,omitempty"`
 	WorkOrder       *WorkOrder             `json:"work_order,omitempty"`
 
@@ -307,49 +258,50 @@ type Snapshot struct {
 	coding bool // retain admission kind even if a mutable projection is cleared
 }
 
-// NewSnapshot validates and copies one admission snapshot. Empty YAML is
-// refused: a pipeline always has exact admitted bytes.
-func NewSnapshot(input SnapshotInput) (Snapshot, error) {
-	if len(input.YAML) == 0 {
-		return Snapshot{}, fault.New(fault.InvalidInput, "admitted yaml is empty")
+// validate is shared by construction and both persistence boundaries.
+func (s Snapshot) validate() error {
+	if len(s.yaml) == 0 {
+		return invalidInputf("admitted yaml is empty")
 	}
-	if err := DefaultLimits.CheckYAMLBytes(len(input.YAML)); err != nil {
-		return Snapshot{}, err
+	if err := DefaultLimits.CheckYAMLBytes(len(s.yaml)); err != nil {
+		return err
 	}
-	for _, image := range input.Images {
-		if image.Reference == "" || image.Digest == "" {
-			return Snapshot{}, fault.New(fault.InvalidInput, "pinned image requires a reference and a digest")
-		}
+	if err := definition.ValidateBudget(s.Budget); err != nil {
+		return err
 	}
-	for _, name := range input.SecretNames {
-		if _, err := id.ParseSecretName(string(name)); err != nil {
-			return Snapshot{}, fault.Wrap(fault.InvalidInput, "snapshot secret name is invalid", err)
-		}
-	}
-	for _, requirement := range input.Requirements {
+	for _, requirement := range s.Requirements {
 		if requirement == "" {
-			return Snapshot{}, fault.New(fault.InvalidInput, "snapshot runtime requirement is empty")
+			return invalidInputf("snapshot runtime requirement is empty")
 		}
 	}
-	if err := definition.ValidateBudget(input.Budget); err != nil {
-		return Snapshot{}, err
+	if err := s.validateRuntime(); err != nil {
+		return err
 	}
-	var budget *definition.Budget
-	if input.Budget != nil {
-		copied := *input.Budget
-		budget = &copied
+	return s.validateOrder()
+}
+
+func (s Snapshot) validateRuntime() error {
+	for _, image := range s.Images {
+		if image.Reference == "" || image.Digest == "" {
+			return invalidInputf("pinned image requires a reference and a digest")
+		}
 	}
-	coding := input.WorkOrder != nil && input.WorkOrder.Version == 2
-	if coding && (input.CompletesThread == nil || input.WritesWorkRef == nil || input.SettlesThread != nil) {
-		return Snapshot{}, invalidInputf("coding admission requires explicit effective policies")
+	for _, name := range s.SecretNames {
+		if _, err := id.ParseSecretName(string(name)); err != nil {
+			return invalidInputWrap("snapshot secret name is invalid", err)
+		}
 	}
-	yaml := append([]byte(nil), input.YAML...)
-	effective := Snapshot{CompletesThread: input.CompletesThread, SettlesThread: input.SettlesThread}.CompletesThreadOnSuccess()
+	return nil
+}
+
+// NewSnapshot takes ownership of a detached copy of the admission.
+func NewSnapshot(input SnapshotInput) (Snapshot, error) {
+	yaml := slices.Clone(input.YAML)
 	snapshot := Snapshot{
 		YAMLSHA256:      sha256.Sum256(yaml),
-		Inputs:          cloneInputs(input.Inputs),
-		Env:             cloneEnv(input.Env),
-		Budget:          budget,
+		Inputs:          maps.Clone(input.Inputs),
+		Env:             slices.Clone(input.Env),
+		Budget:          clonePointer(input.Budget),
 		Images:          append([]PinnedImage(nil), input.Images...),
 		SecretNames:     append([]id.SecretName(nil), input.SecretNames...),
 		Requirements:    append([]string(nil), input.Requirements...),
@@ -357,28 +309,48 @@ func NewSnapshot(input SnapshotInput) (Snapshot, error) {
 		ParentID:        input.ParentID,
 		Title:           input.Title,
 		Description:     input.Description,
-		Conversation:    cloneBytes(input.Conversation),
+		Conversation:    slices.Clone(input.Conversation),
 		References:      append([]string(nil), input.References...),
-		Metadata:        cloneMetadata(input.Metadata),
-		CompletesThread: &effective,
-		WritesWorkRef:   cloneOptionalBool(input.WritesWorkRef),
+		Metadata:        maps.Clone(input.Metadata),
+		CompletesThread: clonePointer(input.CompletesThread),
+		WritesWorkRef:   clonePointer(input.WritesWorkRef),
 		WorkOrder:       CloneWorkOrder(input.WorkOrder),
 		yaml:            yaml,
-		coding:          coding,
+		coding:          input.WorkOrder.IsCoding(),
 
 		InputBindings:       maps.Clone(input.InputBindings),
 		ExplicitInstruction: input.ExplicitInstruction,
 	}
-	if err := snapshot.validateBindings(); err != nil {
+	if err := snapshot.validate(); err != nil {
 		return Snapshot{}, err
 	}
+	if snapshot.CompletesThread == nil {
+		snapshot.CompletesThread = new(true)
+	}
 	return snapshot, nil
+}
+
+// Restore attaches the exact YAML to a freshly decoded snapshot. Verify the
+// recorded digest and original declarations before applying historical defaults.
+func (s Snapshot) Restore(yaml []byte, actions []AdmittedAction) (Snapshot, error) {
+	if s.yaml != nil {
+		return Snapshot{}, invalidInputf("cannot replace an admitted definition")
+	}
+	s.yaml = slices.Clone(yaml)
+	s.coding = s.WorkOrder.IsCoding()
+	if err := s.ValidateRevisions(actions); err != nil {
+		return Snapshot{}, err
+	}
+	if s.CompletesThread == nil {
+		s.CompletesThread = new(true)
+	}
+	return s, nil
 }
 
 // OrdinaryInputs returns a detached continuation input set, including resolved
 // defaults and explicit empty strings, without resubmitting trusted values.
 func (snapshot Snapshot) OrdinaryInputs() map[id.InputKey]string {
-	ordinary := cloneInputs(snapshot.Inputs)
+	ordinary := maps.Clone(snapshot.Inputs)
 	for key := range snapshot.InputBindings {
 		delete(ordinary, key)
 	}
@@ -386,43 +358,35 @@ func (snapshot Snapshot) OrdinaryInputs() map[id.InputKey]string {
 }
 
 // CompletesThreadOnSuccess reports whether this execution completing with
-// succeeded state completes its owning open thread. Historical snapshots
-// sometimes stored both the resolved value and the original YAML alias.
+// succeeded state completes its owning open thread.
 func (snapshot Snapshot) CompletesThreadOnSuccess() bool {
-	if snapshot.CompletesThread != nil {
-		return *snapshot.CompletesThread
-	}
-	return snapshot.SettlesThread == nil || *snapshot.SettlesThread
+	return snapshot.CompletesThread == nil || *snapshot.CompletesThread
 }
 
 // WritesWorkRefEnabled reports whether this execution is treated as a writer
 // for its thread's work ref. Conservative default: omitted/nil returns true so
 // any execution not explicitly declared read-only is serialized as a writer.
 func (snapshot Snapshot) WritesWorkRefEnabled() bool {
-	if snapshot.WritesWorkRef == nil {
-		return true
-	}
-	return *snapshot.WritesWorkRef
+	return snapshot.WritesWorkRef == nil || *snapshot.WritesWorkRef
 }
 
-func cloneOptionalBool(value *bool) *bool {
+func clonePointer[T any](value *T) *T {
 	if value == nil {
 		return nil
 	}
-	copied := *value
-	return &copied
+	return new(*value)
 }
 
 // YAMLBytes returns a copy of the exact admitted YAML bytes.
 func (snapshot Snapshot) YAMLBytes() []byte {
-	return append([]byte(nil), snapshot.yaml...)
+	return slices.Clone(snapshot.yaml)
 }
 
 // ConversationBytes returns a copy of the admitted task conversation. It is nil
 // when the execution is thread-free and non-nil (possibly empty) when a
 // conversation was admitted.
 func (snapshot Snapshot) ConversationBytes() []byte {
-	return cloneBytes(snapshot.Conversation)
+	return slices.Clone(snapshot.Conversation)
 }
 
 // HasConversation reports whether a task conversation was admitted. An admitted
@@ -435,49 +399,6 @@ func (snapshot Snapshot) HasConversation() bool {
 // HashHex returns the lowercase hex SHA-256 of the exact admitted YAML bytes.
 func (snapshot Snapshot) HashHex() string {
 	return hex.EncodeToString(snapshot.YAMLSHA256[:])
-}
-
-// cloneBytes copies exact bytes and preserves nil versus empty: an empty but
-// non-nil input stays empty and non-nil, because an admitted empty conversation
-// is different from an absent one.
-func cloneBytes(value []byte) []byte {
-	if value == nil {
-		return nil
-	}
-	out := make([]byte, len(value))
-	copy(out, value)
-	return out
-}
-
-func cloneEnv(values []definition.EnvVar) []definition.EnvVar {
-	if values == nil {
-		return nil
-	}
-	out := make([]definition.EnvVar, len(values))
-	copy(out, values)
-	return out
-}
-
-func cloneInputs(values map[id.InputKey]string) map[id.InputKey]string {
-	if values == nil {
-		return nil
-	}
-	out := make(map[id.InputKey]string, len(values))
-	for key, value := range values {
-		out[key] = value
-	}
-	return out
-}
-
-func cloneMetadata(values map[string]string) map[string]string {
-	if values == nil {
-		return nil
-	}
-	out := make(map[string]string, len(values))
-	for key, value := range values {
-		out[key] = value
-	}
-	return out
 }
 
 // Pipeline is one API-posted definition at its current version.

@@ -422,6 +422,9 @@ func (service *Service) AuthorizeCoding(ctx context.Context, q api.GitObservatio
 	if d, err := policy.AuthorizeRead(ReadRequest{Identity: actor}); err != nil || d != DecisionAllow {
 		return denied
 	}
+	if q.Explore {
+		return nil // read-only observation, including protected branches
+	}
 	if _, protected := policy.ApprovalFor(q.Ref); protected {
 		return denied
 	}
@@ -1322,9 +1325,7 @@ func (service *Service) verifyActorSubject(
 
 func (service *Service) checkWorkPush(ctx context.Context, req UpdateRequest, response api.VerifyResponse, pin api.CodingPin) error {
 	p := response.WorkPush
-	if p == nil || p.Validate() != nil || p.WorkAttempt != *req.WorkAttempt ||
-		p.RepositoryBindingVersion != pin.RepositoryBindingVersion || p.WorkRevision != pin.WorkRevision ||
-		p.CheckoutCommit != pin.CheckoutCommit || (p.OldTip == "") != pin.WorkRefUnborn ||
+	if p == nil || p.Validate() != nil || req.WorkAttempt == nil || *p != pin.WorkLease(*req.WorkAttempt) ||
 		p.OldTip != req.ExpectedBase || req.Candidate == p.CheckoutCommit ||
 		len(req.Candidate) != len(p.CheckoutCommit) ||
 		(response.Principal.Kind != "execution" && (response.Principal.Kind != "service" || !response.Principal.ProjectScoped)) {

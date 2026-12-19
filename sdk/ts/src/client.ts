@@ -278,7 +278,7 @@ const reasonStatuses = new Map<string, number>(Object.entries({
   work_ref_mismatch: 412,
 } satisfies Record<ContinuityDetails["reason"], 400 | 409 | 412>));
 
-function isCommit(value: unknown): value is string {
+export function isCommit(value: unknown): value is string {
   return typeof value === "string" &&
     /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value) && !/^0+$/.test(value);
 }

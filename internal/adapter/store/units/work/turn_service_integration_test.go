@@ -65,6 +65,10 @@ type turnTestEnv struct {
 }
 
 func newTurnTestEnv(t *testing.T) *turnTestEnv {
+	return newTurnTestEnvWithCheckout(t, nil)
+}
+
+func newTurnTestEnvWithCheckout(t *testing.T, checkout turn.CheckoutResolver) *turnTestEnv {
 	t.Helper()
 	ctx := context.Background()
 	scope := tenancy.Scope{TenantID: "tenant-1", ProjectID: "proj-1"}
@@ -114,6 +118,7 @@ func newTurnTestEnv(t *testing.T) *turnTestEnv {
 	}
 	svc, err := turn.NewService(turn.ServiceConfig{
 		Store:     turnStore,
+		Checkout:  checkout,
 		Services:  idAdapter,
 		Authority: idAdapter,
 		Clock:     clk,

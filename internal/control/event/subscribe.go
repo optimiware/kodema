@@ -39,12 +39,7 @@ type SubscribeConfig struct {
 // validated grant value only; it never opens a broker connection or stores a
 // credential.
 type Subscriber struct {
-	authorizer authorize.Authorizer
-	authority  authorize.AuthorityReader
-	principals identity.PrincipalReader
-	cursor     CursorPort
-	validity   CredentialValidity
-	clock      Clock
+	config SubscribeConfig
 }
 
 // NewSubscriber validates the composition and returns a subscriber.
@@ -63,14 +58,7 @@ func NewSubscriber(config SubscribeConfig) (*Subscriber, error) {
 	case config.Clock == nil:
 		return nil, fault.New(fault.InvalidInput, "event subscriber requires a clock")
 	}
-	return &Subscriber{
-		authorizer: config.Authorizer,
-		authority:  config.Authority,
-		principals: config.Principals,
-		cursor:     config.Cursor,
-		validity:   config.Validity,
-		clock:      config.Clock,
-	}, nil
+	return &Subscriber{config: config}, nil
 }
 
 // Setup authorizes event.subscribe, confirms the current principal and the
@@ -83,10 +71,10 @@ func (subscriber *Subscriber) Setup(ctx context.Context, command SubscribeComman
 	if err != nil {
 		return SubscribeGrant{}, err
 	}
-	if err := authorizeGrant(ctx, subscriber.authorizer, command.Actor, operation, command.Scope); err != nil {
+	if err := authorizeGrant(ctx, subscriber.config.Authorizer, command.Actor, operation, command.Scope); err != nil {
 		return SubscribeGrant{}, err
 	}
-	principal, err := confirmCurrentPrincipal(ctx, subscriber.principals, command.Actor, operation, command.Scope)
+	principal, err := confirmCurrentPrincipal(ctx, subscriber.config.Principals, command.Actor, operation, command.Scope)
 	if err != nil {
 		return SubscribeGrant{}, err
 	}
@@ -98,27 +86,27 @@ func (subscriber *Subscriber) Setup(ctx context.Context, command SubscribeComman
 	if err := setup.Validate(); err != nil {
 		return SubscribeGrant{}, err
 	}
-	reads := operationAuthorityReads(operation, command.Scope, principal.ID)
-	if err := confirmAuthority(ctx, subscriber.authority, reads); err != nil {
+	reads := operation.Reads(command.Scope, principal.ID)
+	if err := authorize.ConfirmCurrent(ctx, subscriber.config.Authority, reads); err != nil {
 		return SubscribeGrant{}, err
 	}
 
-	now := subscriber.clock.Now()
-	validUntil, err := subscriber.validity.ValidUntil(ctx, principal)
+	now := subscriber.config.Clock.Now()
+	validUntil, err := subscriber.config.Validity.ValidUntil(ctx, principal)
 	if err != nil {
 		return SubscribeGrant{}, err
 	}
 	if validUntil.IsZero() || !validUntil.After(now) {
 		return SubscribeGrant{}, fault.New(fault.Forbidden, "principal credential has no remaining validity")
 	}
-	current, err := subscriber.cursor.Cursor(ctx, command.Scope)
+	current, err := subscriber.config.Cursor.Cursor(ctx, command.Scope)
 	if err != nil {
 		return SubscribeGrant{}, err
 	}
 	if setup.Cursor > current {
 		return SubscribeGrant{}, fault.New(fault.InvalidInput, "event subscribe resume cursor is ahead of the committed event table")
 	}
-	if retained, ok := subscriber.cursor.(CheckpointPort); ok && setup.Cursor != 0 && setup.Cursor != current {
+	if retained, ok := subscriber.config.Cursor.(CheckpointPort); ok && setup.Cursor != 0 && setup.Cursor != current {
 		if err := retained.Checkpoint(ctx, command.Scope, setup.Cursor); err != nil {
 			return SubscribeGrant{}, err
 		}

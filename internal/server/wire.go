@@ -204,6 +204,33 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		}
 		return out, nil
 	}
+	var (
+		repositoryProvisioner opsapp.RepositoryProvisioner
+		scriptResolver        pipeline.ScriptResolver
+		gitTemplateFetcher    pipeline.GitTemplateFetcher
+		scriptExporter        ScriptExporter
+		liveRefHeadQuery      readers.LiveRefHeadQuery
+		companion             readers.CodingCompanion
+	)
+	if cfg.GitCompanion != nil {
+		provisioner, err := newHTTPRepositoryProvisioner(cfg)
+		if err != nil {
+			return nil, err
+		}
+		builder.addStop("git-companion-transport", provisioner.Close)
+		repositoryProvisioner = provisioner
+		scriptResolver = provisioner
+		gitTemplateFetcher = provisioner
+		scriptExporter = provisioner
+		liveRefHeadQuery = provisioner
+		companion = provisioner
+	}
+	codingGit := &readers.CodingGit{
+		DB: notifyingStore, Scanner: environment.scanner, Now: clock.Now, Live: companion,
+		CleanupFailure: func(err error) {
+			logger.Warn("Git observation guard requires reconciliation", "class", loopFailureDetail(err))
+		},
+	}
 	turnStoreAdapter, err := work.NewTurns(notifyingStore, environment.scanner, turnScopeLister)
 	if err != nil {
 		return nil, err
@@ -211,6 +238,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	var deliveryCoordinator *threadDeliveryCoordinator
 	turnService, err := turn.NewService(turn.ServiceConfig{
 		Store:     turnStoreAdapter,
+		Checkout:  codingGit.WithCheckout,
 		Services:  identityAdapter,
 		Authority: identityAdapter,
 		Clock:     clock,
@@ -299,27 +327,6 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	if err != nil {
 		return nil, err
 	}
-	var (
-		repositoryProvisioner opsapp.RepositoryProvisioner
-		scriptResolver        pipeline.ScriptResolver
-		gitTemplateFetcher    pipeline.GitTemplateFetcher
-		scriptExporter        ScriptExporter
-		liveRefHeadQuery      readers.LiveRefHeadQuery
-		companion             readers.CodingCompanion
-	)
-	if cfg.GitCompanion != nil {
-		provisioner, err := newHTTPRepositoryProvisioner(cfg)
-		if err != nil {
-			return nil, err
-		}
-		builder.addStop("git-companion-transport", provisioner.Close)
-		repositoryProvisioner = provisioner
-		scriptResolver = provisioner
-		gitTemplateFetcher = provisioner
-		scriptExporter = provisioner
-		liveRefHeadQuery = provisioner
-		companion = provisioner
-	}
 	pipelineManagement, err := pipeline.NewManagement(pipeline.ManagementConfig{
 		Clock:        clock,
 		IDs:          ids,
@@ -336,12 +343,6 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	admissionRefHeads, err := readers.NewAdmissionRefHeadResolverWithLive(environment.scanner, refHeadReader, liveRefHeadQuery)
 	if err != nil {
 		return nil, err
-	}
-	codingGit := &readers.CodingGit{
-		DB: notifyingStore, Scanner: environment.scanner, Principals: identityAdapter, Now: clock.Now, Live: companion,
-		CleanupFailure: func(err error) {
-			logger.Warn("Git observation guard requires reconciliation", "class", loopFailureDetail(err))
-		},
 	}
 	admissionRefHeads.Coding = codingGit
 	admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{
@@ -618,7 +619,7 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	if companion != nil {
 		coding = &thread.CodingAdmission{Reader: identityAdapter, Fences: taskAdapter,
 			RepairGit: codingGit, Repairs: taskAdapter,
-			Workspace: thread.GitWorkspace{Reader: admissionRefHeads.Coding}}
+			Workspace: admissionRefHeads.Coding}
 	}
 	taskService, err := thread.NewService(thread.ServiceConfig{
 		Coding:     coding,
@@ -933,7 +934,6 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		Validity:   environment.validity,
 		Tasks:      taskAdapter,
 		Executions: execReader,
-		Store:      notifyingStore,
 		Scanner:    environment.scanner,
 		KV:         kvStore,
 		Bus:        environment.threadBus,

@@ -35,7 +35,7 @@ func codingAction(row store.Row, c flow.Commit) (coding, producer bool, err erro
 	if err != nil {
 		return false, false, err
 	}
-	if w := doc.Snapshot.WorkOrder; w == nil || w.Version != 2 {
+	if w := doc.Snapshot.WorkOrder; !w.IsCoding() {
 		return false, false, nil
 	}
 	for _, d := range doc.Actions {

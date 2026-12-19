@@ -10,6 +10,7 @@ import (
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/adapter/store/storetest"
 	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
+	"github.com/optimiware/kodema/internal/control/coding/observation"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/request"
@@ -26,7 +27,7 @@ func intentContent(key string) receipt.Content {
 
 func checkStarterKind(t *testing.T, db backend, cfg thread.ServiceConfig, asker, responder identity.Principal) {
 	ctx := t.Context()
-	live := &storetest.SeededWorkspace{Target: strings.Repeat("a", 40)}
+	live := &storetest.SeededWorkspace{DB: db, Target: strings.Repeat("a", 40)}
 	cfg.Coding = &thread.CodingAdmission{Reader: cfg.Coding.Reader, Fences: cfg.Coding.Fences, Workspace: live}
 	s, err := thread.NewService(cfg)
 	must(t, err)
@@ -46,7 +47,7 @@ func checkStarterKind(t *testing.T, db backend, cfg thread.ServiceConfig, asker,
 	remove := func(table string) store.Write {
 		return store.Write{Table: table, ID: key, Delete: true, ExpectVersion: 1}
 	}
-	swap := func(thread.WorkspaceRequest) { write(remove("memberships"), service()) }
+	swap := func() { write(remove("memberships"), service()) }
 	restore := func() { live.Before = nil; write(remove("services"), human()) }
 	write(human())
 	run, err := s.Create(ctx, thread.CreateCommand{Actor: starter, Scope: scope, Title: "Starter kind", Start: true, CallerKey: key,
@@ -119,7 +120,7 @@ func checkStarterKind(t *testing.T, db backend, cfg thread.ServiceConfig, asker,
 		t.Fatalf("lost starter on reply: %+v", view.Selection)
 	}
 	ask.ExpectedLifecycleVersion, ask.CallerKey = resumed.LifecycleVersion, "kind-second"
-	swap(thread.WorkspaceRequest{})
+	swap()
 	_, err = s.Ask(ctx, ask)
 	requireClass(t, err, fault.Forbidden)
 	restore()
@@ -164,7 +165,7 @@ func checkRespondentCredential(t *testing.T, db backend, cfg thread.ServiceConfi
 	}
 	port := &beforeReply{ReplyPort: cfg.Replies}
 	cfg.Replies = port
-	live := &storetest.SeededWorkspace{Target: strings.Repeat("a", 40)}
+	live := &storetest.SeededWorkspace{DB: db, Target: strings.Repeat("a", 40)}
 	cfg.Coding = &thread.CodingAdmission{Reader: cfg.Coding.Reader, Fences: cfg.Coding.Fences, Workspace: live}
 	s, err := thread.NewService(cfg)
 	must(t, err)
@@ -215,7 +216,7 @@ func checkRespondentCredential(t *testing.T, db backend, cfg thread.ServiceConfi
 	issue(3, time.Unix(1, 0).UTC())
 	reply.Actor.Version = 4
 	refuse(fault.DeadlineExpired)
-	if path == "coding" && live.Outcomes[len(live.Outcomes)-1] != thread.WorkspaceRolledBack {
+	if path == "coding" && live.Outcomes[len(live.Outcomes)-1] != observation.RolledBack {
 		t.Fatal("refused respondent deadline did not roll back the observation")
 	}
 	issue(4, time.Now().UTC().Add(time.Hour))

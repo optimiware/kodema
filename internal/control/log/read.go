@@ -80,11 +80,7 @@ type ReadPage struct {
 
 // Reader is the authorized execution.logs.read operation service.
 type Reader struct {
-	authorizer authorize.Authorizer
-	authority  authorize.AuthorityReader
-	principals identity.PrincipalReader
-	ownership  ExecutionOwnershipReader
-	sink       RetainedSink
+	config ReaderConfig
 }
 
 // NewReader validates the retained-log operation boundary.
@@ -103,13 +99,7 @@ func NewReader(config ReaderConfig) (*Reader, error) {
 	case config.Clock == nil:
 		return nil, fault.New(fault.InternalFailure, "log reader requires a clock")
 	}
-	return &Reader{
-		authorizer: config.Authorizer,
-		authority:  config.Authority,
-		principals: config.Principals,
-		ownership:  config.Ownership,
-		sink:       config.Sink,
-	}, nil
+	return &Reader{config: config}, nil
 }
 
 // Read authorizes and serves one bounded retained-log page. The order is the
@@ -179,7 +169,7 @@ func (reader *Reader) authorize(ctx context.Context, actor authorize.Principal, 
 		}
 		decision, err = authorize.AuthorizeExecution(admitted, operationRead, scope)
 	} else {
-		decision, err = reader.authorizer.Authorize(ctx, actor, operationRead, scope)
+		decision, err = reader.config.Authorizer.Authorize(ctx, actor, operationRead, scope)
 	}
 	if err != nil {
 		if _, ok := fault.ClassOf(err); ok {
@@ -196,7 +186,7 @@ func (reader *Reader) authorize(ctx context.Context, actor authorize.Principal, 
 // confirmPrincipal re-reads the actor's current principal row so a previously
 // calculated allow never substitutes for current enablement, scope and kind.
 func (reader *Reader) confirmPrincipal(ctx context.Context, actor authorize.Principal) (identity.Principal, error) {
-	principal, err := reader.principals.ReadPrincipal(ctx, identity.PrincipalRequest{
+	principal, err := reader.config.Principals.ReadPrincipal(ctx, identity.PrincipalRequest{
 		Scope:       actor.Scope,
 		PrincipalID: actor.ID,
 	})
@@ -245,7 +235,7 @@ func (reader *Reader) confirmOwnTask(ctx context.Context, scope tenancy.Scope, e
 	if principal.ExecutionID == "" || principal.ExecutionID != executionID {
 		return fault.New(fault.Forbidden, "execution principal may read only its own task's current execution")
 	}
-	binding, err := reader.ownership.Ownership(ctx, scope, executionID)
+	binding, err := reader.config.Ownership.Ownership(ctx, scope, executionID)
 	if err != nil {
 		if class, ok := fault.ClassOf(err); ok {
 			if class == fault.NotFound {
@@ -292,11 +282,7 @@ func (reader *Reader) confirmAuthority(ctx context.Context, registered authorize
 	if len(reads) == 0 {
 		return nil
 	}
-	facts, err := reader.authority.Read(ctx, reads)
-	if err != nil {
-		return err
-	}
-	return authorize.Confirm(reads, facts)
+	return authorize.ConfirmCurrent(ctx, reader.config.Authority, reads)
 }
 
 // chunkPosition is the unique order key of one retained chunk. Append accepts
@@ -428,13 +414,13 @@ func (reader *Reader) fetchWindow(ctx context.Context, command ReadCommand, afte
 		Limit:       window,
 	}
 	if after == nil {
-		result, err := reader.sink.Read(ctx, request)
+		result, err := reader.config.Sink.Read(ctx, request)
 		if err != nil {
 			return ReadResult{}, mapSinkError(err)
 		}
 		return validateWindow(command, result, window, nil)
 	}
-	if pairSink, ok := reader.sink.(pairReader); ok {
+	if pairSink, ok := reader.config.Sink.(pairReader); ok {
 		request.AfterOffset = after.offset
 		result, err := pairSink.readAfterPair(ctx, request, after.sequence)
 		if err != nil {
@@ -461,7 +447,7 @@ func (reader *Reader) fetchOffsetWindow(ctx context.Context, command ReadCommand
 	for {
 		request.AfterOffset = lower
 		request.Limit = attempt
-		result, err := reader.sink.Read(ctx, request)
+		result, err := reader.config.Sink.Read(ctx, request)
 		if err != nil {
 			if attempt > window && isInvalidInput(err) {
 				// The sink capped the window below this attempt. Search the

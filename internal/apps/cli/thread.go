@@ -1016,36 +1016,18 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 	}
 
 	buildInvocation := func(pipelineID string) (api.Invocation, int) {
-		var (
-			input []byte
-			err   error
-		)
-		if restart {
-			req := api.ThreadRestartRequest{
-				ThreadRunOptions: admission.ThreadRunOptions,
-				ThreadID:         threadID,
-				Reason:           reasonFlag,
-				PipelineID:       pipelineID,
-				Inputs:           inputs,
-				CompletesThread:  completesThread,
-			}
-			if err := req.Validate(); err != nil {
-				return api.Invocation{}, usage(ports.Err, publicMessage(err))
-			}
-			input, err = json.Marshal(req)
-		} else {
-			req := api.ThreadStartRequest{
-				ThreadRunOptions: admission.ThreadRunOptions,
-				ThreadID:         threadID,
-				PipelineID:       pipelineID,
-				Inputs:           inputs,
-				CompletesThread:  completesThread,
-			}
-			if err := req.Validate(); err != nil {
-				return api.Invocation{}, usage(ports.Err, publicMessage(err))
-			}
-			input, err = json.Marshal(req)
+		run := api.ThreadRestartRequest{
+			ThreadRunOptions: admission.ThreadRunOptions, ThreadID: threadID, Reason: reasonFlag,
+			PipelineID: pipelineID, Inputs: inputs, CompletesThread: completesThread,
 		}
+		var req interface{ Validate() error } = run.StartRequest()
+		if restart {
+			req = run
+		}
+		if err := req.Validate(); err != nil {
+			return api.Invocation{}, usage(ports.Err, publicMessage(err))
+		}
+		input, err := json.Marshal(req)
 		if err != nil {
 			return api.Invocation{}, failure(ports.Err, err)
 		}
@@ -1097,26 +1079,15 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 		}
 		return ExitSuccess
 	}
-	if restart {
-		var restarted api.ThreadRestartResult
-		if err := json.Unmarshal(result.Body, &restarted); err != nil || restarted.ExecutionID == "" {
-			fmt.Fprintf(ports.Out, "restarted thread %s\n", threadID)
-			return ExitSuccess
-		}
-		fmt.Fprintf(ports.Out, "thread_id\t%s\nexecution_id\t%s\n", threadID, restarted.ExecutionID)
-		if restarted.SupersededExecution != "" {
-			fmt.Fprintf(ports.Out, "superseded_execution\t%s\n", restarted.SupersededExecution)
-		}
-		fmt.Fprintf(ports.Out, "lifecycle_version\t%d\n", restarted.LifecycleVersion)
-		return ExitSuccess
-	}
-	var started api.ThreadStartResult
+	var started api.ThreadRestartResult
 	if err := json.Unmarshal(result.Body, &started); err != nil || started.ExecutionID == "" {
-		fmt.Fprintf(ports.Out, "started thread %s\n", threadID)
-		return ExitSuccess
+		return failure(ports.Err, fmt.Errorf("admission returned incomplete identifiers; inspect thread %s before resubmitting", threadID))
 	}
-	fmt.Fprintf(ports.Out, "thread_id\t%s\nexecution_id\t%s\nlifecycle_version\t%d\n",
-		threadID, started.ExecutionID, started.LifecycleVersion)
+	fmt.Fprintf(ports.Out, "thread_id\t%s\nexecution_id\t%s\n", threadID, started.ExecutionID)
+	if started.SupersededExecution != "" {
+		fmt.Fprintf(ports.Out, "superseded_execution\t%s\n", started.SupersededExecution)
+	}
+	fmt.Fprintf(ports.Out, "lifecycle_version\t%d\n", started.LifecycleVersion)
 	return ExitSuccess
 }
 

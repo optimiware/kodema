@@ -11,6 +11,7 @@ import (
 	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/store/guard"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	tenancyadmin "github.com/optimiware/kodema/internal/control/tenancy/admin"
 	"github.com/optimiware/kodema/internal/fault"
@@ -303,7 +304,7 @@ func (a *Adapter) GrantMembership(ctx context.Context, unit tenancyadmin.Members
 		// absence guard on the membership unique key and the insert of a NEW
 		// row identity. Version alone is not the target identity, so the guard,
 		// not the optimistic version, serializes two concurrent first grants.
-		locks = append(locks, membershipAbsenceLock(unit.Owner, unit.Membership.PrincipalID))
+		locks = append(locks, guard.MembershipAbsence(unit.Owner, unit.Membership.PrincipalID))
 		write = store.Write{
 			Table:  "memberships",
 			ID:     rowID,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/request"
@@ -17,19 +18,14 @@ import (
 )
 
 func PinExpectation(p api.CodingPin) map[string]any {
-	return map[string]any{
-		"repository_resource_id": p.RepositoryResourceID, "repository_binding_version": int64(p.RepositoryBindingVersion),
-		"repository": p.Repository, "target_ref": p.TargetRef, "base_commit": p.BaseCommit,
-		"work_ref": p.WorkRef, "work_ref_unborn": p.WorkRefUnborn,
-		"work_commit": p.WorkCommit, "work_revision": int64(p.WorkRevision),
-	}
+	return store.RevisionExpectation(coding.FromPin(p))
 }
 
 // DeliveryExpectation is checked during discovery and consumed as a CAS
 // during progress. Never let a deferred success close a repaired thread.
 func (doc Admitted) DeliveryExpectation(threadID string) map[string]any {
 	w := doc.Snapshot.WorkOrder
-	if w == nil || w.Version != 2 || w.Intent != api.IntentDelivery || w.ThreadID != threadID ||
+	if !w.IsCoding() || w.Intent != api.IntentDelivery || w.ThreadID != threadID ||
 		!doc.Snapshot.CompletesThreadOnSuccess() || !doc.Snapshot.WritesWorkRefEnabled() {
 		return nil
 	}
@@ -109,7 +105,7 @@ func ReviewLock(ctx context.Context, db store.Executor, scanner store.Scanner, s
 		return nil, fault.New(fault.Forbidden, "reader review cannot authorize a Git update")
 	}
 	w := doc.Snapshot.WorkOrder
-	if w == nil || w.Version != 2 {
+	if !w.IsCoding() {
 		return nil, nil
 	}
 	exec, _ := row.Values["id"].(string)

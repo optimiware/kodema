@@ -8,6 +8,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/inbox"
 	"github.com/optimiware/kodema/internal/control/pipeline"
+	"github.com/optimiware/kodema/internal/control/receipt"
 	shellrequest "github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/thread"
@@ -16,6 +17,15 @@ import (
 	"github.com/optimiware/kodema/internal/id"
 	"github.com/optimiware/kodema/internal/transport/ops"
 )
+
+func startCommand(call ops.AuthorizedCall, version uint64, request api.ThreadStartRequest, content receipt.Content) thread.StartCommand {
+	return thread.StartCommand{
+		Actor: call.Principal, Scope: call.Scope, ThreadID: id.ThreadID(request.ThreadID),
+		ExpectedLifecycleVersion: version, Run: request.ThreadRunOptions,
+		PipelineID: pipelineIDOf(request.PipelineID), Inputs: inputsOf(request.Inputs),
+		CompletesThread: request.CompletesThread, CallerKey: call.Request.IdempotencyKey, Content: content,
+	}
+}
 
 // taskHandlers binds task creation, conversation, lifecycle and reads.
 func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
@@ -236,18 +246,8 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Start, thread.StartCommand{
-				Run:                      request.ThreadRunOptions,
-				Actor:                    call.Principal,
-				Scope:                    call.Scope,
-				ThreadID:                 id.ThreadID(request.ThreadID),
-				ExpectedLifecycleVersion: version,
-				PipelineID:               pipelineIDOf(request.PipelineID),
-				Inputs:                   inputsOf(request.Inputs),
-				CompletesThread:          request.CompletesThread,
-				CallerKey:                call.Request.IdempotencyKey,
-				Content:                  receiptContent(call, request),
-			})
+			content := receiptContent(call, request)
+			committed, err := recordedCommand(ctx, deps, call, content, deps.Tasks.Start, startCommand(call, version, request, content))
 			if err != nil {
 				return api.Result{}, err
 			}
@@ -265,18 +265,10 @@ func taskHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 			if err != nil {
 				return api.Result{}, err
 			}
-			committed, err := recordedCommand(ctx, deps, call, receiptContent(call, request), deps.Tasks.Restart, thread.RestartCommand{
-				Run:                      request.ThreadRunOptions,
-				Actor:                    call.Principal,
-				Scope:                    call.Scope,
-				ThreadID:                 id.ThreadID(request.ThreadID),
-				ExpectedLifecycleVersion: version,
-				Reason:                   request.Reason,
-				PipelineID:               pipelineIDOf(request.PipelineID),
-				Inputs:                   inputsOf(request.Inputs),
-				CompletesThread:          request.CompletesThread,
-				CallerKey:                call.Request.IdempotencyKey,
-				Content:                  receiptContent(call, request),
+			content := receiptContent(call, request)
+			committed, err := recordedCommand(ctx, deps, call, content, deps.Tasks.Restart, thread.RestartCommand{
+				StartCommand: startCommand(call, version, request.StartRequest(), content),
+				Reason:       request.Reason,
 			})
 			if err != nil {
 				return api.Result{}, err

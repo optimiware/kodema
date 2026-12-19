@@ -28,7 +28,12 @@ type managedVerifier struct {
 func (v *managedVerifier) WorkRepository(context.Context, string) (api.CodingPin, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	var published string
+	if v.lease.WorkRevision > 0 {
+		published = v.lease.CheckoutCommit
+	}
 	return api.CodingPin{Repository: "shop/web", RepositoryResourceID: "res-shop", WorkRef: "refs/heads/work/t1",
+		WorkCommit: published,
 		CodingRevision: api.CodingRevision{RepositoryBindingVersion: v.lease.RepositoryBindingVersion, WorkRevision: v.lease.WorkRevision,
 			WorkRefUnborn: v.lease.OldTip == "", CheckoutCommit: v.lease.CheckoutCommit}}, nil
 }

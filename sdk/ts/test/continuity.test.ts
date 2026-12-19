@@ -7,9 +7,19 @@ import {
   KodemaClient,
   restartThread,
   startThread,
+  workGuard,
   type StartThreadCommand,
   type ExecutionWorkOrder,
 } from "../src/index.js";
+
+it("captures both candidate guards without guessing a missing revision", () => {
+  const commit = "b".repeat(40);
+  assert.deepEqual(workGuard(), { expected_work_commit: "", expected_work_revision: 0 });
+  assert.deepEqual(workGuard({ work_commit: commit, work_revision: 3 }),
+    { expected_work_commit: commit, expected_work_revision: 3 });
+  assert.throws(() => workGuard({ work_commit: commit }), /Incomplete/);
+  assert.throws(() => workGuard({ work_revision: 3 }), /Incomplete/);
+});
 
 it("uses the independent coding defaults version across read, replace and clear", async () => {
   const path = "/api/v1/projects/{project}/coding-defaults";

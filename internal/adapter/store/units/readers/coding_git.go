@@ -4,18 +4,20 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"reflect"
 	"slices"
 	"time"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/adapter/store/units/authrow"
 	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/coding/observation"
 	"github.com/optimiware/kodema/internal/control/identity"
+	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/resource"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/turn"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
@@ -28,11 +30,10 @@ type CodingCompanion interface {
 
 // CodingGit has deliberately no dependency on the verified-event projection.
 type CodingGit struct {
-	DB         store.Executor
-	Scanner    store.Scanner
-	Principals identity.PrincipalReader
-	Live       CodingCompanion
-	Now        func() time.Time
+	DB      store.Executor
+	Scanner store.Scanner
+	Live    CodingCompanion
+	Now     func() time.Time
 	// CleanupFailure records an outstanding durable guard. It must never
 	// replace a committed result with a retryable failure.
 	CleanupFailure func(error)
@@ -58,13 +59,13 @@ func (g *CodingGit) withAccess(ctx context.Context, req observation.Request, rep
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if g == nil || g.Live == nil || g.DB == nil || g.Principals == nil || g.Now == nil || g.Scanner == nil {
+	if g == nil || g.Live == nil || g.DB == nil || g.Now == nil || g.Scanner == nil {
 		return fault.New(fault.DependencyUnavailable, "live Git observation unavailable")
 	}
 	if req.Scope.Validate() != nil || !req.Scope.ProjectScoped() || !id.Valid(string(req.ThreadID)) {
 		return fault.New(fault.InvalidInput, "invalid Git observation scope")
 	}
-	actor, err := g.currentActor(ctx, req)
+	actor, locks, err := g.currentActor(ctx, req)
 	if err != nil {
 		return err
 	}
@@ -72,12 +73,12 @@ func (g *CodingGit) withAccess(ctx context.Context, req observation.Request, rep
 	if replay != nil {
 		f.Binding, err = g.DB.Read(ctx, req.Scope, "resource_bindings", replay.BindingID)
 	} else {
-		f, err = g.fence(ctx, req)
+		f, err = ReadWorkspaceFence(ctx, g.DB, req)
 	}
 	if err != nil {
 		return err
 	}
-	b, err := bindingFromRow(f.Binding)
+	b, err := f.Binding.DecodeBinding()
 	if err != nil {
 		return err
 	}
@@ -89,17 +90,14 @@ func (g *CodingGit) withAccess(ctx context.Context, req observation.Request, rep
 		string(b.EnforcingService) != g.Live.DefaultServiceID(req.Scope.TenantID) {
 		return fault.New(fault.Forbidden, "Git binding refused")
 	}
-	svc, err := g.Principals.ReadPrincipal(ctx, identity.PrincipalRequest{Scope: req.Scope, PrincipalID: id.PrincipalID(b.EnforcingService)})
+	svc, guards, err := authrow.GitPrincipal(ctx, g.DB, g.Scanner, req.Scope, id.PrincipalID(b.EnforcingService))
 	if err != nil {
 		return err
 	}
-	if svc.ID != id.PrincipalID(b.EnforcingService) || !svc.Enabled || svc.Kind != identity.KindService || !svc.Scope.Contains(req.Scope) {
+	if svc.Kind != identity.KindService {
 		return fault.New(fault.Forbidden, "Git service unavailable")
 	}
-	locks, err := g.authority(ctx, req.Scope, actor, svc, req.Source)
-	if err != nil {
-		return err
-	}
+	locks = append(locks, guards...)
 	if replay != nil {
 		lock, digest, err := store.ObserveCodingBinding(f.Binding, replay.ResourceID, replay.Repository, replay.Version)
 		if err != nil || digest != replay.BindingSHA256 || lock.IDs[0] != replay.BindingID {
@@ -162,7 +160,9 @@ func (g *CodingGit) withAccess(ctx context.Context, req observation.Request, rep
 	for i, role := range actor.Roles {
 		q.Roles[i] = string(role)
 	}
-	if req.First != nil || req.ObserveTarget {
+	if req.First != nil && req.First.Explore {
+		q.Explore, q.FenceReceives, q.Ref = true, false, req.First.TargetRef
+	} else if req.First != nil || req.ObserveTarget {
 		q.TargetRef = f.Pin.TargetRef
 	}
 	if !q.Valid() {
@@ -201,7 +201,7 @@ func (g *CodingGit) withAccess(ctx context.Context, req observation.Request, rep
 	result, observationErr := g.Live.ObserveGit(ctx, q)
 	// Even a refusal (missing target, ancestry conflict) can disclose Git
 	// facts. Confirm the original locks before exposing any worker outcome.
-	rechecked, err := g.fence(ctx, req)
+	rechecked, err := ReadWorkspaceFence(ctx, g.DB, req)
 	if err != nil {
 		return err
 	}
@@ -222,7 +222,7 @@ func (g *CodingGit) withAccess(ctx context.Context, req observation.Request, rep
 	if !result.Matches(q) {
 		return fault.New(fault.DependencyUnavailable, "unconfirmed Git observation")
 	}
-	if req.First != nil {
+	if req.First != nil && !req.First.Explore {
 		f.Pin.BaseCommit = result.TargetCommit
 	}
 	if err := ctx.Err(); err != nil {
@@ -245,187 +245,149 @@ func (g *CodingGit) withAccess(ctx context.Context, req observation.Request, rep
 	}
 }
 
-func (g *CodingGit) currentActor(ctx context.Context, req observation.Request) (identity.Principal, error) {
+func (g *CodingGit) currentActor(ctx context.Context, req observation.Request) (identity.Principal, []store.Lock, error) {
 	denied := fault.New(fault.Forbidden, "Git read refused")
 	a := req.Actor
 	if a.Validate() != nil || !a.Enabled || !a.Scope.Contains(req.Scope) || a.Kind != identity.KindHuman && a.Scope != req.Scope ||
 		!a.VerifiedExpiry().IsZero() && !a.VerifiedExpiry().After(g.Now()) {
-		return identity.Principal{}, denied
+		return identity.Principal{}, nil, denied
 	}
-	current, err := g.Principals.ReadPrincipal(ctx, identity.PrincipalRequest{Scope: req.Scope, PrincipalID: a.ID})
+	current, locks, err := authrow.GitPrincipal(ctx, g.DB, g.Scanner, req.Scope, a.ID)
 	if err != nil {
-		if class, _ := fault.ClassOf(err); class == fault.NotFound {
-			return identity.Principal{}, denied
-		}
-		return identity.Principal{}, err
+		return identity.Principal{}, nil, err
 	}
-	if current.Validate() != nil || current.Scope != req.Scope || !current.Enabled || current.Kind != a.Kind ||
-		current.ID != a.ID || current.ExecutionID != a.ExecutionID {
-		return identity.Principal{}, denied
+	if current.Kind != a.Kind || current.ExecutionID != a.ExecutionID || current.Kind == identity.KindService && locks[0].TenantWide {
+		return identity.Principal{}, nil, denied
 	}
 	switch req.Source {
 	case observation.Authenticated:
-		if a.Kind != identity.KindHuman && (a.Version == 0 || a.Version != current.Version) {
-			return identity.Principal{}, denied
+		if a.Kind != identity.KindHuman {
+			if a.Version == 0 || a.Version != current.Version {
+				return identity.Principal{}, nil, denied
+			}
+			locks[0].Deadline = &store.DeadlineGuard{Column: "token_expires_at"}
 		}
 	case observation.BoundContinuation:
 		if req.First != nil || a.Kind == identity.KindExecution || !a.VerifiedExpiry().IsZero() {
-			return identity.Principal{}, denied
+			return identity.Principal{}, nil, denied
 		}
 	case observation.ParentSettlement:
 		if req.First != nil || a.Kind != identity.KindExecution {
-			return identity.Principal{}, denied
+			return identity.Principal{}, nil, denied
 		}
 	default:
-		return identity.Principal{}, denied
+		return identity.Principal{}, nil, denied
 	}
-	return current, nil
-}
-
-// Both presence and absence contribute to the role union. Rebuild it from
-// raw, lockable rows; never forward roles torn across two committed states.
-func (g *CodingGit) authority(ctx context.Context, scope tenancy.Scope, actor, worker identity.Principal, source observation.Source) ([]store.Lock, error) {
-	denied := fault.New(fault.Forbidden, "Git read refused")
-	var locks []store.Lock
-	var tokenDeadline *store.DeadlineGuard
-	if source == observation.Authenticated && actor.Kind != identity.KindHuman {
-		tokenDeadline = &store.DeadlineGuard{Column: "token_expires_at"}
-	}
-	service := func(p identity.Principal, enforcing bool) error {
-		row, err := g.DB.Read(ctx, scope, "services", string(p.ID))
-		wide := false
-		if class, _ := fault.ClassOf(err); class == fault.NotFound && enforcing {
-			row, err = g.DB.Read(ctx, tenancy.Scope{TenantID: scope.TenantID}, "services", string(p.ID))
-			wide = true
-		}
+	if current.Kind == identity.KindExecution {
+		page, err := g.Scanner.Query(ctx, req.Scope, store.ScanQuery{Table: "actions", Limit: 2,
+			Equals: map[string]any{"execution_id": string(current.ExecutionID), "state": "running"}})
 		if err != nil {
-			if class, _ := fault.ClassOf(err); class == fault.NotFound {
-				return denied
-			}
-			return err
-		}
-		v := row.Values
-		raw, _ := v["roles"].([]byte)
-		var roles []tenancy.Role
-		if v["tenant_id"] != string(scope.TenantID) || v["id"] != string(p.ID) || v["state"] != "enabled" ||
-			wide && v["project_id"] != nil || !wide && v["project_id"] != string(scope.ProjectID) ||
-			v["version"] != int64(p.Version) || json.Unmarshal(raw, &roles) != nil || !slices.Equal(tenancy.AssignableServiceRoles(roles), p.Roles) {
-			return denied
-		}
-		// The final decision can also guard project-wide binding cardinality.
-		// Do not block registration's service FK while waiting on that fence.
-		lock := store.Lock{Table: "services", IDs: []string{string(p.ID)}, TenantWide: wide, ReferenceOnly: true,
-			ExpectVersion: p.Version, Expect: map[string]any{"state": "enabled", "roles": v["roles"], "created_at": v["created_at"]}}
-		if !enforcing {
-			lock.Deadline = tokenDeadline
-		}
-		locks = append(locks, lock)
-		return nil
-	}
-	if err := service(worker, true); err != nil {
-		return nil, err
-	}
-	switch actor.Kind {
-	case identity.KindHuman:
-		var rows [2]*tenancy.Membership
-		for i, sc := range []tenancy.Scope{{TenantID: scope.TenantID}, scope} {
-			page, err := g.Scanner.Query(ctx, sc, store.ScanQuery{Table: "memberships", Equals: map[string]any{"principal_id": string(actor.ID)}, Limit: 2})
-			if err != nil {
-				return nil, err
-			}
-			var project any
-			if sc.ProjectScoped() {
-				project = string(sc.ProjectID)
-			}
-			if page.HasMore || len(page.Rows) > 1 {
-				return nil, denied
-			}
-			if len(page.Rows) == 0 {
-				locks = append(locks, store.Lock{Table: "memberships", ExpectAbsent: true, Key: map[string]any{
-					"tenant_id": string(sc.TenantID), "project_id": project, "principal_id": string(actor.ID)}})
-				continue
-			}
-			r := page.Rows[0]
-			raw, _ := r.Values["roles"].([]byte)
-			version, err := rowUint(r, "version")
-			m := &tenancy.Membership{PrincipalID: actor.ID, Scope: sc, Version: version}
-			if err != nil || version == 0 || r.Values["project_id"] != project || r.Values["tenant_id"] != string(sc.TenantID) ||
-				r.Values["principal_id"] != string(actor.ID) || json.Unmarshal(raw, &m.Roles) != nil || m.Validate() != nil {
-				return nil, denied
-			}
-			rowID, err := rowString(r, "id")
-			if err != nil {
-				return nil, err
-			}
-			rows[i] = m
-			locks = append(locks, store.Lock{Table: "memberships", IDs: []string{rowID}, TenantWide: sc.TenantScoped(), ExpectVersion: version,
-				Expect: map[string]any{"principal_id": string(actor.ID), "roles": raw}})
-		}
-		roles, ok := tenancy.EffectiveRoles(scope, rows[0], rows[1])
-		if !ok || len(roles) == 0 || !slices.Equal(roles, actor.Roles) {
-			return nil, denied
-		}
-	case identity.KindService:
-		if err := service(actor, false); err != nil {
-			return nil, err
-		}
-	case identity.KindExecution:
-		page, err := g.Scanner.Query(ctx, scope, store.ScanQuery{Table: "actions", Limit: 2,
-			Equals: map[string]any{"execution_id": string(actor.ExecutionID), "state": "running"}})
-		if err != nil {
-			return nil, err
+			return identity.Principal{}, nil, err
 		}
 		if len(page.Rows) != 1 || page.HasMore || page.Rows[0].Values["kind"] != "container" {
-			return nil, denied
+			return identity.Principal{}, nil, denied
 		}
 		r := page.Rows[0]
 		action, err := rowString(r, "id")
 		if err != nil {
-			return nil, err
+			return identity.Principal{}, nil, err
 		}
 		version, err := rowUint(r, "version")
 		if err != nil {
-			return nil, err
+			return identity.Principal{}, nil, err
 		}
-		locks = append(locks, store.Lock{Table: "executions", IDs: []string{string(actor.ExecutionID)}, ExpectVersion: actor.Version, Deadline: tokenDeadline,
-			Expect: map[string]any{"state": "running", "principal_id": string(actor.ID)}},
-			store.Lock{Table: "actions", IDs: []string{action}, ExpectVersion: version, Deadline: &store.DeadlineGuard{Column: "deadline"},
-				Expect: map[string]any{"kind": "container", "state": "running", "execution_id": string(actor.ExecutionID)}})
-	default:
-		return nil, denied
+		locks = append(locks, store.Lock{Table: "actions", IDs: []string{action}, ExpectVersion: version, Deadline: &store.DeadlineGuard{Column: "deadline"},
+			Expect: map[string]any{"kind": "container", "state": "running", "execution_id": string(current.ExecutionID)}})
 	}
-	return locks, nil
+	return current, locks, nil
 }
 
-func (g *CodingGit) fence(ctx context.Context, req observation.Request) (store.CodingFence, error) {
+// WithCheckout holds the live observation through the frame commit. Unlike
+// Build, this takes no writer slot and creates no repository binding.
+func (g *CodingGit) WithCheckout(ctx context.Context, actor identity.Principal, meta turn.ThreadMeta, commit turn.CommitCheckout) error {
+	p := meta.PinnedContext
+	repo := p.Repository
+	if p.RepositoryResourceID != "" {
+		repo = p.RepositoryResourceID
+	}
+	b, err := (&AdmissionRefHeadResolver{scanner: g.Scanner}).findGitBinding(ctx, meta.Scope, repo)
+	if err != nil {
+		return err
+	}
+	if p.Repository != "" && p.Repository != b.Metadata["repository"] {
+		return fault.New(fault.InvalidInput, "turn repository does not match the project binding")
+	}
+	ref := p.WorkRef
+	if ref == "" {
+		ref = b.Metadata["default_branch"]
+		if ref == "" {
+			ref = defaultAutoExpectedBaseRef
+		}
+	}
+	ref, err = pipeline.NormalizeGitRef(ref)
+	if err != nil {
+		return err
+	}
+	row, err := g.DB.Read(ctx, meta.Scope, "resource_bindings", string(b.ID))
+	if err != nil {
+		return err
+	}
+	_, _, err = store.ObserveCodingBinding(row, string(b.ResourceID), b.Metadata["repository"], b.Version)
+	if err != nil {
+		return err
+	}
+	req := observation.Request{Scope: meta.Scope, ThreadID: meta.ID, Actor: actor,
+		First: &observation.FirstBinding{Binding: row, TargetRef: ref, Explore: true}}
+	return g.WithObservation(ctx, req, func(o observation.GitObservation) (observation.Outcome, error) {
+		if o.WorkTip == "" {
+			return observation.RolledBack, fault.New(fault.NotFound, "turn branch has no checkout")
+		}
+		lock, err := store.CodingBindingLock(o.Fence.Binding)
+		if err != nil {
+			return observation.RolledBack, err
+		}
+		p.Repository, p.RepositoryResourceID = b.Metadata["repository"], string(b.ResourceID)
+		p.WorkRef, p.WorkCommit = ref, o.WorkTip
+		err = commit(p, append(o.Authority, lock))
+		return observation.AfterCommit(err), err
+	})
+}
+
+// ReadWorkspaceFence checks the selected row before first binding, or loads
+// the persisted binding. The live observer supplies the initial base commit.
+func ReadWorkspaceFence(ctx context.Context, db store.Executor, req observation.Request) (store.CodingFence, error) {
 	if req.First == nil {
 		// Includes ValidateBinding against the relational fingerprint.
-		return ReadCodingFence(ctx, g.DB, req.Scope, req.ThreadID)
+		return ReadCodingFence(ctx, db, req.Scope, req.ThreadID)
 	}
 	first := req.First
 	bindingID, _ := first.Binding.Values["id"].(string)
-	if !id.Valid(bindingID) || !coding.ValidTarget(first.TargetRef) || req.RequireDescendant {
+	if !id.Valid(bindingID) || !first.Explore && !coding.ValidTarget(first.TargetRef) || req.RequireDescendant {
 		return store.CodingFence{}, fault.New(fault.InvalidInput, "invalid first coding binding")
 	}
 	var pin coding.Pin
-	row, err := g.DB.Read(ctx, req.Scope, "threads", string(req.ThreadID))
+	row, err := db.Read(ctx, req.Scope, "threads", string(req.ThreadID))
 	if err == nil {
 		pin, err = CodingPin(row)
-		if err != nil || pin.BaseCommit != "" || pin.WorkRef != "" || pin.RepositoryResourceID != "" || pin.SummaryRef != "" ||
-			row.Values["topic_kind"] != nil || row.Values["topic_key"] != nil || row.Values["purged_at"] != nil {
+		if err != nil || pin.BaseCommit != "" || row.Values["purged_at"] != nil ||
+			!first.Explore && (pin.WorkRef != "" || pin.RepositoryResourceID != "" || pin.SummaryRef != "" ||
+				row.Values["topic_kind"] != nil || row.Values["topic_key"] != nil) {
 			return store.CodingFence{}, fault.New(fault.VersionConflict, "thread cannot bind")
 		}
 	} else if class, _ := fault.ClassOf(err); class != fault.NotFound {
 		return store.CodingFence{}, err
 	}
-	live, err := g.DB.Read(ctx, req.Scope, "resource_bindings", bindingID)
+	live, err := db.Read(ctx, req.Scope, "resource_bindings", bindingID)
 	if err != nil {
 		return store.CodingFence{}, err
 	}
 	if !reflect.DeepEqual(live, first.Binding) {
 		return store.CodingFence{}, fault.New(fault.VersionConflict, "selected coding binding changed")
 	}
-	b, err := bindingFromRow(live)
+	if first.Explore {
+		return store.CodingFence{ThreadID: req.ThreadID, Binding: live}, nil
+	}
+	b, err := live.DecodeBinding()
 	if err != nil {
 		return store.CodingFence{}, err
 	}

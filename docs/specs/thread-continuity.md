@@ -1,14 +1,12 @@
-# ADR 2026-12-18 — Thread continuity
+# Thread continuity
 
-**Accepted · [#172](https://github.com/optimiware/kodema/issues/172) for [#170](https://github.com/optimiware/kodema/issues/170).** This describes the integrated contract; release qualification is separate. Use the [implementation contract and fixtures](thread-continuity-contract.md) for field names and the [acceptance matrix](11-verification.md#thread-continuity) for required proof.
+Use the [wire contract](thread-continuity-contract.md) for fields and fixtures and the [acceptance matrix](11-verification.md#thread-continuity) for required proof.
 
 ## Decision
 
 After Alice disconnects, Bob can inspect her published change and give another authorized agent one instruction. The latest successful execution might be a verifier. The live branch might contain an **unpublished** push. Neither is a safe checkpoint.
 
-Keep the [five primitives](thread-rooted-primitives.md). The thread owns one logical repository binding, published revision and provenance. An execution owns an immutable admission and its evidence; worktrees, containers, sessions and credentials are disposable. For **opted-in coding work only**, Control understands Git pins, expectations and publication policy through scoped ports. Git owns object truth, access rules, atomic ref writes, retention and its receive journal. The Engine still orders container and request actions, with no knowledge of Git, threads or identity. No workspace service, new action, branch polling loop or broker dependency.
-
-At `23d9592f`, [start DTOs](../../api/thread_ops.go) select pipelines, [recipes](../../examples/sdlc/README.md) forward outputs manually, and [materialization](../../internal/control/workspace/materialization.go) already distinguishes `spec.json` from WorkOrder v1. The following invariants, v2, new operations and YAML are **targets**. Existing examples and [harness prompts](../runbooks/llm-proxy-harnesses.md) remain legacy consumers during rollout.
+The [thread](thread-rooted-primitives.md) owns the published revision. Each execution freezes its starting point in one [WorkOrder](03-admission.md#work-order). Control verifies Git observations and decides whether to publish. Git owns objects, access rules, atomic ref writes, retention and the receive journal. The Engine orders container and request actions. Reconstruct work from these durable facts after losing the worktree, container, session or credential.
 
 ### TC-01
 
@@ -18,12 +16,14 @@ At `23d9592f`, [start DTOs](../../api/thread_ops.go) select pipelines, [recipes]
 |---|---|
 | Fresh Build | Current actor needs unconditional start and applicable create/selection grants; record that actor as `started_by` and next initiator even for the same pipeline. Explicit eligible pipeline, else project coding default. Fresh inputs plus definition defaults only. No implicit cancellation. |
 | Explicit `stage` / `delivery` | Named stored pipeline on a bound thread; consume the recorded candidate. Verification, review and delivery never change the project default. Apply [THR-01](06-shell-lifecycles.md#thr-01) even when a reader finishes last. |
-| No intent | Preserve legacy explicit/use-selected behavior, including required pipeline on generic create-and-start. Never consult coding defaults. A coding definition requires explicit intent or a bound continuation below; reject an accidental generic start. A generic stage on a bound thread cannot write its reserved ref, publish or complete it. |
+| No intent | Use the explicit or selected generic pipeline. Generic create-and-start requires an explicit pipeline. Never consult coding defaults. A coding definition requires explicit intent or a bound continuation. A generic stage on a bound thread cannot write its reserved ref, publish or complete it. |
 | `thread.restart` | Requires start, cancel and applicable selection authority. Explicit intent selects afresh as above. With no new selection, repeat the interrupted coding selection, hash, ordinary inputs, intent and effective policy, allowing explicit replacement instruction/references. Record current starter; `reason` is cancellation audit only. Atomically supersede only the observed current run; dispatch a writer after **all** predecessor writers stop. |
 | Operator-only `thread.start` | Failed current execution only. Retry that exact selection, intent, instruction, references, inputs, hash and effective policy with fresh admission and operator attribution; no overrides or default lookup. Recheck the failure and current grants. Conditional retry authority never suffices for Build or a reply's initiator. |
 | Standalone, inline, push or topic | Preserve existing selection and receipts; no coding admission, thread bindings or producer declaration. A trigger's source ref is never a writable thread binding. |
 
 Selection uses `thread.select_pipeline` authority whenever selecting or overriding pipeline/inputs. Apply [current start and selection grants](../../internal/control/authorize/contract_operations.go) (human Admin/Engineer or scoped Engineer service for unconditional starts). Fixed service requests use assigned-request authority, distinct from `agent.invoke` for human-initiated Explore. Verify service enablement, actor access and scope again after a harness change. Each consumer authenticates for its own reads and effects.
+
+Fresh Builds and explicit or resumed stages guard the same pipeline version, YAML hash and fixed producer at commit. Only a fresh selection that used project defaults depends on their version. Changing defaults cannot redirect or invalidate a continuation.
 
 **Bound reply.** In [ask](06-shell-lifecycles.md#4-handoff-semantics), persist the interrupted [Continuation](thread-continuity-contract.md#snapshot) in `question_selection`. Bind the current work tuple at ask, including any publication since admission. If idle, bind the explicit selection and definition then, or explicit absence. Never search history. Cancel/revoke as today.
 
@@ -49,11 +49,17 @@ On failure, including revocation, drift, changed definition or overflow, leave t
 
 Resolve external facts **before** SQL. In the same scoped transaction check receipt, actor/grant versions, any config used, definition, service, binding, lifecycle, current/writer IDs, predecessor state, work tuple **and revision**, plan revision and snapshot source versions. Rebuild a coherent observation or conflict; never refresh a caller guard. Write snapshot, resolved inputs, history, writer ownership, lifecycle, receipt, audit and outbox atomically. Independent content edits cannot change a work revision. Concurrent first writers cannot both bind.
 
-Explore pins that same recorded context at **frame submission** for every service under the room sequence and work/plan fences. A queued claim or reclaim after C2 still reads C1. Refuse conflicting metadata, pin patches and corrupt stored pins. A plan proposal can update only the selected plan via authorized CAS on the pinned plan **and** work tuple; a stale result cannot claim selection. Preserve FIFO, claim fencing and independent cancellation.
+Explore freezes one context per **frame submission** under the room sequence and work/plan fences. All mentioned services share it. A queued claim or reclaim after C2 still reads C1.
+
+- Bound thread: use the published checkout or its original base at revision zero. Refuse conflicting metadata.
+- Before Build: for repository-backed Explore, resolve the project binding and requested branch (otherwise its default) with the invoking human's current Git read authority. Retain the exact commit through admission and store it on the turn. Do not create a work ref, publish or bind the thread. A missing tip or unavailable companion fails admission. Repository-free turns need no Git.
+- Claim and reclaim only lease the turn. Workers never resolve a mutable ref or patch context. A plan proposal can update only the selected plan via authorized CAS on the pinned plan **and** work tuple. Preserve FIFO, claim fencing and independent cancellation.
 
 ### TC-03
 
 **Two different comparisons protect publication.** Git enforces the exact admitted old tip (including absence), ancestry and actor at the effect. SQL compares the admitted revision as well as SHA, ref and owner at action success. A SHA alone misses C1 → C2 → C1. Neither store can commit the other.
+
+Publication, adoption and reset derive the event pin and any repair receipt from the same revision change as the thread write. Guard the observed plan revision and plan ref together through commit. A lost commit reply leaves the outcome uncertain; it does not prove rollback.
 
 1. Reserve the producer expectation at admission. Use the [managed push protocol](thread-continuity-contract.md#managed-push) for a new candidate. Before SQL, Control requires a live matching retained commit, strict descent from the admitted checkout, an **applied** update linked to this producer, and any supplied summary validated in the same project. An output, pre-receive permission, observed tip or custom event alone proves none of this.
 2. Use one publication plan at **both** success boundaries below. Derive tenant/project and thread from the persisted execution, with a narrow transaction grant, never a general controller thread write. Recheck binding, work revision/commit/ref and absence bit, active writer, exact admitted mapping, execution/action identity, versions, attempt, eligible state, current authority/assignment, proof identity, staged values and `now < deadline`. Competing cancellation, timeout, restart or repair cannot leave partial success.
@@ -87,8 +93,10 @@ Resolve [ADM-01](03-admission.md#adm-01) once, then enforce eligibility: Build, 
 
 `revise` leaves work open with `needs_revision`; `fail` retains operator handling. Keep idle settlement, cancellation and purge rules. A different pipeline may reopen unpurged `done`; `settled` also allows the same pipeline. Reopen retains the published pin.
 
-## Rollout
+## Compatibility
 
-Upgrade additive storage and decoders before enabling producers, then refresh strict clients and generators with each implemented route. Never advertise a partially implemented capability. Preserve pre-upgrade snapshots, receipt fingerprints/results, event cursors, waiting selections and effective completion flags. Old missing `question_selection` uses the interrupted execution per the existing compatibility path, never the latest success. Do not infer an explicit instruction or trusted binding from legacy inputs.
+Historical turn snapshots remain readable. Workers may use a stored checkout; a repository turn without a recorded commit must be resubmitted. Older callers must omit `pinned_context` on claim.
 
-Default existing projects to unconfigured. Keep partial legacy rows and topic refs readable as noncoding; never backfill from metadata, branches or successful runs. Only a genuinely unbound, non-topic thread can bind on Build. For a partial legacy binding or occupied initial ref, preserve the old work and start a new thread with explicit durable context; do not repair an unverified binding. Existing Git-free workflows continue independently. Enabling continuity requires a live authorized companion, managed-write enforcement and cold retention; fail closed when unavailable.
+Existing projects start without coding defaults. Preserve admitted snapshots, receipt fingerprints and results, event cursors, waiting selections and effective completion flags. An older unbound question without `question_selection` can recover the interrupted execution's selection. An explicitly empty selection stays empty. A missing selection on a bound thread is a conflict.
+
+Only the first Build on an unbound, non-topic thread may bind. Never backfill a pin from metadata, inputs, partial rows, topic refs, branch tips or successful runs. Preserve a partial binding or occupied initial ref and start a new thread with explicit context. Coding work requires an authorized Git companion, managed writes and retained commits; generic pipelines can still run without Git.

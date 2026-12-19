@@ -1,14 +1,11 @@
 package pipeline
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
-	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
@@ -86,7 +83,7 @@ func (action AdmittedAction) Validate() error {
 // metadata carried by one admission. ThreadID is empty for a thread-free inline run.
 type ThreadContext struct {
 	// Coding is set only by the authorized stored-thread admission path.
-	// Legacy partial work fields below never establish a coding pin.
+	// A trigger's descriptive source fields cannot establish a coding pin.
 	Coding               *ResolvedCodingContext
 	ThreadID             id.ThreadID
 	ParentID             id.ThreadID
@@ -101,10 +98,9 @@ type ThreadContext struct {
 	PlanRef              string
 	PlanRevision         uint64
 	Instruction          string
-	// LegacyExplicit distinguishes caller intent from a v1 derived brief.
-	// Coding orders always take only explicit text in Instruction.
-	LegacyExplicit bool
-	HandoffAnswer  string
+	// An exact generic retry preserves even an empty effective instruction.
+	RetryBrief    *string
+	HandoffAnswer string
 }
 
 // AdmitRequest is one admission request. Definition carries either inline YAML
@@ -153,11 +149,7 @@ type AdmissionConfig struct {
 // snapshot construction. External resolver calls stay outside every commit;
 // this service never owns a commit port.
 type AdmissionService struct {
-	resolver     Resolver
-	reader       Reader
-	scripts      ScriptResolver
-	gitTemplates GitTemplateFetcher
-	refHeads     RefHeadResolver
+	config AdmissionConfig
 }
 
 // NewAdmissionService validates the admission boundary dependencies.
@@ -165,20 +157,14 @@ func NewAdmissionService(config AdmissionConfig) (*AdmissionService, error) {
 	if config.Resolver == nil {
 		return nil, fault.New(fault.InternalFailure, "admission requires a registry resolver")
 	}
-	return &AdmissionService{
-		resolver:     config.Resolver,
-		reader:       config.Reader,
-		scripts:      config.Scripts,
-		gitTemplates: config.GitTemplates,
-		refHeads:     config.RefHeads,
-	}, nil
+	return &AdmissionService{config: config}, nil
 }
 
 // Admit selects one definition, validates its declarations and inputs, pins
 // every image digest and returns an immutable snapshot. No action deadline is
 // set; activation owns that.
 func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest) (AdmissionResult, error) {
-	if service == nil || service.resolver == nil {
+	if service == nil || service.config.Resolver == nil {
 		return AdmissionResult{}, fault.New(fault.InternalFailure, "admission service is not configured")
 	}
 	if err := request.Scope.Validate(); err != nil {
@@ -191,7 +177,7 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 	if err != nil {
 		return AdmissionResult{}, err
 	}
-	canonicalYAML, parsed, err := compileServerDocument(ctx, request.Scope, request.Actor, selected.YAML, DefaultLimits, service.gitTemplates)
+	canonicalYAML, parsed, err := compileServerDocument(ctx, request.Scope, request.Actor, selected.YAML, DefaultLimits, service.config.GitTemplates)
 	if err != nil {
 		return AdmissionResult{}, err
 	}
@@ -203,108 +189,73 @@ func (service *AdmissionService) Admit(ctx context.Context, request AdmitRequest
 	if err != nil {
 		return AdmissionResult{}, err
 	}
-	// Task title, description and conversation belong to a task. A thread-free
-	// admission carries none, even if a caller supplied stray values.
-	var (
-		parentID     id.ThreadID
-		title        string
-		description  string
-		conversation []byte
-	)
-	if request.Thread.ThreadID != "" {
-		parentID = request.Thread.ParentID
-		title = request.Thread.Title
-		description = request.Thread.Description
-		conversation = request.Thread.Conversation
-	}
-	completesThread := parsed.policy.CompletesThread
-	if request.CompletesThread != nil {
-		completesThread = *request.CompletesThread
-	}
-	writesWorkRef := parsed.policy.WritesWorkRef
-	var resolvedInputs, bindings map[id.InputKey]string
-	var explicitInstruction string
-	references := request.Thread.References
-	var workOrder *WorkOrder
-	if coding := request.Thread.Coding; parsed.policy.Coding || coding != nil {
-		if coding == nil || request.Thread.ThreadID == "" || selected.ID == "" || selected.ID != request.Definition.ID ||
+	thread := request.Thread
+	policy := parsed.policy.WithCompletion(request.CompletesThread)
+	if coding := thread.Coding; policy.Coding || coding != nil {
+		if coding == nil || coding.Intent == "" || thread.ThreadID == "" || selected.ID == "" || selected.ID != request.Definition.ID ||
 			selected.Push != nil || len(selected.PushTriggers) != 0 {
 			return AdmissionResult{}, invalidInputf("coding admission requires a stored non-trigger pipeline and resolved thread context")
 		}
-		if err := parsed.policy.ValidateIntent(coding.Intent, completesThread); err != nil {
+		if err := policy.ValidateIntent(coding.Intent); err != nil {
 			return AdmissionResult{}, err
 		}
-		workOrder, err = request.Thread.codingOrder(metadata)
-		if err != nil {
-			return AdmissionResult{}, err
+		if thread.Conversation == nil {
+			thread.Conversation = []byte("[]")
 		}
-		resolvedInputs, bindings, err = parsed.bindInputs(workOrder, request.Inputs)
-		if err != nil {
-			return AdmissionResult{}, err
-		}
-		explicitInstruction = request.Thread.Instruction
-		references = workOrder.References
-		if conversation == nil {
-			conversation = []byte("[]")
-		}
-	} else {
-		resolvedInputs, err = ResolveInputs(parsed.inputs, request.Inputs)
-		if err != nil {
-			return AdmissionResult{}, err
-		}
-		resolvedInputs, err = service.resolveAutoExpectedBase(ctx, request.Scope, parsed, resolvedInputs)
+	} else if thread.ThreadID == "" {
+		thread = ThreadContext{}
+	}
+	workOrder, err := thread.workOrder(metadata)
+	if err != nil {
+		return AdmissionResult{}, err
+	}
+	if workOrder != nil {
+		thread.References = workOrder.References
+	}
+	resolvedInputs, bindings, err := resolveInputs(parsed.inputs, request.Inputs, workOrder)
+	if err != nil {
+		return AdmissionResult{}, err
+	}
+	// Freeze and validate the brief before any ref, registry or script lookup.
+	snapshot, err := NewSnapshot(SnapshotInput{
+		YAML:            selected.YAML,
+		Inputs:          resolvedInputs,
+		Env:             parsed.pipeline.Env,
+		Budget:          parsed.pipeline.Budget,
+		Requirements:    request.Requirements,
+		ThreadID:        thread.ThreadID,
+		ParentID:        thread.ParentID,
+		Title:           thread.Title,
+		Description:     thread.Description,
+		Conversation:    thread.Conversation,
+		References:      thread.References,
+		Metadata:        metadata,
+		CompletesThread: &policy.CompletesThread,
+		WritesWorkRef:   &policy.WritesWorkRef,
+		WorkOrder:       workOrder,
+
+		InputBindings:       bindings,
+		ExplicitInstruction: thread.Instruction,
+	})
+	if err != nil {
+		return AdmissionResult{}, err
+	}
+	// A bound target was already observed under the workspace guard.
+	if _, bound := bindings["expected_base"]; !bound {
+		snapshot.Inputs, err = service.resolveAutoExpectedBase(ctx, request.Scope, parsed, snapshot.Inputs)
 		if err != nil {
 			return AdmissionResult{}, err
 		}
 	}
-	if request.Thread.ThreadID != "" && workOrder == nil {
-		if request.Thread.LegacyExplicit {
-			explicitInstruction = request.Thread.Instruction
-		}
-		workOrder = &WorkOrder{
-			Title:                title,
-			Description:          description,
-			Metadata:             cloneMetadata(metadata),
-			RepositoryResourceID: request.Thread.RepositoryResourceID,
-			WorkRef:              request.Thread.WorkRef,
-			WorkCommit:           request.Thread.WorkCommit,
-			PlanRef:              request.Thread.PlanRef,
-			PlanRevision:         request.Thread.PlanRevision,
-			Instruction:          request.Thread.Instruction,
-			HandoffAnswer:        request.Thread.HandoffAnswer,
-			References:           append([]string(nil), request.Thread.References...),
-		}
-	}
-	actions, images, secretNames, err := service.admitActions(ctx, request.Scope, request.Actor, parsed.pipeline, resolvedInputs, request.DefaultTimeout)
+	actions, images, secretNames, err := service.admitActions(ctx, request.Scope, request.Actor, parsed.pipeline, snapshot.Inputs, request.DefaultTimeout)
 	if err != nil {
 		return AdmissionResult{}, err
 	}
 	for i := range actions {
 		actions[i].RevisionDeclarations = parsed.revisions[i]
 	}
-	snapshot, err := NewSnapshot(SnapshotInput{
-		YAML:            selected.YAML,
-		Inputs:          resolvedInputs,
-		Env:             parsed.pipeline.Env,
-		Budget:          parsed.pipeline.Budget,
-		Images:          images,
-		SecretNames:     secretNames,
-		Requirements:    request.Requirements,
-		ThreadID:        request.Thread.ThreadID,
-		ParentID:        parentID,
-		Title:           title,
-		Description:     description,
-		Conversation:    conversation,
-		References:      references,
-		Metadata:        metadata,
-		CompletesThread: &completesThread,
-		WritesWorkRef:   &writesWorkRef,
-		WorkOrder:       workOrder,
-
-		InputBindings:       bindings,
-		ExplicitInstruction: explicitInstruction,
-	})
-	if err != nil {
+	snapshot.Images, snapshot.SecretNames = images, secretNames
+	if err := snapshot.validateRuntime(); err != nil {
 		return AdmissionResult{}, err
 	}
 	return AdmissionResult{
@@ -333,10 +284,10 @@ func (service *AdmissionService) selectDefinition(ctx context.Context, request A
 		return supplied, nil
 	}
 	if request.Definition.ID != "" {
-		if service.reader == nil {
+		if service.config.Reader == nil {
 			return Definition{}, fault.New(fault.InvalidInput, "admission requires a definition reader for a stored pipeline")
 		}
-		selected, err := service.reader.Get(ctx, request.Scope, request.Definition.ID)
+		selected, err := service.config.Reader.Get(ctx, request.Scope, request.Definition.ID)
 		if err != nil {
 			return Definition{}, err
 		}
@@ -366,7 +317,7 @@ func (service *AdmissionService) resolveAutoExpectedBase(
 	if !isAuto {
 		return inputs, nil
 	}
-	if service.refHeads == nil {
+	if service.config.RefHeads == nil {
 		return nil, fault.New(fault.UnsupportedCapability, "expected_base: auto is not configured on this server")
 	}
 
@@ -387,7 +338,7 @@ func (service *AdmissionService) resolveAutoExpectedBase(
 		}
 	}
 
-	resolved, err := service.refHeads.ResolveRefHead(ctx, RefHeadResolveRequest{
+	resolved, err := service.config.RefHeads.ResolveRefHead(ctx, RefHeadResolveRequest{
 		Scope:      scope,
 		Repository: repoCandidate,
 		Ref:        targetRef,
@@ -406,9 +357,8 @@ func (service *AdmissionService) resolveAutoExpectedBase(
 		return nil, fault.New(fault.InternalFailure, fmt.Sprintf("resolved expected_base %q for %q is not a pinned commit SHA", resolved.Commit, repoLabel))
 	}
 
-	pinned := cloneInputs(inputs)
-	pinned["expected_base"] = resolved.Commit
-	return pinned, nil
+	inputs["expected_base"] = resolved.Commit // the resolver owns this fresh map
+	return inputs, nil
 }
 
 func parseAutoExpectedBase(raw string) (bool, string, error) {
@@ -437,19 +387,10 @@ func firstNonEmptyInput(inputs map[id.InputKey]string, keys ...id.InputKey) stri
 	return ""
 }
 
-func subjectHasRemainingFields(subject definition.Subject, inputs map[id.InputKey]string) bool {
-	for _, value := range subject.Fields() {
-		if value.Kind != definition.SubjectReference || !value.Reference.Input || !value.Reference.Optional {
-			return true
-		}
-		if _, present := inputs[id.InputKey(value.Reference.Key)]; present {
-			return true
-		}
-	}
-	return false
-}
-
 func (service *AdmissionService) admitActions(ctx context.Context, scope tenancy.Scope, actor authorize.Principal, pipeline definition.Pipeline, inputs map[id.InputKey]string, defaultTimeout time.Duration) ([]AdmittedAction, []PinnedImage, []id.SecretName, error) {
+	if err := validateSubjects(pipeline.Actions, inputs); err != nil {
+		return nil, nil, nil, err
+	}
 	actions := make([]AdmittedAction, 0, len(pipeline.Actions))
 	images := make([]PinnedImage, 0)
 	secretNames := make([]id.SecretName, 0)
@@ -459,7 +400,8 @@ func (service *AdmissionService) admitActions(ctx context.Context, scope tenancy
 		ref        string
 	}
 	pinnedCommits := make(map[resolvedRefKey]string)
-	for index, action := range pipeline.Actions {
+	for index, declared := range pipeline.Actions {
+		action := declared.Clone()
 		timeout, err := resolveActionTimeout(action.Timeout, defaultTimeout)
 		if err != nil {
 			return nil, nil, nil, err
@@ -467,7 +409,7 @@ func (service *AdmissionService) admitActions(ctx context.Context, scope tenancy
 		admitted := AdmittedAction{Index: index, Name: action.Name, Timeout: timeout}
 		switch {
 		case action.Container != nil:
-			container := cloneContainer(*action.Container)
+			container := action.Container
 			if container.Image == "" {
 				return nil, nil, nil, fault.New(fault.InvalidInput, fmt.Sprintf("action %q container image is empty", action.Name))
 			}
@@ -485,7 +427,7 @@ func (service *AdmissionService) admitActions(ctx context.Context, scope tenancy
 				if err := definition.ValidateScriptMounts(mergedScripts); err != nil {
 					return nil, nil, nil, err
 				}
-				if service.scripts == nil {
+				if service.config.Scripts == nil {
 					return nil, nil, nil, fault.New(fault.DependencyUnavailable,
 						fmt.Sprintf("action %q declares scripts but no Git script resolver is configured", action.Name))
 				}
@@ -500,7 +442,7 @@ func (service *AdmissionService) admitActions(ctx context.Context, scope tenancy
 					}
 					toResolve[i] = mount
 				}
-				resolvedScripts, err := service.scripts.ResolveScripts(ctx, scope, actor, toResolve)
+				resolvedScripts, err := service.config.Scripts.ResolveScripts(ctx, scope, actor, toResolve)
 				if err != nil {
 					return nil, nil, nil, scriptResolverFault(action.Name, err)
 				}
@@ -538,7 +480,7 @@ func (service *AdmissionService) admitActions(ctx context.Context, scope tenancy
 				container.Scripts = resolvedScripts
 			}
 			image := container.Image
-			resolved, err := service.resolver.Resolve(ctx, ResolveRequest{Reference: image})
+			resolved, err := service.config.Resolver.Resolve(ctx, ResolveRequest{Reference: image})
 			if err != nil {
 				return nil, nil, nil, resolverFault(action.Name, image, err)
 			}
@@ -547,7 +489,7 @@ func (service *AdmissionService) admitActions(ctx context.Context, scope tenancy
 			}
 			container.Image = repositoryOf(image) + "@" + resolved.Digest
 			admitted.Kind = definition.ActionKindContainer
-			admitted.Container = &container
+			admitted.Container = container
 			images = append(images, PinnedImage{Reference: image, Digest: resolved.Digest})
 			for _, secret := range container.Secrets {
 				if secretSeen[secret] {
@@ -557,22 +499,8 @@ func (service *AdmissionService) admitActions(ctx context.Context, scope tenancy
 				secretNames = append(secretNames, secret)
 			}
 		case action.Request != nil:
-			request := cloneRequest(*action.Request)
-			// A request action without an assignment or subject can never be
-			// activated into a verifiable unit. Authoring refuses both shapes,
-			// but admission refuses them again so a stored or inline definition
-			// cannot slip past the authoring boundary.
-			if request.Assignment == "" {
-				return nil, nil, nil, fault.New(fault.InvalidInput, fmt.Sprintf("action %q request assignment is empty", action.Name))
-			}
-			if request.Subject.Len() == 0 {
-				return nil, nil, nil, fault.New(fault.InvalidInput, fmt.Sprintf("action %q request has no subject", action.Name))
-			}
-			if !subjectHasRemainingFields(request.Subject, inputs) {
-				return nil, nil, nil, fault.New(fault.InvalidInput, fmt.Sprintf("action %q request subject has no remaining fields after omitting absent optional inputs", action.Name))
-			}
 			admitted.Kind = definition.ActionKindRequest
-			admitted.Request = &request
+			admitted.Request = action.Request
 		default:
 			return nil, nil, nil, fault.New(fault.InvalidInput, fmt.Sprintf("action %q has no kind", action.Name))
 		}
@@ -659,32 +587,6 @@ func repositoryOf(reference string) string {
 	return reference
 }
 
-func cloneContainer(container definition.Container) definition.Container {
-	cloned := container
-	cloned.Commands = append([]string(nil), container.Commands...)
-	cloned.Env = append([]definition.EnvVar(nil), container.Env...)
-	cloned.Secrets = append([]id.SecretName(nil), container.Secrets...)
-	cloned.Outputs = append([]id.OutputKey(nil), container.Outputs...)
-	cloned.Caches = append([]string(nil), container.Caches...)
-	cloned.Scripts = append([]definition.ScriptMount(nil), container.Scripts...)
-	if container.Resources != nil {
-		resources := *container.Resources
-		cloned.Resources = &resources
-	}
-	if container.Budget != nil {
-		budget := *container.Budget
-		cloned.Budget = &budget
-	}
-	return cloned
-}
-
-func cloneRequest(request definition.Request) definition.Request {
-	cloned := request
-	cloned.Subject = definition.NewSubject(request.Subject.Fields())
-	cloned.Outputs = append([]id.OutputKey(nil), request.Outputs...)
-	return cloned
-}
-
 func validateThreadContext(task ThreadContext) (map[string]string, error) {
 	if task.ThreadID != "" {
 		if _, err := id.ParseThreadID(string(task.ThreadID)); err != nil {
@@ -699,16 +601,7 @@ func validateThreadContext(task ThreadContext) (map[string]string, error) {
 	if len(task.Conversation) > maxTaskConversationBytes {
 		return nil, fault.New(fault.InvalidInput, fmt.Sprintf("task conversation is %d bytes; at most %d are allowed", len(task.Conversation), maxTaskConversationBytes))
 	}
-	// The legacy JSON decoder replaces invalid UTF-8 and unpaired surrogates.
-	// A coding snapshot must retain the exact text or reject it.
-	if task.Coding != nil && len(task.Metadata) > 0 && !jsontext.Value(task.Metadata).IsValid() {
-		return nil, invalidInputf("invalid coding thread metadata")
-	}
-	metadata, err := ParseThreadMetadata(task.Metadata)
-	if err != nil {
-		return nil, err
-	}
-	return metadata, nil
+	return ParseThreadMetadata(task.Metadata)
 }
 
 // ParseThreadMetadata validates and parses one opaque task metadata JSON object
@@ -721,46 +614,18 @@ func ParseThreadMetadata(raw []byte) (map[string]string, error) {
 	if len(raw) > maxThreadMetadataBytes {
 		return nil, fault.New(fault.InvalidInput, fmt.Sprintf("task metadata is %d bytes; at most %d are allowed", len(raw), maxThreadMetadataBytes))
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, fault.Wrap(fault.InvalidInput, "task metadata must be a JSON object of string values", err)
+	// The strict codec rejects duplicates, invalid Unicode and trailing data.
+	// Pointer values distinguish JSON null from the valid empty string.
+	var fields map[string]*string
+	if err := jsonv2.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return nil, invalidInputf("task metadata must be a JSON object of string values")
 	}
-	if delimiter, ok := token.(json.Delim); !ok || delimiter != '{' {
-		return nil, fault.New(fault.InvalidInput, "task metadata must be a JSON object of string values")
-	}
-	metadata := make(map[string]string)
-	for decoder.More() {
-		keyToken, err := decoder.Token()
-		if err != nil {
-			return nil, fault.Wrap(fault.InvalidInput, "task metadata must be a JSON object of string values", err)
+	metadata := make(map[string]string, len(fields))
+	for key, value := range fields {
+		if value == nil {
+			return nil, invalidInputf("task metadata value for %q must be a string", key)
 		}
-		key, ok := keyToken.(string)
-		if !ok {
-			return nil, fault.New(fault.InvalidInput, "task metadata must be a JSON object of string values")
-		}
-		if _, duplicate := metadata[key]; duplicate {
-			return nil, fault.New(fault.InvalidInput, fmt.Sprintf("task metadata key %q is duplicated", key))
-		}
-		valueToken, err := decoder.Token()
-		if err != nil {
-			return nil, fault.Wrap(fault.InvalidInput, "task metadata must be a JSON object of string values", err)
-		}
-		value, ok := valueToken.(string)
-		if !ok {
-			return nil, fault.New(fault.InvalidInput, fmt.Sprintf("task metadata value for %q must be a string", key))
-		}
-		metadata[key] = value
-	}
-	if _, err := decoder.Token(); err != nil {
-		return nil, fault.Wrap(fault.InvalidInput, "task metadata must be a JSON object of string values", err)
-	}
-	if token, err := decoder.Token(); err != io.EOF {
-		if err != nil {
-			return nil, fault.Wrap(fault.InvalidInput, "task metadata must be a JSON object of string values", err)
-		}
-		_ = token
-		return nil, fault.New(fault.InvalidInput, "task metadata has more than one JSON value")
+		metadata[key] = *value
 	}
 	return metadata, nil
 }

@@ -20,6 +20,18 @@ One `Authorize(principal, operation, resource)` implementation serves Shell capa
 
 Execution authority excludes request resolution, assigned task replies, membership/pipeline/binding administration, and plaintext secret-management reads. Enforcing services decide their own resource access using returned facts.
 
+### Membership at commit
+
+Principal reads, grant evaluation and enablement use the [same scoped observation](../../internal/adapter/store/units/authrow/lookup.go). Reject an actor matching more than one principal kind. A named service target is resolved only as a service; it does not replace the caller. Platform execution guards pin the running state and credential nonce, and pin the execution version only when explicitly requested. Ordinary progress can advance that version without rotating the credential.
+
+For live Git reads, derive the roles sent to Git and the transaction guards from the same scoped rows. Confirm the caller and enforcing service before access and again before disclosing a result or refusal. A service caller must belong to the project; the enforcing service may be tenant-wide. An authenticated service or execution needs a current credential; an internal parent settlement instead requires the running writer and its live container action.
+
+Evaluate the union of the tenant grant and the exact project grant. Tenant operations consider only the tenant grant. Compare previously observed targets before accepting the current roles: a changed identity, scope, version or absence is a version conflict; unchanged targets without the grant are forbidden. Service roles never confer Admin.
+
+Resolve [effective membership](../../internal/control/authorize/membership.go) once per scoped observation. Principal roles, the diagnostic version, grant checks and commit targets come from that same result. A present row with no roles is distinct from an absent row. Never reuse the result across transactions.
+
+KV, secret mutations and commit adapters share the [membership lock planner](../../internal/control/store/guard/membership.go). Guard a present row by identity, scope, version and observed roles; also guard the principal on membership rows and enabled state on services. An absent membership is guarded by `(tenant_id, project_id, principal_id)` with explicit `NULL` for a tenant grant. Service IDs are unique within the tenant. Execution credentials use the operation's declared execution permission or separate running-action guards, never a membership role.
+
 ## 2. Human verification
 
 OIDC/OAuth access tokens must match configured issuer, signature algorithm/key, Kodema audience, and expiry. Resolve current memberships on every authorized call. Test stale/unknown keys, rotated keys, bad issuer/audience, malformed claims, expiry and current role removal. Identity-provider disablement is bounded by short access-token lifetime; do not claim instantaneous IdP revocation unless implemented by the provider.

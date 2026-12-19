@@ -69,6 +69,29 @@ func admittedActions() []pipeline.AdmittedAction {
 	}
 }
 
+func TestHistoricalSettlementPolicy(t *testing.T) {
+	data, err := snapshotdoc.Encode(snapshotdoc.Admitted{Snapshot: fullSnapshot(t, nil), Actions: admittedActions()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for fields, want := range map[string]bool{
+		`"settles_thread":false`:                         false,
+		`"settles_thread":true`:                          true,
+		`"settles_thread":true,"completes_thread":false`: false,
+		`"settles_thread":false,"completes_thread":true`: true,
+	} {
+		raw := bytes.Replace(data, []byte(`"completes_thread":true`), []byte(fields), 1)
+		got, err := snapshotdoc.Decode(raw)
+		if err != nil || got.Snapshot.CompletesThreadOnSuccess() != want {
+			t.Fatalf("historical %s: want %v, got %+v (%v)", fields, want, got.Snapshot, err)
+		}
+		encoded, err := snapshotdoc.Encode(got)
+		if err != nil || bytes.Contains(encoded, []byte(`"settles_thread"`)) {
+			t.Fatalf("re-encoded historical alias: %s (%v)", encoded, err)
+		}
+	}
+}
+
 // TestDocumentRoundTripsTheFullAdmittedSnapshot asserts every admitted field,
 // both action definitions and the pipeline revision survive Encode/Decode.
 func TestDocumentRoundTripsTheFullAdmittedSnapshot(t *testing.T) {

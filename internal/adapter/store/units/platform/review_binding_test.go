@@ -54,7 +54,7 @@ func seedCodingApproval(t *testing.T, s *memoryStoreAlias) verify.RecordUnit {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Adopt(&adopt, 1, "alice", canonicalApprovalCandidate, fixedNow); err != nil {
+	if _, err := f.Adopt(&adopt, 1, "alice", canonicalApprovalCandidate, fixedNow); err != nil {
 		t.Fatal(err)
 	}
 	mustExecute(t, s, scope, adopt)

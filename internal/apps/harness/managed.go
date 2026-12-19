@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/apps/kit/gitwork"
 	"github.com/optimiware/kodema/internal/apps/kit/sandbox"
 )
 
@@ -22,34 +24,13 @@ func producerLease(exec api.ExecutionInspectResult, action api.ExecutionAction) 
 	if action.PublishesRevision == nil {
 		return nil
 	}
-	w := exec.WorkOrder
-	lease := &api.VerifiedWorkPush{
-		WorkAttempt:              api.WorkAttempt{ExecutionID: exec.ExecutionID, ActionID: action.ActionID, ExpectedActionVersion: action.Version},
-		RepositoryBindingVersion: w.RepositoryBindingVersion, WorkRevision: w.WorkRevision, CheckoutCommit: w.CheckoutCommit,
-	}
-	if !w.WorkRefUnborn {
-		lease.OldTip = w.WorkCommit
-	}
-	return lease
+	lease := exec.WorkOrder.Pin().WorkLease(api.WorkAttempt{ExecutionID: exec.ExecutionID, ActionID: action.ActionID, ExpectedActionVersion: action.Version})
+	return &lease
 }
 
-func managedPushArgs(record ActionRecord) []string {
-	a := record.Lease.WorkAttempt
-	return []string{"push", "--porcelain", "--no-follow-tags", "--no-verify", "-o",
-		fmt.Sprintf("kodema.work=%s:%s:%d", a.ExecutionID, a.ActionID, a.ExpectedActionVersion),
-		"--force-with-lease=" + record.Branch + ":" + record.Lease.OldTip, "origin", record.Candidate + ":" + record.Branch}
-}
-
-// Do not acknowledge "up to date": only a new ref or a normal fast-forward
-// is a confirmation. Control independently verifies the applied report.
-func confirmedUpdate(text, ref string) bool {
-	for line := range strings.SplitSeq(text, "\n") {
-		fields := strings.Split(line, "\t")
-		if len(fields) == 3 && (fields[0] == "*" || fields[0] == " ") && strings.HasSuffix(fields[1], ":"+ref) {
-			return true
-		}
-	}
-	return false
+func managedPush(record ActionRecord) (gitwork.Push, []string) {
+	push := gitwork.Push{Candidate: record.Candidate, Ref: record.Branch, OldTip: record.Lease.OldTip, Option: gitwork.Locator(record.Lease.WorkAttempt)}
+	return push, slices.Insert(push.Args(), 1, "--no-verify")
 }
 
 func (m *GitWorktreeManager) stageCandidate(ctx context.Context, co WorktreeCheckout) (string, error) {
@@ -93,8 +74,9 @@ func (m *GitWorktreeManager) pushCandidate(ctx context.Context, co WorktreeCheck
 	if err != nil {
 		return err
 	}
-	res, err := m.require(ctx, co.WorktreePath, env, config, managedPushArgs(record)...)
-	if err != nil || !confirmedUpdate(string(res.Stdout), record.Branch) {
+	push, args := managedPush(record)
+	res, err := m.require(ctx, co.WorktreePath, env, config, args...)
+	if err != nil || !push.Confirmed(string(res.Stdout)) {
 		return errors.New("managed push not confirmed")
 	}
 	return nil
@@ -166,11 +148,12 @@ git rev-parse HEAD
 
 func sandboxPush(ctx context.Context, lease SandboxLease, rt http.RoundTripper, co WorktreeCheckout, record ActionRecord) error {
 	cmd := "test \"$(git rev-parse HEAD)\" = " + record.Candidate + "\ngit"
-	for _, arg := range managedPushArgs(record) {
+	push, args := managedPush(record)
+	for _, arg := range args {
 		cmd += " " + shellQuote(arg)
 	}
 	out, err := sandboxGit(ctx, lease, rt, co.Repository, cmd)
-	if err != nil || !confirmedUpdate(out, record.Branch) {
+	if err != nil || !push.Confirmed(out) {
 		return errors.New("sandbox push not confirmed")
 	}
 	return nil

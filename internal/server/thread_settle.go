@@ -335,22 +335,6 @@ func (s *threadSettler) publishSettledDecision(
 	}
 }
 
-func threadArchiveMessageIDPrefix(scope tenancy.Scope, threadID id.ThreadID) string {
-	hasher := sha256.New()
-	hasher.Write([]byte("task-message:thread-archive:"))
-	hasher.Write([]byte(scope.TenantID))
-	hasher.Write([]byte{0})
-	hasher.Write([]byte(scope.ProjectID))
-	hasher.Write([]byte{0})
-	hasher.Write([]byte(threadID))
-	sum := hasher.Sum(nil)
-	return "tmsg-thread-archive-" + hex.EncodeToString(sum[:12]) + "-v"
-}
-
-func threadArchiveMessageID(scope tenancy.Scope, threadID id.ThreadID, lifecycleVersion uint64) string {
-	return threadArchiveMessageIDPrefix(scope, threadID) + strconv.FormatUint(lifecycleVersion, 10)
-}
-
 func settledDecisionFrameID(threadID id.ThreadID, lifecycleVersion uint64) string {
 	candidate := fmt.Sprintf("settled-%s-v%d", threadID, lifecycleVersion)
 	if len(candidate) <= thread.MaxIDBytes {

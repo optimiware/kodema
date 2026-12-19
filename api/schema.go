@@ -346,9 +346,6 @@ func workOrderSchema(properties, pin map[string]any) map[string]any {
 
 // projectField projects one struct field and applies its bound tag.
 func (p *schemaProjector) projectField(field reflect.StructField) map[string]any {
-	if field.Tag.Get("schema") == "legacy_claim" {
-		return p.projectType(reflect.TypeFor[TurnClaimContext]())
-	}
 	schema := p.projectType(field.Type)
 	if field.Type == reflect.TypeFor[*WorkAttempt]() {
 		schema["description"] = "Reserved during rollout; requires managed work verification and sandbox linkage."

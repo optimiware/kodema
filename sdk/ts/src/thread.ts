@@ -1,23 +1,23 @@
-import { assertValidKodemaId, type KodemaClient } from "./client.js";
+import { assertValidKodemaId, isCommit, type KodemaClient } from "./client.js";
 import type { components, operations } from "./generated/openapi.js";
 import { streamSSE, type SSEEvent, type SSEStreamOptions } from "./sse.js";
 
-/** Durable `#140` task thread frame stored on the server (generated from OpenAPI). */
+/** Durable thread frame stored on the server. */
 export type ThreadFrame = components["schemas"]["ThreadFrame"];
 
-/** Durable `#140` thread room frame kinds. */
+/** Durable thread room frame kinds. */
 export type ThreadFrameKind = ThreadFrame["kind"];
 
-/** Ephemeral `#140` live frame streamed over SSE (generated from OpenAPI). */
+/** Ephemeral live frame streamed over SSE. */
 export type LiveFrame = components["schemas"]["ThreadLiveFrame"];
 
-/** Ephemeral `#140` live frame kinds (not persisted in durable history). */
+/** Ephemeral live frame kinds (not persisted in durable history). */
 export type LiveFrameKind = LiveFrame["kind"];
 
 /** SSE `caught_up` payload signaling replay has reached the live tail. */
 export type ThreadCaughtUpEvent = components["schemas"]["ThreadCaughtUpEvent"];
 
-/** SSE `settled` payload signaling the task reached a terminal state and archived its thread. */
+/** SSE `settled` payload signaling that the room is read-only. */
 export type ThreadSettledEvent = components["schemas"]["ThreadSettledEvent"];
 
 /** SSE `live_overflow` payload reporting dropped ephemeral live frames for a slow subscriber. */
@@ -97,6 +97,18 @@ export type CreateAndStartThreadCommand = RunBody<"thread.create_and_start"> & {
   );
 };
 
+/** Freeze the published pair from one read, including a confirmed absence.
+ * A rotated ref still starts from the recorded commit, not the new ref tip. */
+export function workGuard(thread?: Pick<components["schemas"]["ThreadReadResult"], "work_revision" | "work_commit">) {
+  const revision = thread?.work_revision ?? 0;
+  const commit = thread?.work_commit ?? "";
+  if (!Number.isSafeInteger(revision) || revision < 0 ||
+      (revision === 0 ? commit !== "" : !isCommit(commit))) {
+    throw new TypeError("Incomplete published revision");
+  }
+  return { expected_work_commit: commit, expected_work_revision: revision };
+}
+
 // Refuse lossy JSON (e.g. JS NaN -> null) and accidental key regeneration.
 // Authority, defaults and comparison with a live pin belong to Control.
 function validateRun(command: StartThreadCommand | RestartThreadCommand | CreateAndStartThreadCommand) {
@@ -112,8 +124,7 @@ function validateRun(command: StartThreadCommand | RestartThreadCommand | Create
   if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 0)) {
     throw new TypeError("Invalid expected_work_revision");
   }
-  if (commit !== undefined && (typeof commit !== "string" ||
-      (commit !== "" && (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit) || /^0+$/.test(commit))))) {
+  if (commit !== undefined && commit !== "" && !isCommit(commit)) {
     throw new TypeError("Invalid expected_work_commit");
   }
   const { instruction, references } = command.input;

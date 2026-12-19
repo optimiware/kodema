@@ -361,22 +361,12 @@ func (adapter *Triggers) startSelected(ctx context.Context, unit trigger.StartUn
 	if pipelineVersion == 0 {
 		pipelineVersion = unit.ExpectedPipelineVersion
 	}
-	plan := executionPlan{
-		executionID:     unit.NewExecutionID,
-		pipelineID:      unit.PipelineID,
-		pipelineVersion: pipelineVersion,
-		threadID:        unit.Selection.ThreadID,
-		principal:       unit.ExecutionPrincipal,
-		startedBy:       unit.Initiator,
-		trigger:         triggerMetadata(unit),
-		snapshot:        unit.Admission.Snapshot,
-		actions:         unit.Admission.Actions,
-		at:              unit.At,
+	admission := snapshotdoc.Admitted{PipelineID: unit.PipelineID, PipelineVersion: pipelineVersion,
+		StartedBy: unit.Initiator, Trigger: triggerMetadata(unit), Snapshot: unit.Admission.Snapshot, Actions: unit.Admission.Actions}
+	if unit.Selection.ThreadID != "" {
+		admission.StartedByKind = identity.KindService
 	}
-	if plan.threadID != "" {
-		plan.startedByKind = identity.KindService
-	}
-	writes, err := plan.writes()
+	writes, err := admission.Queue(unit.NewExecutionID, unit.ExecutionPrincipal, unit.Selection.ThreadID, unit.At)
 	if err != nil {
 		return trigger.Result{}, err
 	}

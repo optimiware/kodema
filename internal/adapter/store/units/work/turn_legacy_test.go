@@ -8,6 +8,7 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/adapter/store/units/work"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
@@ -15,23 +16,36 @@ import (
 	"github.com/optimiware/kodema/internal/fault"
 )
 
-func TestLegacyTurnClaimSupplementAndPlanSelection(t *testing.T) {
+func TestTurnSubmissionFreezesCheckoutAndPlan(t *testing.T) {
 	ctx := t.Context()
-	e := newTurnTestEnv(t)
+	tip := strings.Repeat("a", 40)
+	calls := 0
+	e := newTurnTestEnvWithCheckout(t, func(_ context.Context, actor identity.Principal, meta turn.ThreadMeta, commit turn.CommitCheckout) error {
+		calls++
+		if actor.ID != "alice" || meta.Repository != "legacy/path" || meta.WorkRef != "refs/heads/topic" {
+			t.Fatal("wrong checkout request")
+		}
+		pin := meta.PinnedContext
+		pin.RepositoryResourceID, pin.WorkCommit = "repo", tip
+		return commit(pin, nil)
+	})
 	res := e.admitAndConfirm(e.alice, "legacy", []string{"service/coder", "service/reviewer-bot"}, "why?", map[string]string{
 		"repository": "legacy/path", "base_ref": "refs/heads/topic",
 	})
+	if calls != 1 {
+		t.Fatalf("checkout observations: %d", calls)
+	}
+	original := tip
+	tip = strings.Repeat("b", 40)
 	cmd := turn.ClaimCommand{
 		Actor: e.coder, Scope: e.scope, TurnID: turn.TurnID(res.Turns[0].TurnID),
-		PinnedContext: &turn.PinnedContext{Repository: "ignored", WorkRef: "ignored", WorkCommit: "legacy-sha"},
 	}
 	first, err := e.svc.Claim(ctx, cmd)
 	if err != nil || first.Turn.PinnedContext.Repository != "legacy/path" ||
-		first.Turn.PinnedContext.WorkRef != "refs/heads/topic" || first.Turn.PinnedContext.WorkCommit != "legacy-sha" {
-		t.Fatalf("legacy supplementary claim = %+v: %v", first.Turn.PinnedContext, err)
+		first.Turn.PinnedContext.WorkRef != "refs/heads/topic" || first.Turn.PinnedContext.WorkCommit != original {
+		t.Fatalf("first claim = %+v: %v", first.Turn.PinnedContext, err)
 	}
 	e.clock.Advance(turn.DefaultLeaseDuration)
-	cmd.PinnedContext.WorkCommit = "changed"
 	reclaim, err := e.svc.Claim(ctx, cmd)
 	if err != nil || reclaim.Turn.PinnedContext != first.Turn.PinnedContext {
 		t.Fatalf("reclaim changed legacy pin: %+v / %v", reclaim.Turn.PinnedContext, err)
@@ -60,12 +74,11 @@ func TestLegacyTurnClaimSupplementAndPlanSelection(t *testing.T) {
 	}
 	other, err := e.svc.Claim(ctx, turn.ClaimCommand{
 		Actor: e.revBot, Scope: e.scope, TurnID: turn.TurnID(res.Turns[1].TurnID),
-		PinnedContext: &turn.PinnedContext{WorkCommit: "safe", PlanRef: key, PlanRevision: 1},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := other.Turn.PinnedContext; p.PlanRevision != 0 || p.PlanRef != "" || p.WorkCommit != "safe" {
+	if p := other.Turn.PinnedContext; p.PlanRevision != 0 || p.PlanRef != "" || p.WorkCommit != original || calls != 1 {
 		t.Fatalf("first claim replaced the observed plan fence: %+v", p)
 	}
 	proposal.Actor, proposal.TurnID = e.revBot, other.Turn.ID

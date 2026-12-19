@@ -67,9 +67,9 @@ Tenants
   Projects
     Resource bindings → service-owned repositories and other resources
     Pipelines → ordered sequence of actions
-      Executions → governed pipeline runs with immutable WorkOrder & evidence
+      Executions → immutable admissions and evidence
         Actions → container or request
-    Threads → shared context linking conversation, disposable turns, and executions
+    Threads → shared context, selection, history and optional published revision
       Turns → read-only conversational agent contributions (chat | plan)
     KV store → content-addressed immutable objects (plans, summaries, artifacts)
     Secrets, service accounts (roles + explicit capabilities such as ["agent"])
@@ -87,7 +87,7 @@ Admission stores the exact YAML bytes (the exact authored bytes for plain pipeli
 
 **Coding threads:** A teammate can inspect the last published revision after a disconnect and continue with one Build instruction under their own authority, even after switching agents or running a review. Control pins an opted-in thread's repository and starting commit, then advances its revision only on verified producer success or explicit human adoption. Git enforces the actual write. Discuss and Explore never start Build. See [Thread continuity](docs/specs/thread-continuity.md) and its [verification gates](docs/specs/11-verification.md#thread-continuity).
 
-A thread may select a pipeline and retains its execution history. “Task” in older contracts means the same thread. Planned requests wait within an execution; unplanned questions hand work to a respondent between fresh executions, as defined in [conversation handoffs](#conversation-handoffs-and-fresh-executions).
+Every thread execution receives one [WorkOrder](docs/specs/03-admission.md#work-order). A coding run takes its checkout from the thread's recorded revision. An ordinary pipeline input named `work_commit` remains an input. Planned requests wait within an execution; unplanned questions hand work to a respondent between fresh executions, as defined in [conversation handoffs](#conversation-handoffs-and-fresh-executions).
 
 Ownership, identities, references, queryable states, and concurrency versions are relational. Snapshot data, outputs, and metadata may use JSON; exact YAML stays with executions. Table count follows the implementation, not a design target.
 
@@ -262,7 +262,7 @@ A thread holds a title, Markdown description and messages, metadata, optional `p
 |---|---|
 | `open` | Work can be started, is executing, or needs follow-up after failure or revision. |
 | `waiting` | A conversation question is assigned to a human role or service account; the prior execution has been cancelled. |
-| `done` | Explicit completion or successful completion of the current stage. A different pipeline may start the next stage. |
+| `done` | Explicit completion or success of the eligible current execution after the completion barrier. For coding work only delivery can complete automatically. A different pipeline may reopen unpurged work. |
 | `settled` | Closed by the inactivity policy. A new start may reopen the thread, including on the same pipeline. |
 | `cancelled` | Explicitly cancelled. Cannot be reopened. |
 

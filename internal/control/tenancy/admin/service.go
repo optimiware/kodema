@@ -2,12 +2,10 @@ package tenancyadmin
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
-	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/token"
 	"github.com/optimiware/kodema/internal/fault"
@@ -49,15 +47,7 @@ type Config struct {
 // each unit carries the registry operation's required grant and the
 // current-authority reads the adapter must re-read inside the transaction.
 type Service struct {
-	clock             Clock
-	ids               IDSource
-	tenantCreate      TenantCreatePort
-	tenantKeyRotation TenantKeyRotationPort
-	projectCreate     ProjectCreatePort
-	projectUpdate     ProjectStore
-	membershipGrant   MembershipGrantPort
-	membershipRevoke  MembershipRevokePort
-	membershipQuery   MembershipQueryPort
+	config Config
 }
 
 // NewService validates the injected boundaries and returns the administration
@@ -83,17 +73,7 @@ func NewService(config Config) (*Service, error) {
 	case config.MembershipQuery == nil:
 		return nil, fault.New(fault.InternalFailure, "tenancy administration requires a membership query port")
 	}
-	return &Service{
-		clock:             config.Clock,
-		ids:               config.IDs,
-		tenantCreate:      config.TenantCreate,
-		tenantKeyRotation: config.TenantKeyRotation,
-		projectCreate:     config.ProjectCreate,
-		projectUpdate:     config.ProjectUpdate,
-		membershipGrant:   config.MembershipGrant,
-		membershipRevoke:  config.MembershipRevoke,
-		membershipQuery:   config.MembershipQuery,
-	}, nil
+	return &Service{config: config}, nil
 }
 
 // The declared registry names used by this capability. They are looked up
@@ -108,112 +88,6 @@ const (
 	operationMembershipRevoke authorize.OperationName = "membership.revoke"
 	operationMembershipList   authorize.OperationName = "membership.list"
 )
-
-// authorityReads builds the current-authority reads for one registry operation.
-// Every read names the operation and its required grant so the adapter can
-// re-evaluate the exact grant instead of guessing from a bare check name.
-func authorityReads(
-	op authorize.Operation,
-	scope tenancy.Scope,
-	principal id.PrincipalID,
-) []authorize.AuthorityRead {
-	reads := make([]authorize.AuthorityRead, 0, len(op.Authority))
-	for _, check := range op.Authority {
-		reads = append(reads, authorize.AuthorityRead{
-			Operation:   op.Name,
-			Required:    op.Requires,
-			Check:       check,
-			Scope:       scope,
-			PrincipalID: principal,
-		})
-	}
-	return reads
-}
-
-// buildReceipt builds the scoped idempotency receipt for one commit unit. The
-// durable result is encoded with the unit so an identical retry converges on
-// the same body without repeating the effect.
-func (s *Service) buildReceipt(
-	scope tenancy.Scope,
-	principal id.PrincipalID,
-	operation string,
-	callerKey string,
-	content receipt.Content,
-	at time.Time,
-	result any,
-) (receipt.Record, error) {
-	key := receipt.Key{
-		TenantID:    scope.TenantID,
-		ProjectID:   scope.ProjectID,
-		PrincipalID: principal,
-		Operation:   operation,
-		CallerKey:   callerKey,
-	}
-	if err := key.Validate(); err != nil {
-		return receipt.Record{}, err
-	}
-	fingerprint, err := receipt.Fingerprint(content)
-	if err != nil {
-		return receipt.Record{}, err
-	}
-	receiptID, err := s.ids.NewReceiptID()
-	if err != nil {
-		return receipt.Record{}, err
-	}
-	body, err := json.Marshal(result)
-	if err != nil {
-		return receipt.Record{}, fault.Wrap(fault.InternalFailure, "administration receipt result could not be encoded", err)
-	}
-	return receipt.Record{ID: receiptID, Key: key, ContentHash: fingerprint, Result: body, At: at}, nil
-}
-
-// buildAudit builds the single immutable audit row committed with the change.
-func (s *Service) buildAudit(
-	scope tenancy.Scope,
-	actor id.PrincipalID,
-	operation string,
-	at time.Time,
-) (event.Audit, error) {
-	eventID, err := s.ids.NewEventID()
-	if err != nil {
-		return event.Audit{}, err
-	}
-	return event.Audit{ID: eventID, Scope: scope, Actor: actor, Operation: operation, At: at}, nil
-}
-
-// buildConfigEvent builds the config.changed publication intent committed with
-// the change. It is intent, never evidence of publication.
-func (s *Service) buildConfigEvent(
-	scope tenancy.Scope,
-	subject string,
-	subjectVersion uint64,
-	actor id.PrincipalID,
-	at time.Time,
-) (event.Envelope, error) {
-	eventID, err := s.ids.NewEventID()
-	if err != nil {
-		return event.Envelope{}, err
-	}
-	envelope := event.Envelope{
-		ID:             eventID,
-		Type:           event.TypeConfigChanged,
-		Source:         event.Source{Kind: event.SourceShell, PrincipalID: actor},
-		At:             at,
-		Scope:          scope,
-		SubjectID:      subject,
-		SubjectVersion: subjectVersion,
-	}
-	if err := envelope.Validate(); err != nil {
-		return event.Envelope{}, err
-	}
-	return envelope, nil
-}
-
-// publishEffect requests the post-commit publication of already-committed event
-// rows. It is retryable intent.
-func publishEffect() event.PostCommitEffect {
-	return event.PostCommitEffect{Kind: event.PostPublishEvent}
-}
 
 // CreateTenant commits one new tenant together with its initial encrypted
 // derivation key, receipt, audit and event intent.
@@ -240,17 +114,13 @@ func (s *Service) CreateTenant(ctx context.Context, command TenantCreateCommand)
 		return TenantCreateResult{}, err
 	}
 	scope := tenancy.Scope{TenantID: tenant.ID}
-	at := s.clock.Now()
+	at := s.config.Clock.Now()
 	result := TenantCreateResult{TenantID: tenant.ID, Version: tenant.Version}
-	record, err := s.buildReceipt(scope, command.Actor.ID, string(operationTenantCreate), command.CallerKey, command.Content, at, result)
+	record, audit, err := event.CommandRecords(s.config.IDs, scope, command.Actor.ID, string(operationTenantCreate), command.CallerKey, command.Content, at, result)
 	if err != nil {
 		return TenantCreateResult{}, err
 	}
-	audit, err := s.buildAudit(scope, command.Actor.ID, string(operationTenantCreate), at)
-	if err != nil {
-		return TenantCreateResult{}, err
-	}
-	envelope, err := s.buildConfigEvent(scope, string(tenant.ID), tenant.Version, command.Actor.ID, at)
+	envelope, err := event.ShellEvent(s.config.IDs, event.TypeConfigChanged, scope, string(tenant.ID), tenant.Version, command.Actor.ID, at)
 	if err != nil {
 		return TenantCreateResult{}, err
 	}
@@ -261,13 +131,13 @@ func (s *Service) CreateTenant(ctx context.Context, command TenantCreateCommand)
 		Receipt:    record,
 		Audit:      []event.Audit{audit},
 		Events:     []event.Envelope{envelope},
-		Authority:  authorityReads(op, scope, command.Actor.ID),
-		PostCommit: []event.PostCommitEffect{publishEffect()},
+		Authority:  op.Reads(scope, command.Actor.ID),
+		PostCommit: []event.PostCommitEffect{event.PublishEffect()},
 	}
 	if err := unit.Validate(); err != nil {
 		return TenantCreateResult{}, err
 	}
-	committed, err := s.tenantCreate.CreateTenant(ctx, unit)
+	committed, err := s.config.TenantCreate.CreateTenant(ctx, unit)
 	if err != nil {
 		return TenantCreateResult{}, err
 	}
@@ -304,17 +174,13 @@ func (s *Service) RotateTenantKey(ctx context.Context, command TenantKeyRotation
 		return TenantKeyRotationResult{}, err
 	}
 	scope := tenancy.Scope{TenantID: tenant.ID}
-	at := s.clock.Now()
+	at := s.config.Clock.Now()
 	result := TenantKeyRotationResult{TenantVersion: tenant.Version, KeyVersion: write.Key.Version}
-	record, err := s.buildReceipt(scope, command.Actor.ID, string(operationTenantRotateKey), command.CallerKey, command.Content, at, result)
+	record, audit, err := event.CommandRecords(s.config.IDs, scope, command.Actor.ID, string(operationTenantRotateKey), command.CallerKey, command.Content, at, result)
 	if err != nil {
 		return TenantKeyRotationResult{}, err
 	}
-	audit, err := s.buildAudit(scope, command.Actor.ID, string(operationTenantRotateKey), at)
-	if err != nil {
-		return TenantKeyRotationResult{}, err
-	}
-	envelope, err := s.buildConfigEvent(scope, string(tenant.ID), tenant.Version, command.Actor.ID, at)
+	envelope, err := event.ShellEvent(s.config.IDs, event.TypeConfigChanged, scope, string(tenant.ID), tenant.Version, command.Actor.ID, at)
 	if err != nil {
 		return TenantKeyRotationResult{}, err
 	}
@@ -326,16 +192,16 @@ func (s *Service) RotateTenantKey(ctx context.Context, command TenantKeyRotation
 		Receipt:         record,
 		Audit:           []event.Audit{audit},
 		Events:          []event.Envelope{envelope},
-		Authority:       authorityReads(op, scope, command.Actor.ID),
+		Authority:       op.Reads(scope, command.Actor.ID),
 		PostCommit: []event.PostCommitEffect{
-			publishEffect(),
+			event.PublishEffect(),
 			{Kind: event.PostRefreshCredential, Target: string(tenant.ID)},
 		},
 	}
 	if err := unit.Validate(); err != nil {
 		return TenantKeyRotationResult{}, err
 	}
-	committed, err := s.tenantKeyRotation.RotateTenantKey(ctx, unit)
+	committed, err := s.config.TenantKeyRotation.RotateTenantKey(ctx, unit)
 	if err != nil {
 		return TenantKeyRotationResult{}, err
 	}
@@ -361,21 +227,17 @@ func (s *Service) CreateProject(ctx context.Context, command ProjectCreateComman
 		return ProjectCreateResult{}, err
 	}
 	scope := tenancy.Scope{TenantID: project.TenantID}
-	at := s.clock.Now()
+	at := s.config.Clock.Now()
 	result := ProjectCreateResult{ProjectID: project.ID, Version: project.Version}
-	record, err := s.buildReceipt(scope, command.Actor.ID, string(operationProjectCreate), command.CallerKey, command.Content, at, result)
+	record, audit, err := event.CommandRecords(s.config.IDs, scope, command.Actor.ID, string(operationProjectCreate), command.CallerKey, command.Content, at, result)
 	if err != nil {
 		return ProjectCreateResult{}, err
 	}
-	audit, err := s.buildAudit(scope, command.Actor.ID, string(operationProjectCreate), at)
+	envelope, err := event.ShellEvent(s.config.IDs, event.TypeConfigChanged, scope, string(project.ID), project.Version, command.Actor.ID, at)
 	if err != nil {
 		return ProjectCreateResult{}, err
 	}
-	envelope, err := s.buildConfigEvent(scope, string(project.ID), project.Version, command.Actor.ID, at)
-	if err != nil {
-		return ProjectCreateResult{}, err
-	}
-	authority := authorityReads(op, scope, command.Actor.ID)
+	authority := op.Reads(scope, command.Actor.ID)
 	if command.RequireAdmin {
 		for index := range authority {
 			if authority[index].Check == authorize.CheckMembership {
@@ -390,9 +252,9 @@ func (s *Service) CreateProject(ctx context.Context, command ProjectCreateComman
 		Audit:      []event.Audit{audit},
 		Events:     []event.Envelope{envelope},
 		Authority:  authority,
-		PostCommit: []event.PostCommitEffect{publishEffect()},
+		PostCommit: []event.PostCommitEffect{event.PublishEffect()},
 	}
-	committed, err := s.projectCreate.CreateProject(ctx, unit)
+	committed, err := s.config.ProjectCreate.CreateProject(ctx, unit)
 	if err != nil {
 		return ProjectCreateResult{}, err
 	}
@@ -421,17 +283,13 @@ func (s *Service) UpdateProject(ctx context.Context, command ProjectUpdateComman
 		return ProjectUpdateResult{}, err
 	}
 	scope := tenancy.Scope{TenantID: project.TenantID}
-	at := s.clock.Now()
+	at := s.config.Clock.Now()
 	result := ProjectUpdateResult{Version: project.Version}
-	record, err := s.buildReceipt(scope, command.Actor.ID, string(operationProjectUpdate), command.CallerKey, command.Content, at, result)
+	record, audit, err := event.CommandRecords(s.config.IDs, scope, command.Actor.ID, string(operationProjectUpdate), command.CallerKey, command.Content, at, result)
 	if err != nil {
 		return ProjectUpdateResult{}, err
 	}
-	audit, err := s.buildAudit(scope, command.Actor.ID, string(operationProjectUpdate), at)
-	if err != nil {
-		return ProjectUpdateResult{}, err
-	}
-	envelope, err := s.buildConfigEvent(scope, string(project.ID), project.Version, command.Actor.ID, at)
+	envelope, err := event.ShellEvent(s.config.IDs, event.TypeConfigChanged, scope, string(project.ID), project.Version, command.Actor.ID, at)
 	if err != nil {
 		return ProjectUpdateResult{}, err
 	}
@@ -444,10 +302,10 @@ func (s *Service) UpdateProject(ctx context.Context, command ProjectUpdateComman
 		Receipt:         record,
 		Audit:           []event.Audit{audit},
 		Events:          []event.Envelope{envelope},
-		Authority:       authorityReads(op, scope, command.Actor.ID),
-		PostCommit:      []event.PostCommitEffect{publishEffect()},
+		Authority:       op.Reads(scope, command.Actor.ID),
+		PostCommit:      []event.PostCommitEffect{event.PublishEffect()},
 	}
-	committed, err := s.projectUpdate.UpdateProject(ctx, unit)
+	committed, err := s.config.ProjectUpdate.UpdateProject(ctx, unit)
 	if err != nil {
 		return ProjectUpdateResult{}, err
 	}
@@ -474,17 +332,13 @@ func (s *Service) GrantMembership(ctx context.Context, command MembershipGrantCo
 		return MembershipGrantResult{}, fault.New(fault.Forbidden, "membership grant scope is outside the actor scope")
 	}
 	scope := membership.Scope
-	at := s.clock.Now()
+	at := s.config.Clock.Now()
 	result := MembershipGrantResult{Version: membership.Version}
-	record, err := s.buildReceipt(scope, command.Actor.ID, string(operationMembershipGrant), command.CallerKey, command.Content, at, result)
+	record, audit, err := event.CommandRecords(s.config.IDs, scope, command.Actor.ID, string(operationMembershipGrant), command.CallerKey, command.Content, at, result)
 	if err != nil {
 		return MembershipGrantResult{}, err
 	}
-	audit, err := s.buildAudit(scope, command.Actor.ID, string(operationMembershipGrant), at)
-	if err != nil {
-		return MembershipGrantResult{}, err
-	}
-	envelope, err := s.buildConfigEvent(scope, string(membership.PrincipalID), membership.Version, command.Actor.ID, at)
+	envelope, err := event.ShellEvent(s.config.IDs, event.TypeConfigChanged, scope, string(membership.PrincipalID), membership.Version, command.Actor.ID, at)
 	if err != nil {
 		return MembershipGrantResult{}, err
 	}
@@ -496,10 +350,10 @@ func (s *Service) GrantMembership(ctx context.Context, command MembershipGrantCo
 		Receipt:         record,
 		Audit:           []event.Audit{audit},
 		Events:          []event.Envelope{envelope},
-		Authority:       authorityReads(op, scope, command.Actor.ID),
-		PostCommit:      []event.PostCommitEffect{publishEffect()},
+		Authority:       op.Reads(scope, command.Actor.ID),
+		PostCommit:      []event.PostCommitEffect{event.PublishEffect()},
 	}
-	committed, err := s.membershipGrant.GrantMembership(ctx, unit)
+	committed, err := s.config.MembershipGrant.GrantMembership(ctx, unit)
 	if err != nil {
 		return MembershipGrantResult{}, err
 	}
@@ -527,17 +381,13 @@ func (s *Service) RevokeMembership(ctx context.Context, command MembershipRevoke
 		return MembershipRevokeResult{}, fault.New(fault.Forbidden, "membership revocation scope is outside the actor scope")
 	}
 	version := command.ExpectedVersion + 1
-	at := s.clock.Now()
+	at := s.config.Clock.Now()
 	result := MembershipRevokeResult{Version: version}
-	record, err := s.buildReceipt(scope, command.Actor.ID, string(operationMembershipRevoke), command.CallerKey, command.Content, at, result)
+	record, audit, err := event.CommandRecords(s.config.IDs, scope, command.Actor.ID, string(operationMembershipRevoke), command.CallerKey, command.Content, at, result)
 	if err != nil {
 		return MembershipRevokeResult{}, err
 	}
-	audit, err := s.buildAudit(scope, command.Actor.ID, string(operationMembershipRevoke), at)
-	if err != nil {
-		return MembershipRevokeResult{}, err
-	}
-	envelope, err := s.buildConfigEvent(scope, string(command.PrincipalID), version, command.Actor.ID, at)
+	envelope, err := event.ShellEvent(s.config.IDs, event.TypeConfigChanged, scope, string(command.PrincipalID), version, command.Actor.ID, at)
 	if err != nil {
 		return MembershipRevokeResult{}, err
 	}
@@ -549,10 +399,10 @@ func (s *Service) RevokeMembership(ctx context.Context, command MembershipRevoke
 		Receipt:         record,
 		Audit:           []event.Audit{audit},
 		Events:          []event.Envelope{envelope},
-		Authority:       authorityReads(op, scope, command.Actor.ID),
-		PostCommit:      []event.PostCommitEffect{publishEffect()},
+		Authority:       op.Reads(scope, command.Actor.ID),
+		PostCommit:      []event.PostCommitEffect{event.PublishEffect()},
 	}
-	committed, err := s.membershipRevoke.RevokeMembership(ctx, unit)
+	committed, err := s.config.MembershipRevoke.RevokeMembership(ctx, unit)
 	if err != nil {
 		return MembershipRevokeResult{}, err
 	}
@@ -581,7 +431,7 @@ func (s *Service) ListMemberships(ctx context.Context, command MembershipListCom
 	if !command.Actor.Scope.Contains(query.Scope) {
 		return MembershipPage{}, fault.New(fault.Forbidden, "membership query scope is outside the actor scope")
 	}
-	page, err := s.membershipQuery.ListMemberships(ctx, query)
+	page, err := s.config.MembershipQuery.ListMemberships(ctx, query)
 	if err != nil {
 		return MembershipPage{}, err
 	}

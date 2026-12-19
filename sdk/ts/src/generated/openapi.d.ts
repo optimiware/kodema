@@ -2744,17 +2744,8 @@ export interface components {
         TurnCancelResult: {
             turn: components["schemas"]["TurnView"];
         };
-        TurnClaimContext: {
-            plan_ref?: string;
-            plan_revision?: number;
-            repository?: string;
-            repository_resource_id?: string;
-            work_commit?: string;
-            work_ref?: string;
-        };
         TurnClaimRequest: {
             claim_nonce?: string;
-            pinned_context?: components["schemas"]["TurnClaimContext"];
             turn_id?: string;
         };
         TurnClaimResult: {

@@ -9,7 +9,6 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/adapter/store/storetest"
-	identitystore "github.com/optimiware/kodema/internal/adapter/store/units/identity"
 	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
 	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/store"
@@ -76,13 +75,9 @@ func TestRepairAtomicFencesAndAuthorizedReplay(t *testing.T) {
 			db := &repairRace{}
 			h := newHarnessWithTaskStore(t, imageResolver{}, cfg, func(inner store.Executor) store.Executor { db.Executor = inner; return db })
 			seedBuild(t, h)
-			principals, err := identitystore.New(identitystore.Config{Executor: h.store, Scanner: h.store, Clock: fixedClock{}})
-			if err != nil {
-				t.Fatal(err)
-			}
 			g := &repairGit{tip: strings.Repeat("b", 40)}
 			now := fixedNow
-			cfg.RepairGit = &readers.CodingGit{DB: h.store, Scanner: h.store, Principals: principals, Live: g, Now: func() time.Time { return now }}
+			cfg.RepairGit = &readers.CodingGit{DB: h.store, Scanner: h.store, Live: g, Now: func() time.Time { return now }}
 			cfg.Repairs = h.tasks
 			scope := tenancy.Scope{TenantID: testTenant, ProjectID: testProject}
 			call := func(op, key string, version uint64, body any) (api.Result, error) {
@@ -210,7 +205,7 @@ func TestRepairAtomicFencesAndAuthorizedReplay(t *testing.T) {
 						t.Fatal(err)
 					}
 					var u store.Unit
-					if err := fence.Publish(&u, store.RevisionProducer{ExecutionID: e.ID, ActionID: e.Actions[0].ID, ActionName: e.Actions[0].Name, At: fixedNow,
+					if _, err := fence.Publish(&u, store.RevisionProducer{ExecutionID: e.ID, ActionID: e.Actions[0].ID, ActionName: e.Actions[0].Name, At: fixedNow,
 						Actor: coding.Actor{Kind: "execution", ID: next.ExecutionID}, Commit: g.tip}); err != nil {
 						t.Fatal(err)
 					}

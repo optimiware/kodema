@@ -69,11 +69,10 @@ func BindingFence(ctx context.Context, db store.Executor, scope tenancy.Scope, t
 	if err != nil {
 		return store.CodingFence{}, err
 	}
-	p := coding.Pin{RepositoryResourceID: w.RepositoryResourceID, RepositoryBindingVersion: w.RepositoryBindingVersion,
-		Repository: w.Repository, TargetRef: w.TargetRef, BaseCommit: w.BaseCommit, WorkRef: w.WorkRef,
-		WorkRevision: w.WorkRevision, WorkCommit: w.WorkCommit, WorkRefUnborn: w.WorkRefUnborn,
-		WorkOrigin: w.WorkOrigin, WorkAt: w.WorkAt, WorkExecutionID: w.WorkExecutionID, WorkActionName: w.WorkActionName,
-		WorkActor: (*coding.Actor)(w.WorkActor)}
+	if w.Validate() != nil {
+		return store.CodingFence{}, denied()
+	}
+	p := coding.FromPin(w)
 	p.RepositoryBindingID, _ = row.Values["repository_binding_id"].(string)
 	digest, _ := row.Values["repository_binding_sha256"].([]byte)
 	if len(digest) != len(p.RepositoryBindingSHA256) || !id.Valid(p.RepositoryBindingID) {
@@ -110,7 +109,7 @@ func guard(ctx context.Context, db store.Executor, scope tenancy.Scope, a api.Wo
 	digestYAML, _ := parent.Values["yaml_sha256"].([]byte)
 	if version <= 0 || doc.PipelineID == "" || !doc.Snapshot.WritesWorkRefEnabled() ||
 		parent.Values["pipeline_id"] != string(doc.PipelineID) || !bytes.Equal(digestYAML, doc.Snapshot.YAMLSHA256[:]) ||
-		w == nil || w.Version != 2 || w.Intent != "build" || w.ThreadID != string(doc.Snapshot.ThreadID) ||
+		!w.IsCoding() || w.Intent != "build" || w.ThreadID != string(doc.Snapshot.ThreadID) ||
 		parent.Values["thread_id"] != w.ThreadID || parent.Values["state"] != "running" {
 		return zero, denied()
 	}
@@ -119,11 +118,7 @@ func guard(ctx context.Context, db store.Executor, scope tenancy.Scope, a api.Wo
 		return zero, err
 	}
 	p := f.Pin
-	lease := api.VerifiedWorkPush{WorkAttempt: a, RepositoryBindingVersion: p.RepositoryBindingVersion,
-		WorkRevision: p.WorkRevision, CheckoutCommit: p.CheckoutCommit()}
-	if !p.WorkRefUnborn {
-		lease.OldTip = p.WorkCommit
-	}
+	lease := w.Pin().WorkLease(a)
 	binding, err := store.CodingBindingLock(f.Binding)
 	if err != nil {
 		return zero, err

@@ -45,6 +45,7 @@ export {
   startThread,
   restartThread,
   createAndStartThread,
+  workGuard,
   type StartThreadCommand,
   type RestartThreadCommand,
   type CreateAndStartThreadCommand,

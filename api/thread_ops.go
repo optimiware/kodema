@@ -401,22 +401,23 @@ type ThreadRestartRequest struct {
 	CompletesThread *bool             `json:"completes_thread,omitempty"`
 }
 
-// Validate checks the optional task identity, optional bounded UTF-8 reason,
-// optional pipeline identity and optional inputs.
-func (request ThreadRestartRequest) Validate() error {
-	if request.ThreadID != "" && !validID(request.ThreadID) {
-		return invalid("thread_id is invalid")
+// StartRequest projects the shared selection without the cancellation reason.
+// Receipt identity still uses the original restart request.
+func (request ThreadRestartRequest) StartRequest() ThreadStartRequest {
+	return ThreadStartRequest{
+		ThreadRunOptions: request.ThreadRunOptions, ThreadID: request.ThreadID,
+		PipelineID: request.PipelineID, Inputs: request.Inputs, CompletesThread: request.CompletesThread,
 	}
+}
+
+func (request ThreadRestartRequest) Validate() error {
 	if !validThreadText(request.Reason) {
 		return invalid("invalid restart reason")
 	}
 	if len(request.Reason) > MaxSubjectValueBytes {
 		return invalid("restart reason is %d bytes; at most %d are allowed", len(request.Reason), MaxSubjectValueBytes)
 	}
-	if request.PipelineID != "" && !validID(request.PipelineID) {
-		return invalid("pipeline_id is invalid")
-	}
-	return request.ThreadRunOptions.validate(request.PipelineID, request.Inputs, request.CompletesThread)
+	return request.StartRequest().Validate()
 }
 
 // ThreadRestartResult is the thread.restart result. SupersededExecution is set
@@ -430,16 +431,10 @@ type ThreadRestartResult struct {
 // Validate checks the admitted execution identity, optional superseded
 // execution identity and committed lifecycle version.
 func (result ThreadRestartResult) Validate() error {
-	if !validID(result.ExecutionID) {
-		return invalid("execution_id is invalid")
-	}
 	if result.SupersededExecution != "" && !validID(result.SupersededExecution) {
 		return invalid("superseded_execution is invalid")
 	}
-	if result.LifecycleVersion == 0 {
-		return invalid("thread lifecycle version must be positive")
-	}
-	return nil
+	return ThreadStartResult{ExecutionID: result.ExecutionID, LifecycleVersion: result.LifecycleVersion}.Validate()
 }
 
 // ThreadCreateAndStartRequest is the thread.create_and_start input. The project is

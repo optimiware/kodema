@@ -49,6 +49,30 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	}
 	agent := "builder-" + i.runID
 	service := installedServiceToken(ctx, t, i, "builder", agent, []string{"agent"})
+	// Before Build, Explore must snapshot an authorized branch once without
+	// binding the thread or asking the service to fill in the checkout.
+	unbound := decodeResult[api.ThreadCreateResult](t, i.smokeCall(ctx, t, alice, api.MethodPost, "thread.create",
+		api.ThreadCreateRequest{ProjectID: i.projectID, Title: "Explore " + i.runID}, i.key("before-build"), nil))
+	tr := i.workspaceClient(t, alice)
+	frame, err := tr.PublishThreadFrame(ctx, client.ThreadPublishOptions{ProjectID: i.projectID, ThreadID: unbound.ThreadID,
+		Request: api.ThreadPublishRequest{ID: i.key("source"), Kind: "chat", Body: "Inspect main", Mentions: []string{"service/" + agent},
+			Meta: map[string]string{"repository": repo.Name, "base_ref": protectedTargetRef}}})
+	if err != nil || len(frame.Turns) != 1 {
+		t.Fatalf("pre-Build Explore: %v %+v", err, frame.Turns)
+	}
+	turnID := frame.Turns[0].TurnID
+	beforeClaim, err := client.TurnRead(ctx, tr, api.TurnReadRequest{TurnID: turnID})
+	pin := beforeClaim.Turn.PinnedContext
+	if err != nil || pin == nil || pin.WorkCommit != base || pin.RepositoryResourceID != repo.ResourceID || pin.CodingRevision != nil {
+		t.Fatalf("turn did not freeze the checkout at submission: %v %+v", err, pin)
+	}
+	claimed, err := client.TurnClaim(ctx, i.workspaceClient(t, service), api.TurnClaimRequest{TurnID: turnID, ClaimNonce: i.key("source-claim")})
+	if err != nil || !reflect.DeepEqual(claimed.Turn.PinnedContext, pin) || i.smokeTaskRead(ctx, t, alice, unbound.ThreadID).CodingRevision != nil {
+		t.Fatalf("claim changed the checkout or bound the thread: %v", err)
+	}
+	if _, err := client.TurnCancel(ctx, tr, api.TurnCancelRequest{TurnID: turnID, Reason: "Inspection complete"}); err != nil {
+		t.Fatal(err)
+	}
 	put := func(label, text string) string {
 		return decodeResult[api.KVPutResult](t, i.smokeCall(ctx, t, alice, api.MethodPost, "kv.put", api.KVPutRequest{ProjectID: i.projectID, Text: &text}, i.key(label), nil)).Key
 	}
@@ -202,7 +226,7 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	}
 	requireWorkspaceEvidence(t, before, c1, "check", check, "")
 	denied := api.ThreadStartRequest{ThreadID: id, PipelineID: second, ThreadRunOptions: api.ThreadRunOptions{Intent: "build", Instruction: followUp}}
-	_, err := i.invoke(ctx, i.smokeToken(t, harness.PersonaOperator), api.MethodPost, "thread.start", denied, i.key("operator"), &before.LifecycleVersion)
+	_, err = i.invoke(ctx, i.smokeToken(t, harness.PersonaOperator), api.MethodPost, "thread.start", denied, i.key("operator"), &before.LifecycleVersion)
 	workspaceRefusal(t, err, 403, "")
 	// Hold an independent C1 review through the new writer's publication.
 	oldReader := start("pending-review", "stage", reviewReader, "")

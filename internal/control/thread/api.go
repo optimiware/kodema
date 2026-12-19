@@ -127,6 +127,10 @@ type HistoryPage struct {
 type Reader interface {
 	Get(context.Context, tenancy.Scope, id.ThreadID) (Thread, error)
 	History(context.Context, tenancy.Scope, id.ThreadID, HistoryQuery) (HistoryPage, error)
+	Evidence(context.Context, Thread, bool) (Evidence, error)
+	// ReadThreadReceipt returns the currently visible result, nil on a miss,
+	// or a conflict for the same caller key with different content.
+	ReadThreadReceipt(context.Context, receipt.Key, receipt.Content, identity.PrincipalKind) ([]byte, error)
 }
 
 // CreateUnit is the complete atomic task-creation commit unit. Start is nil for
@@ -331,17 +335,8 @@ func (cmd StartCommand) AllowsOperatorRetry() bool {
 // active nonterminal execution as superseded (recording the optional Reason),
 // optionally switches PipelineID and/or Inputs, and queues a fresh execution.
 type RestartCommand struct {
-	Run                      api.ThreadRunOptions
-	Actor                    authorize.Principal
-	Scope                    tenancy.Scope
-	ThreadID                 id.ThreadID
-	ExpectedLifecycleVersion uint64
-	Reason                   string
-	PipelineID               pipeline.PipelineID
-	Inputs                   map[id.InputKey]string
-	CompletesThread          *bool
-	CallerKey                string
-	Content                  receipt.Content
+	StartCommand
+	Reason string
 }
 
 // AskCommand is one authorized conversation-handoff command.

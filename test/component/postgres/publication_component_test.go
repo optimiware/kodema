@@ -118,7 +118,7 @@ func publishApplied(t *testing.T, shard *pgtest.Shard, db *storepg.Store, mode s
 	if _, err := controller.Execute(ctx, "e1", store.Unit{Writes: []store.Write{{Table: "threads", ID: "t1", Values: map[string]any{"writer_execution_id": nil}}}}); err == nil {
 		t.Fatal("controller can write threads")
 	}
-	s, state := executionstore.NewPublishing(hook, db, controller, thread.Publisher{Git: &readers.CodingGit{DB: db, Scanner: db, Live: g, Principals: principals, Now: g.Now}, Proofs: proofs, ProofLock: platform.AppliedWorkLock, Objects: objects})
+	s, state := executionstore.NewPublishing(hook, db, controller, thread.Publisher{Git: &readers.CodingGit{DB: db, Scanner: db, Live: g, Now: g.Now}, Proofs: proofs, ProofLock: platform.AppliedWorkLock, Objects: objects})
 	current, err := s.Load(ctx, scope, "e1")
 	must(err)
 	a := current.Actions[0]

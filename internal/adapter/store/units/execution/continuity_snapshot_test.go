@@ -17,6 +17,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/workspace"
 	"github.com/optimiware/kodema/internal/fault"
+	"github.com/optimiware/kodema/internal/id"
 )
 
 // Construct the historical row independently of the new WorkOrder encoder:
@@ -165,6 +166,15 @@ func seededAdmission(t *testing.T, name string) snapshotdoc.Admitted {
 		StartedBy: "alice", StartedByKind: "human"}
 }
 
+func TestCodingQueueRequiresAdmittedOwner(t *testing.T) {
+	admitted := seededAdmission(t, "service")
+	for _, owner := range []id.ThreadID{"", "another-thread"} {
+		if writes, err := admitted.Queue("exec-1", "worker", owner, time.Now()); err == nil || len(writes) != 0 {
+			t.Fatalf("queued an admitted coding order under %q", owner)
+		}
+	}
+}
+
 func TestCodingImmutableInventory(t *testing.T) {
 	for _, name := range []string{"service", "verify"} {
 		t.Run(name, func(t *testing.T) {
@@ -203,6 +213,8 @@ func TestCodingImmutableInventory(t *testing.T) {
 				{"invalid-kind", `"started_by_kind":"human"`, `"started_by_kind":"execution"`, func(a *snapshotdoc.Admitted) { a.StartedByKind = "execution" }},
 				{"null-kind", `"started_by_kind":"human"`, `"started_by_kind":null`, nil},
 				{"change-input", `"repo":"shop/cart"`, `"repo":"elsewhere"`, func(a *snapshotdoc.Admitted) { a.Snapshot.Inputs["repo"] = "elsewhere" }},
+				{"invent-ordinary-input", `"repo":"shop/cart"`, `"repo":"shop/cart","extra":"injected"`, func(a *snapshotdoc.Admitted) { a.Snapshot.Inputs["extra"] = "injected" }},
+				{"invent-consistent-binding", `"repo":"thread.repository"`, `"repo":"thread.repository","unused":"thread.plan_ref"`, func(a *snapshotdoc.Admitted) { a.Snapshot.InputBindings["unused"] = "thread.plan_ref" }},
 				{"missing-completion", `"completes_thread":false,`, ``, func(a *snapshotdoc.Admitted) { a.Snapshot.CompletesThread = nil }},
 				{"null-completion", `"completes_thread":false`, `"completes_thread":null`, nil},
 				{"duplicate-binding", `"repo":"thread.repository"`, `"repo":"thread.repository","repo":"thread.repository"`, nil},

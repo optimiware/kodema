@@ -1,6 +1,6 @@
 # Thread continuity — implementation contract
 
-**Implemented v2 WorkOrder · API v1 extension.** [Decision and invariants](thread-continuity.md) · [test owners](11-verification.md#thread-continuity). Names below are JSON/YAML spellings. `?` means omittable, not nullable. Reject unknown/duplicate fields, wrong types, invalid UTF-8, unpaired surrogates and NUL. Preserve exact text bytes, including newlines; reject overflow, never clip a value.
+**WorkOrder v2 · API v1.** [Decision and invariants](thread-continuity.md) · [verification](11-verification.md#thread-continuity). Names below are JSON/YAML spellings. `?` means omittable, not nullable. Reject unknown/duplicate fields, wrong types, invalid UTF-8, unpaired surrogates and NUL. Preserve exact text bytes, including newlines; reject overflow, never clip a value.
 
 | Type | Wire rule |
 |---|---|
@@ -8,15 +8,15 @@
 | `Revision`, `Version`, `Time` | JSON nonnegative integer ≤2⁵³−1 (reject exhaustion, never wrap); version strictly positive; RFC3339 UTC string |
 | `OID`, `Tip` | Full nonzero lowercase `[0-9a-f]{40}` or `[0-9a-f]{64}` of the repository's object format; verify commit type. `Tip` also accepts `""` for confirmed absence. Only Git protocol adapters translate null OIDs. |
 | `Ref`, `Repository` | Literal `refs/heads/` + [ValidBranchName](../../api/repository.go), also valid under `git check-ref-format`; no short refs, normalization, revision syntax or symbolic alias. Tenant-relative `ValidRepositoryName` (≤128 bytes), excluding admin, `.git` segments and URLs. |
-| `KV`, `References` | `kv:sha256:` + 64 lowercase hex. At ingress accept [ParseKVRef](../../api/kv.go) key/URI forms without whitespace; normalize to key after fingerprinting. New intent: ordered array of ≤16 KV pointers, ≤512 bytes each before normalization. `[]` explicitly clears on replacement. Legacy message/question pointers retain their [opaque limits](../../api/thread_ops.go); see handoff below. |
+| `KV`, `References` | `kv:sha256:` + 64 lowercase hex. At ingress accept [ParseKVRef](../../api/kv.go) key/URI forms without whitespace; normalize to key after fingerprinting. Run references: ordered array of ≤16 KV pointers, ≤512 bytes each before normalization. `[]` explicitly clears on replacement. Message and question pointers retain their [opaque limits](../../api/thread_ops.go); see handoff below. |
 
 ## Selection
 
-Use [api.Request / Result](../../api/types.go) and [existing routes](../../api/routes.go). REST supplies path IDs; MCP includes them in `input`. These mutations require `idempotency_key` (1–128 `[A-Za-z0-9._:-]`). Envelope `expected_version` is the required lifecycle version on start, restart, ask, reply and repair, never a work or content revision. Create-and-start has no lifecycle precondition: preserve both omission and the existing Go envelope's `expected_version: null` as the same absent value for decoding and receipt identity. This exception never applies to a candidate guard in `input`. Existing start/restart/create-and-start result DTOs stand. Add to their inputs:
+Use [api.Request / Result](../../api/types.go) and [existing routes](../../api/routes.go). REST supplies path IDs; MCP includes them in `input`. These mutations require `idempotency_key` (1–128 `[A-Za-z0-9._:-]`). Envelope `expected_version` is the required lifecycle version on start, restart, ask, reply and repair, never a work or content revision. Create-and-start has no lifecycle precondition: preserve both omission and the existing Go envelope's `expected_version: null` as the same absent value for decoding and receipt identity. This exception never applies to a candidate guard in `input`. Start, restart and create-and-start accept these fields:
 
 | Field | Type and meaning |
 |---|---|
-| `intent?` | `build`, `stage` or `delivery` per [TC-01](thread-continuity.md#tc-01); create-and-start allows only `build` or legacy omission |
+| `intent?` | `build`, `stage` or `delivery` per [TC-01](thread-continuity.md#tc-01); create-and-start allows `build` or omission for a generic pipeline |
 | `instruction?`, `references?` | Nonblank string ≤48 KiB and `References`. A fresh Build uses instruction else description (require nonblank result); no previous run fallback. Other runs can omit both. Never derive intent from these fields. |
 | `pipeline_id?`, `inputs?`, `completes_thread?` | Existing ID, map of Key → string, boolean. ID optional on coding create-and-start. Explicit `stage`/`delivery` require ID. Reject an ineligible effective completion value, never silently coerce it. |
 | `repository_resource_id?`, `target_ref?` | ID and Ref, first Build only. No caller clone path or work ref. On a bound thread reject either field, even if equal. |
@@ -39,6 +39,8 @@ Resolve first repository by explicit ID → configured ID → **sole** eligible 
 
 ## Snapshot
 
+`turn.claim` takes the turn ID and optional retry nonce only. `pinned_context` is output-only. On repository Explore before the first Build, the server records `repository_resource_id`, `repository`, `work_ref` (source branch), `work_commit` (checkout) and the observed plan. These fields do not establish a coding binding. On a bound thread use the full pin below.
+
 `CodingPin` is a **flat field set** shared by `ThreadReadResult`, `TurnPinnedContext` (`pinned_context`) and `ExecutionWorkOrder` (`work_order`). Emit all required fields when bound, including zeros. `base_commit` with the complete tuple identifies a binding; a legacy partial row is not one. Store ownership, binding/version, pins, revision and producer relationally on the thread. Derive checkout, never accept it from a caller.
 
 | Field | Type | Constraint |
@@ -59,7 +61,7 @@ Resolve first repository by explicit ID → configured ID → **sole** eligible 
 | `instruction?`, `handoff_answer?`, `references?` | Each text ≤48 KiB. [Bound reply](thread-continuity.md#tc-01) uses exact answer. Preserve ordered run then question pointers, duplicates included; combined ≤16 entries of ≤512 bytes each on coding handoffs. Accept opaque nonempty question refs as data only; normalize KV forms, reject malformed KV, credentials and local session/worktree pointers. Validate this budget before ask. |
 | `expected_base?`, `feedback?` | OID only when target observed for a declared input; `RevisionFeedback[]` below. No transcript. |
 
-Persist the original explicit `instruction?` separately from fallback text. Extend the existing internal [Continuation](../../internal/control/thread/types.go) (`pipeline_id`, `yaml_sha256` as 32 bytes, `initiator`, `inputs`, `completes_thread?`) with `intent?`, `agent_service_id?`, `instruction?`, `references?`, `input_bindings?: map[Key]string`, `pin?: CodingPin`. On coding handoff store only resolved ordinary `inputs`; compare the pin's binding/work fields on reply and refresh plan independently. Preserve the legacy decoder and explicit empty selection. Do not extend `ThreadReplyRequest`.
+The [Continuation](../../internal/control/thread/types.go) records the selected pipeline ID and YAML hash, initiator and kind, ordinary inputs, effective completion policy, intent, agent, explicit instruction, references, input bindings and optional pin. Compare the pin's binding/work fields on reply and refresh the plan independently. `ThreadReplyRequest` cannot change the selection. See [handoff semantics](06-shell-lifecycles.md#4-handoff-semantics) and [historical selections](thread-continuity.md#compatibility).
 
 In `turn.complete`, selection requires `plan_ref: KV` plus `expected_plan_revision` equal to the stored pin's plan revision. Compare both fences in [TC-02](thread-continuity.md#tc-02). Return `TurnResultView.plan_selected?: boolean` on a selection attempt: `true` with committed `plan_revision` on success, `false` without a claimed revision on a stale proposal. A stale proposal remains a read-only reply.
 
@@ -67,7 +69,7 @@ Read selected plan, summary and KV inputs through project-authorized `kv.get` (�
 
 ## Authoring
 
-For stored thread pipelines, extend [S03 structured inputs](03-admission.md#1-authoring-boundary) with `from: thread.<field>`. Exactly these scalar sources are allowed:
+Stored thread pipelines declare [structured inputs](03-admission.md#1-authoring-boundary) with `from: thread.<field>`. Exactly these scalar sources are allowed:
 
 | Fields after `thread.` | Admitted string |
 |---|---|
@@ -84,7 +86,7 @@ Use `kind: string` only, default `required: false` per S03. No default with `fro
 
 ## Managed push
 
-1. `GitObservation` port: extend the [companion ref-head](../../internal/apps/git/smarthttp.go) request for continuity with `tenant_id, project_id: ID`, `repository_binding_version: Version`, `actor: Actor` and current `roles: string[]` from Control. Echo and verify scope, binding version and existing `resource_id: ID` (= `repository_resource_id`), `repository: Repository`, `ref: Ref`. Check current Git `R` under committed policy; infrastructure authentication alone is insufficient. Only a confirmed existing repository may return HTTP 200 with `found:false` and no `commit` (port `tip: ""`); otherwise require `found:true, commit: OID` or a refusal. Keep legacy mode separate. Never fall back to events.
+1. The `GitObservation` port sends the [companion ref-head](../../internal/apps/git/smarthttp.go) request with `tenant_id, project_id: ID`, `repository_binding_version: Version`, `actor: Actor` and current `roles: string[]` from Control. Echo and verify scope, binding version and existing `resource_id: ID` (= `repository_resource_id`), `repository: Repository`, `ref: Ref`. Check current Git `R` under committed policy; infrastructure authentication alone is insufficient. Only a confirmed existing repository may return HTTP 200 with `found:false` and no `commit` (port `tip: ""`); otherwise require `found:true, commit: OID` or a refusal. A generic ref lookup or event cannot substitute for this observation.
 2. `WorkAttempt` = `{execution_id: ID, action_id: ID, expected_action_version: Version}` of the active **parent producer** before output submission. This is a locator, not proof. Snapshot reserves `(thread, binding, work_revision, work_ref, old_tip, checkout_commit, producer action)` for that execution. One activation per action; fresh attempts have new execution/action identities. Persist exact proposed SHA and expectation before pushing. Send `-o kodema.work=<execution_id>:<action_id>:<expected_action_version>` and **one** exact refspec `<candidate>:<work_ref>` with `--force-with-lease=<work_ref>:<old_tip>` (trailing colon for absence). No refreshed tracking lease, delete, rewind, multi-ref update or retry after an ambiguous response.
 3. Git passes the locator as `VerifyRequest.work_attempt?` on `actor.verify`. Verify the actual old/new pair via the existing typed `git.ref.update` subject (`operation`, `resource`, `ref`, `expected_base` = **old work tip**, `candidate`, all string). Independently resolve the reserved ref, active writer, current action/attempt, assignment, grants and deadline. Require actor = that running execution, exact enabled assigned service, or its verified sandbox child. Reject forged IDs, stale attempts, readers, retired refs and missing linkage even under broad `RW+`. No change to unrelated refs.
 4. For managed writes require `VerifyResponse.work_push: VerifiedWorkPush` = `work_attempt: WorkAttempt`, `repository_binding_version: Version`, `work_revision: Revision`, `old_tip: Tip`, `checkout_commit: OID`, all from the admitted reservation. Git compares the actual old OID to `old_tip`, enforces policy and strict ancestry from `checkout_commit`, persists verified intent, and preserves receive-pack's atomic ref comparison. Even an unexpected fast-forward fails. Only after confirmed application send [`resource.report`](../../api/verification.go) with original `source_event_id`, `verification_id`, actual subject and `git.ref.updated`. Preserve trusted actor kind. Deduplicate by service/source ID; mismatched replay conflicts. Reconcile journal ambiguity before releasing the ref; retry only reporting. No reliance on delivery order.
@@ -113,14 +115,14 @@ Use [S08 envelopes and cursors](08-operations-events.md#evt-01); event data ≤6
 
 ## Refusals
 
-Extend [api.Error](../../api/types.go) with optional `details: ContinuityErrorDetails`. `reason: string` as below, `field?: string` (≤128 bytes), `writer_execution_id?: ID`, `work_ref?: Ref`, `work_revision?: Revision`, `recorded_work_commit?: Tip`, `observed_work_commit?: Tip`, `current_ref_commit?: OID`. Never use absence for an unknown observation. Authorize **before** disclosing protected details; no repository, tip or existence oracle for unauthorized actors. REST and MCP preserve the same body. Keep the [one-code-per-status mapping](../../api/http.go).
+[api.Error](../../api/types.go) carries optional `details: ContinuityErrorDetails`. `reason: string` as below, `field?: string` (≤128 bytes), `writer_execution_id?: ID`, `work_ref?: Ref`, `work_revision?: Revision`, `recorded_work_commit?: Tip`, `observed_work_commit?: Tip`, `current_ref_commit?: OID`. Never use absence for an unknown observation. Authorize **before** disclosing protected details; no repository, tip or existence oracle for unauthorized actors. REST and MCP preserve the same body. Keep the [one-code-per-status mapping](../../api/http.go).
 
 | HTTP / `code` | `details.reason` or behavior |
 |---|---|
 | 400 `invalid_input` | `invalid_field`, `missing_input`, `ambiguous_repository`, `missing_defaults`, `ineligible_pipeline`; include `field` as applicable |
 | 401 `unauthenticated`, 403 `forbidden`, 404 `not_found` | Bad credential, insufficient grant, hidden foreign scope or missing dependency respectively. No details on denial. |
 | 409 `version_conflict` | `stale_candidate` (recorded pair), `lifecycle_changed`, `writer_active` (writer ID), `selection_changed`, `binding_changed`, `target_moved`, `stale_observation`, `superseded` |
-| 412 `revision_drift` (new) | `work_ref_mismatch`: authorized recorded pair, ref and live observed tip including `""` for deletion. Different from a stale caller or a moved target. |
+| 412 `revision_drift` | `work_ref_mismatch`: authorized recorded pair, ref and live observed tip including `""` for deletion. Different from a stale caller or a moved target. |
 | 422 `changed_idempotency_content` | Key reused for a different command, including a changed guard |
 | 408 `deadline_expired`, 502 `uncertain_external_effect`, 503 `dependency_unavailable` | Deadline reached, outcome ambiguous, companion/proof unavailable or malformed. No guessing absence. |
 

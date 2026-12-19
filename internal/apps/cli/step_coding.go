@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/client"
+	"github.com/optimiware/kodema/internal/apps/kit/gitwork"
 )
 
 // Neither a local checkout nor a caller-supplied action name is evidence of
@@ -225,9 +225,6 @@ func (s *codingStep) readKV(ctx context.Context, key string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read required coding reference: %w", err)
 	}
-	if obj.ProjectID != s.project || obj.Key != key || api.KVKeyPrefix+fmt.Sprintf("%x", sha256.Sum256(obj.Data)) != key {
-		return nil, errors.New("coding reference scope or digest mismatch")
-	}
 	return obj.Data, nil
 }
 
@@ -279,6 +276,13 @@ func (s *codingStep) writeContext(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
+	for _, feedback := range w.Feedback {
+		for _, key := range feedback.References {
+			if err := add("review_report", key); err != nil {
+				return "", err
+			}
+		}
+	}
 	data, err := json.Marshal(struct {
 		Instruction   string                 `json:"instruction"`
 		HandoffAnswer string                 `json:"handoff_answer,omitempty"`
@@ -305,10 +309,10 @@ func (s *codingStep) writeContext(ctx context.Context) (string, error) {
 
 // A checkpoint records the proposal, not Git evidence or a successful result.
 // It must survive the container even if the receive response is lost.
-func (s *codingStep) checkpoint(ctx context.Context, oid, old string) (string, error) {
+func (s *codingStep) checkpoint(ctx context.Context, oid string) (string, error) {
 	w := s.order
 	attempt := api.WorkAttempt{ExecutionID: s.execution.ExecutionID, ActionID: s.action.ActionID, ExpectedActionVersion: s.action.Version}
-	lease := api.VerifiedWorkPush{WorkAttempt: attempt, RepositoryBindingVersion: w.RepositoryBindingVersion, WorkRevision: w.WorkRevision, OldTip: old, CheckoutCommit: w.CheckoutCommit}
+	lease := w.Pin().WorkLease(attempt)
 	if err := lease.Validate(); err != nil {
 		return "", err
 	}
@@ -326,11 +330,8 @@ func (s *codingStep) checkpoint(ctx context.Context, oid, old string) (string, e
 	if err != nil {
 		return "", fmt.Errorf("checkpoint work attempt: %w", err)
 	}
-	if result.ProjectID != s.project || result.SizeBytes != int64(len(data)) || result.Key != api.KVKeyPrefix+fmt.Sprintf("%x", sha256.Sum256(data)) {
-		return "", errors.New("work checkpoint scope or digest mismatch")
-	}
 	fmt.Fprintf(s.ports.Err, "kodema: work proposal %s\n", result.Key)
-	return fmt.Sprintf("kodema.work=%s:%s:%d", attempt.ExecutionID, attempt.ActionID, attempt.ExpectedActionVersion), nil
+	return gitwork.Locator(attempt), nil
 }
 
 func (s *codingStep) pushWork(ctx context.Context, summary string) error {
@@ -342,10 +343,7 @@ func (s *codingStep) pushWork(ctx context.Context, summary string) error {
 	if err != nil {
 		return err
 	}
-	old := w.WorkCommit
-	if w.WorkRefUnborn {
-		old = ""
-	}
+	old := w.Pin().ExpectedTip()
 	if oid == w.CheckoutCommit {
 		if oid != old || summary != "" {
 			return errors.New("unchanged work requires a populated published tip and no summary")
@@ -363,7 +361,7 @@ func (s *codingStep) pushWork(ctx context.Context, summary string) error {
 				return err
 			}
 		}
-		locator, err := s.checkpoint(ctx, oid, old)
+		locator, err := s.checkpoint(ctx, oid)
 		if err != nil {
 			return err
 		}
@@ -421,21 +419,13 @@ func (s *codingStep) push(ctx context.Context, oid, ref, old, option string) err
 	if err := s.verifyOrigin(ctx); err != nil {
 		return err
 	}
-	args := []string{"push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease=" + ref + ":" + old}
-	if option != "" {
-		args = append(args, "-o", option)
-	}
-	args = append(args, "--", "origin", oid+":"+ref)
-	out, err := s.git(ctx, args...)
+	push := gitwork.Push{Candidate: oid, Ref: ref, OldTip: old, Option: option}
+	out, err := s.git(ctx, push.Args()...)
 	if err != nil {
 		return fmt.Errorf("push %s to %s failed or uncertain; do not repush: %w", oid, ref, err)
 	}
-	// Git exits zero for an up-to-date ref, even with a stale explicit lease.
-	for _, line := range strings.Split(out, "\n") {
-		fields := strings.Split(line, "\t")
-		if len(fields) >= 3 && fields[1] == oid+":"+ref && (fields[0] == " " && old != "" || fields[0] == "*" && old == "") {
-			return nil
-		}
+	if !push.Confirmed(out) {
+		return fmt.Errorf("no confirmed update of %s to %s; do not repush", ref, oid)
 	}
-	return fmt.Errorf("no confirmed update of %s to %s; do not repush", ref, oid)
+	return nil
 }

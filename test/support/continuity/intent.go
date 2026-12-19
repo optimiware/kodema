@@ -17,6 +17,7 @@ import (
 	"github.com/optimiware/kodema/internal/adapter/store/units/work"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/coding"
+	"github.com/optimiware/kodema/internal/control/coding/observation"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
@@ -88,7 +89,7 @@ func RunIntent(t *testing.T, db backend) {
 	aggregates := executionstore.New(db, db)
 	admission, err := pipeline.NewAdmissionService(pipeline.AdmissionConfig{Resolver: clock, Reader: pipes})
 	must(t, err)
-	live := &storetest.SeededWorkspace{Target: strings.Repeat("a", 40)}
+	live := &storetest.SeededWorkspace{DB: db, Target: strings.Repeat("a", 40)}
 	config := thread.ServiceConfig{Clock: clock, IDs: clock, Authorizer: authorize.NewMatrix(), Authority: adapter, Principals: adapter,
 		Pipelines: pipes, Reader: tasks, Executions: executions, Aggregates: aggregates, Admission: admission,
 		Creates: tasks, Starts: tasks, Asks: tasks, Replies: tasks, Cancels: tasks, Completes: tasks, Edits: tasks, Progress: tasks,
@@ -102,10 +103,10 @@ func RunIntent(t *testing.T, db backend) {
 	content := func(key string) receipt.Content { return receipt.Content{MediaType: "text/plain", Bytes: []byte(key)} }
 	cmd := thread.CreateCommand{Scope: scope, Actor: alice, Start: true, Title: "Cart", Description: "initial fallback", CallerKey: "create", Content: content("create"),
 		Run: api.ThreadRunOptions{Intent: "build", Instruction: "Alice"}, Inputs: map[id.InputKey]string{"suite": "private"}}
-	live.Before = func(thread.WorkspaceRequest) { changeDefault(2, "service") }
+	live.Before = func() { changeDefault(2, "service") }
 	_, err = s.Create(ctx, cmd)
 	requireClass(t, err, fault.VersionConflict)
-	if !slices.Equal(live.Outcomes, []thread.WorkspaceOutcome{thread.WorkspaceRolledBack}) {
+	if !slices.Equal(live.Outcomes, []observation.Outcome{observation.RolledBack}) {
 		t.Fatalf("stale default committed: %v", live.Outcomes)
 	}
 	live.Before = nil
@@ -123,10 +124,10 @@ func RunIntent(t *testing.T, db backend) {
 		Deadline: &store.DeadlineGuard{Column: "token_expires_at"}}}
 	_, err = s.Create(ctx, serviceCmd)
 	requireClass(t, err, fault.DeadlineExpired)
-	if !slices.Equal(live.Outcomes, []thread.WorkspaceOutcome{thread.WorkspaceRolledBack, thread.WorkspaceRolledBack}) {
+	if !slices.Equal(live.Outcomes, []observation.Outcome{observation.RolledBack, observation.RolledBack}) {
 		t.Fatalf("refused credential left an uncertain Git observation: %v", live.Outcomes)
 	}
-	_, err = tasks.Get(ctx, scope, live.Requests[1].Thread.ID)
+	_, err = tasks.Get(ctx, scope, live.Requests[1].ThreadID)
 	requireClass(t, err, fault.NotFound)
 	apply(store.Unit{Writes: []store.Write{{Table: "services", ID: "starter", ExpectVersion: 1,
 		Values: map[string]any{"token_expires_at": time.Now().UTC().Add(time.Hour)}}}})
@@ -134,7 +135,7 @@ func RunIntent(t *testing.T, db backend) {
 	live.AuthorityLocks[0].ExpectVersion = 2
 	retry, err := s.Create(ctx, serviceCmd)
 	must(t, err)
-	if retry.Replayed || retry.ExecutionID == "" || live.Outcomes[len(live.Outcomes)-1] != thread.WorkspaceCommitted {
+	if retry.Replayed || retry.ExecutionID == "" || live.Outcomes[len(live.Outcomes)-1] != observation.Committed {
 		t.Fatalf("expired credential consumed the start: %+v, outcomes %v", retry, live.Outcomes)
 	}
 	live.AuthorityLocks = nil
@@ -196,8 +197,10 @@ func RunIntent(t *testing.T, db backend) {
 	must(t, err)
 	action := agg.Actions[0]
 	var publish store.Unit
-	must(t, fence.Publish(&publish, store.RevisionProducer{ExecutionID: second.ExecutionID, ActionID: action.ID, ActionName: "implement",
-		Actor: coding.Actor{Kind: "execution", ID: string(second.ExecutionID)}, Commit: live.Tip, At: at}))
+	if _, err := fence.Publish(&publish, store.RevisionProducer{ExecutionID: second.ExecutionID, ActionID: action.ID, ActionName: "implement",
+		Actor: coding.Actor{Kind: "execution", ID: string(second.ExecutionID)}, Commit: live.Tip, At: at}); err != nil {
+		t.Fatal(err)
+	}
 	publish.Writes = append(publish.Writes, store.Write{Table: "actions", ID: string(action.ID), ExpectVersion: 1, Values: map[string]any{"state": "succeeded"}})
 	apply(publish)
 	// A tenant-wide service may be an enforcer, but cannot start a stage
@@ -216,8 +219,9 @@ func RunIntent(t *testing.T, db backend) {
 	if len(live.Requests) != observations || get().LifecycleVersion != 3 {
 		t.Fatal("tenant-wide starter reached workspace admission")
 	}
-	_, err = s.Restart(ctx, thread.RestartCommand{Actor: wideActor, Scope: scope, ThreadID: first.ThreadID, ExpectedLifecycleVersion: 3,
-		CallerKey: "wide-restart", Content: content("wide-restart"), Reason: "try again"})
+	_, err = s.Restart(ctx, thread.RestartCommand{Reason: "try again", StartCommand: thread.StartCommand{
+		Actor: wideActor, Scope: scope, ThreadID: first.ThreadID, ExpectedLifecycleVersion: 3,
+		CallerKey: "wide-restart", Content: content("wide-restart")}})
 	requireClass(t, err, fault.Forbidden)
 	if cur := get(); len(live.Requests) != observations || cur.LifecycleVersion != 3 || cur.WriterExecutionID != second.ExecutionID {
 		t.Fatal("tenant-wide restart reached observation or cancelled the writer")
@@ -250,7 +254,7 @@ func RunIntent(t *testing.T, db backend) {
 		apply(store.Unit{Writes: []store.Write{{Table: "memberships", ID: "grant-" + name, ExpectVersion: version, Values: map[string]any{"roles": []byte(`["` + role + `"]`)}}}})
 	}
 	for _, who := range []string{"ruth", "bob"} {
-		live.Before = func(thread.WorkspaceRequest) { setRole(who, 1, "viewer") }
+		live.Before = func() { setRole(who, 1, "viewer") }
 		_, err = s.Reply(ctx, reply)
 		requireClass(t, err, fault.Forbidden)
 		if cur := get(); cur.State != thread.StateWaiting || cur.Question == nil || len(cur.ExecutionHistory) != 3 {
@@ -277,7 +281,7 @@ func RunIntent(t *testing.T, db backend) {
 	must(t, err)
 	order := after.Snapshot.WorkOrder
 	last := live.Requests[len(live.Requests)-1]
-	if last.Actor.ID != bob.ID || last.Respondent.ID != ruth.ID || last.Selected != nil || last.Respondent.VerifiedExpiry() != ruth.VerifiedExpiry() ||
+	if last.Actor.ID != bob.ID || last.Source != observation.BoundContinuation || last.First != nil ||
 		after.StartedBy != bob.ID || after.PipelineID != "container" || order.Instruction != start.Run.Instruction || order.HandoffAnswer != reply.Answer ||
 		!slices.Equal(order.References, []string{ref, "commit:abc", ref}) || order.WorkCommit != live.Tip || after.Snapshot.Inputs["target_tip"] != live.Target ||
 		!maps.Equal(get().Inputs, bound.Inputs) || !maps.Equal(after.Snapshot.InputBindings, bound.InputBindings) {
@@ -298,14 +302,16 @@ func RunIntent(t *testing.T, db backend) {
 	must(t, err)
 	verify.ExpectedLifecycleVersion = pinned.LifecycleVersion
 	verify.CallerKey, verify.Content = "race-c2", content("race-c2")
-	live.Before = func(thread.WorkspaceRequest) {
+	live.Before = func() {
 		f, err := tasks.ReadCodingFence(ctx, scope, first.ThreadID)
 		must(t, err)
 		agg, err := aggregates.Load(ctx, scope, answered.ExecutionID)
 		must(t, err)
 		var u store.Unit
-		must(t, f.Publish(&u, store.RevisionProducer{ExecutionID: answered.ExecutionID, ActionID: agg.Actions[0].ID, ActionName: "implement",
-			Actor: coding.Actor{Kind: "execution", ID: string(answered.ExecutionID)}, Commit: c2, At: at}))
+		if _, err := f.Publish(&u, store.RevisionProducer{ExecutionID: answered.ExecutionID, ActionID: agg.Actions[0].ID, ActionName: "implement",
+			Actor: coding.Actor{Kind: "execution", ID: string(answered.ExecutionID)}, Commit: c2, At: at}); err != nil {
+			t.Fatal(err)
+		}
 		u.Writes = append(u.Writes, store.Write{Table: "actions", ID: string(agg.Actions[0].ID), ExpectVersion: 1, Values: map[string]any{"state": "succeeded"}})
 		apply(u)
 	}

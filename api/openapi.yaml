@@ -12515,29 +12515,11 @@ components:
       required:
         - turn
       type: object
-    TurnClaimContext:
-      additionalProperties: false
-      properties:
-        plan_ref:
-          type: string
-        plan_revision:
-          type: integer
-        repository:
-          type: string
-        repository_resource_id:
-          type: string
-        work_commit:
-          type: string
-        work_ref:
-          type: string
-      type: object
     TurnClaimRequest:
       additionalProperties: false
       properties:
         claim_nonce:
           type: string
-        pinned_context:
-          $ref: '#/components/schemas/TurnClaimContext'
         turn_id:
           maxLength: 128
           minLength: 1

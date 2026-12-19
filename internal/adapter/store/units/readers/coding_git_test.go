@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/optimiware/kodema/api"
-	identitystore "github.com/optimiware/kodema/internal/adapter/store/units/identity"
 	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
 	"github.com/optimiware/kodema/internal/control/coding/observation"
 	"github.com/optimiware/kodema/internal/control/identity"
@@ -45,7 +44,7 @@ func (s confirmingStore) Execute(ctx context.Context, scope tenancy.Scope, u sto
 
 func (r changingGrantScanner) Query(ctx context.Context, scope tenancy.Scope, q store.ScanQuery) (store.QueryPage, error) {
 	page, err := r.Scanner.Query(ctx, scope, q)
-	if q.Table == "memberships" && scope.TenantScoped() {
+	if q.Table == "memberships" && q.Equals["principal_id"] == "bob" && scope.TenantScoped() {
 		r.change()
 	}
 	return page, err
@@ -80,10 +79,6 @@ func TestCodingGitChecksSelectedRowAndCurrentPrincipalBeforeLiveAccess(t *testin
 	seedMembership(t, db, scope, "member", "bob", 1, tenancy.RoleEngineer)
 	commitVerifiedGitRefUpdated(t, db, scope, "event", "git-cart", "refs/heads/main", "", strings.Repeat("b", 40), false, "")
 	clock := serviceClock{}
-	principals, err := identitystore.New(identitystore.Config{Executor: db, Scanner: db, Clock: clock})
-	if err != nil {
-		t.Fatal(err)
-	}
 	binding, err := db.Read(ctx, scope, "resource_bindings", "binding")
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +87,7 @@ func TestCodingGitChecksSelectedRowAndCurrentPrincipalBeforeLiveAccess(t *testin
 		Actor: identity.Principal{ID: "bob", Kind: identity.KindHuman, Scope: scope, Enabled: true, Roles: []tenancy.Role{tenancy.RoleAdmin}},
 		First: &observation.FirstBinding{Binding: binding, TargetRef: "refs/heads/main"}}
 	live := &liveCodingGit{service: "git"}
-	g := readers.CodingGit{DB: db, Scanner: db, Principals: principals, Now: clock.Now}
+	g := readers.CodingGit{DB: db, Scanner: db, Now: clock.Now}
 	refuse := func(q observation.Request) {
 		t.Helper()
 		if err := g.WithObservation(ctx, q, func(observation.GitObservation) (observation.Outcome, error) {
@@ -218,6 +213,22 @@ func TestCodingGitChecksSelectedRowAndCurrentPrincipalBeforeLiveAccess(t *testin
 	if live.calls != calls {
 		t.Fatal("torn grant reached Git")
 	}
+	// A same-version enforcer rewrite during the Git call must fail the
+	// second confirmation, even when the caller's grants are unchanged.
+	g.Scanner = db
+	live.during = func() {
+		_, err := db.Execute(ctx, scope, store.Unit{Writes: []store.Write{
+			{Table: "services", ID: "git", Delete: true, ExpectVersion: 1},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedService(t, db, scope, "git", 1, []tenancy.Role{tenancy.RoleViewer}, nil)
+	}
+	refuse(req)
+	if live.calls != calls+1 {
+		t.Fatal("enforcer race did not reach live observation")
+	}
 }
 
 func TestCodingGitRechecksBeforeDisclosingRefusals(t *testing.T) {
@@ -232,15 +243,11 @@ func TestCodingGitRechecksBeforeDisclosingRefusals(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			principals, err := identitystore.New(identitystore.Config{Executor: db, Scanner: db, Clock: serviceClock{}})
-			if err != nil {
-				t.Fatal(err)
-			}
 			req := observation.Request{Scope: scope, ThreadID: "t1", Actor: identity.Principal{ID: "alice", Scope: scope, Kind: identity.KindHuman, Enabled: true},
 				First: &observation.FirstBinding{Binding: binding, TargetRef: "refs/heads/main"}}
 			now := testNow
 			live := &liveCodingGit{service: "git", err: fault.New(kind, "protected Git result")}
-			g := readers.CodingGit{DB: db, Scanner: db, Principals: principals, Now: func() time.Time { return now }, Live: live}
+			g := readers.CodingGit{DB: db, Scanner: db, Now: func() time.Time { return now }, Live: live}
 			decide := func(observation.GitObservation) (observation.Outcome, error) {
 				t.Fatal("refusal reached decision")
 				return observation.Uncertain, nil

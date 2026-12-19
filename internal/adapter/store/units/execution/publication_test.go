@@ -102,7 +102,9 @@ func TestContainerPublication(t *testing.T) {
 			copy(f.Pin.RepositoryBindingSHA256[:], read().Values["repository_binding_sha256"].([]byte))
 			if strings.HasPrefix(tc, "unchanged") {
 				var adopt store.Unit
-				must(f.Adopt(&adopt, 1, "alice", candidate, now))
+				if _, err := f.Adopt(&adopt, 1, "alice", candidate, now); err != nil {
+					t.Fatal(err)
+				}
 				write(adopt)
 				f.Pin.WorkRevision, f.Pin.WorkCommit, f.Pin.WorkRefUnborn = 1, candidate, false
 				f.Pin.WorkAt, f.Pin.WorkOrigin, f.Pin.WorkActor = &now, "adoption", &coding.Actor{Kind: "human", ID: "alice"}

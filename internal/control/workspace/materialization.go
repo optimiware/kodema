@@ -110,20 +110,8 @@ func BuildTaskFilesWithWorkOrder(
 	if err != nil || files == nil || workOrder == nil {
 		return files, err
 	}
-	doc := *workOrder
-	if doc.Version == 0 {
-		doc.Version = TaskWorkOrderVersion
-	}
-	if doc.Version == TaskWorkOrderVersion {
-		if doc.ThreadID == "" {
-			doc.ThreadID = string(threadID)
-		}
-		if doc.ParentID == "" {
-			doc.ParentID = string(parentID)
-		}
-	}
-	if doc.ThreadID != string(threadID) || doc.ParentID != string(parentID) ||
-		doc.Version == 2 && (doc.Title != title || doc.Description != description || !maps.Equal(doc.Metadata, metadata)) {
+	doc, err := workOrder.ForThread(string(threadID), string(parentID))
+	if err != nil || doc.IsCoding() && (doc.Title != title || doc.Description != description || !maps.Equal(doc.Metadata, metadata)) {
 		return nil, fault.New(fault.InternalFailure, "work order differs from task specification")
 	}
 	workOrderJSON, err := doc.MarshalJSON()

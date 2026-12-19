@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -41,6 +42,29 @@ type CodingRevision struct {
 	WorkAt                   *time.Time `json:"work_at,omitempty"`
 	WorkExecutionID          string     `json:"work_execution_id,omitempty" schema:"id"`
 	WorkActionName           string     `json:"work_action_name,omitempty" schema:"action"`
+}
+
+func (r *CodingRevision) Clone() *CodingRevision {
+	if r == nil {
+		return nil
+	}
+	out := *r
+	if r.WorkActor != nil {
+		out.WorkActor = new(*r.WorkActor)
+	}
+	if r.WorkAt != nil {
+		out.WorkAt = new(*r.WorkAt)
+	}
+	return &out
+}
+
+var recoveryRef = regexp.MustCompile(`^refs/heads/work/recovery\.[0-9a-f]{32}$`)
+
+// ValidFor checks both the portable fields and the thread-specific work ref.
+// Only a recovery ref may be unborn after a publication.
+func (p *CodingPin) ValidFor(threadID string) bool {
+	return p != nil && validID(threadID) && p.Validate() == nil &&
+		(recoveryRef.MatchString(p.WorkRef) || p.WorkRef == "refs/heads/work/"+threadID && (p.WorkRevision == 0 || !p.WorkRefUnborn))
 }
 
 // Presence, not the Go zero value, distinguishes a coding projection from

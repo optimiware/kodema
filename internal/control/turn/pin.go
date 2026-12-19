@@ -27,7 +27,7 @@ func submissionPin(meta ThreadMeta, hints map[string]string) (PinnedContext, err
 		p.SummaryRef = "" // legacy summaries are not revision-scoped
 		return p, nil
 	}
-	if !p.ValidFor(string(meta.ID)) || PinView(p).Pin().Validate() != nil {
+	if !p.ValidFor(string(meta.ID)) {
 		return PinnedContext{}, fault.New(fault.InternalFailure, "invalid coding thread pin")
 	}
 	for key, value := range hints {
@@ -67,19 +67,8 @@ func PinView(p PinnedContext) api.TurnPinnedContext {
 		WorkRef: p.WorkRef, WorkCommit: p.WorkCommit,
 		PlanRef: p.PlanRef, PlanRevision: p.PlanRevision,
 	}
-	if p.BaseCommit != "" {
-		v.SummaryRef = p.SummaryRef
-		v.CodingRevision = &api.CodingRevision{
-			RepositoryBindingVersion: p.RepositoryBindingVersion, TargetRef: p.TargetRef, BaseCommit: p.BaseCommit,
-			WorkRevision: p.WorkRevision, CheckoutCommit: p.CheckoutCommit(), WorkRefUnborn: p.WorkRefUnborn,
-			WorkOrigin: p.WorkOrigin, WorkExecutionID: p.WorkExecutionID, WorkActionName: p.WorkActionName,
-		}
-		if p.WorkActor != nil {
-			v.WorkActor = new(api.Actor(*p.WorkActor))
-		}
-		if p.WorkAt != nil {
-			v.WorkAt = new(p.WorkAt.UTC())
-		}
+	if pin := p.CodingPin(); pin != nil {
+		v.SummaryRef, v.CodingRevision = pin.SummaryRef, &pin.CodingRevision
 	}
 	return v
 }
@@ -89,6 +78,7 @@ func PinView(p PinnedContext) api.TurnPinnedContext {
 // cannot enable claim patches. This also keeps pre-Build turns readable without
 // consulting a mutable thread. The checksum is not a binding or a grant.
 const codingTurnPrefix = "ct1-"
+const CheckoutTurnPrefix = "rt1-"
 
 func pinChecksum(raw jsontext.Value) (string, error) {
 	if err := raw.Canonicalize(); err != nil {
@@ -99,8 +89,15 @@ func pinChecksum(raw jsontext.Value) (string, error) {
 }
 
 func newTurnID(eventID id.EventID, pin PinnedContext) (TurnID, error) {
-	if pin.BaseCommit == "" {
+	prefix := codingTurnPrefix
+	if pin.BaseCommit == "" && pin.Repository == "" {
 		return TurnID("turn-" + string(eventID)), nil
+	}
+	if pin.BaseCommit == "" {
+		if !validCheckout(pin) {
+			return "", fault.New(fault.InvalidInput, "incomplete turn checkout")
+		}
+		prefix = CheckoutTurnPrefix
 	}
 	raw, err := json.Marshal(PinView(pin))
 	if err != nil {
@@ -110,7 +107,12 @@ func newTurnID(eventID id.EventID, pin PinnedContext) (TurnID, error) {
 	if err != nil {
 		return "", err
 	}
-	return ParseTurnID(codingTurnPrefix + string(eventID) + "-" + checksum)
+	return ParseTurnID(prefix + string(eventID) + "-" + checksum)
+}
+
+func validCheckout(p PinnedContext) bool {
+	return coding.ValidRepository(p.Repository) && coding.ValidResourceID(p.RepositoryResourceID) &&
+		strings.HasPrefix(p.WorkRef, "refs/heads/") && api.ValidBranchName(strings.TrimPrefix(p.WorkRef, "refs/heads/")) && coding.ValidOID(p.WorkCommit)
 }
 
 // DecodePin accepts only a complete snapshot for this turn or a legacy pin.
@@ -121,11 +123,15 @@ func DecodePin(turnID TurnID, threadID id.ThreadID, raw []byte) (PinnedContext, 
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return PinnedContext{}, invalid
 	}
-	p := PinnedContext{
-		RepositoryResourceID: v.RepositoryResourceID, Repository: v.Repository,
-		WorkRef: v.WorkRef, WorkCommit: v.WorkCommit, PlanRef: v.PlanRef, PlanRevision: v.PlanRevision,
+	bound := strings.HasPrefix(string(turnID), codingTurnPrefix)
+	checkout := strings.HasPrefix(string(turnID), CheckoutTurnPrefix)
+	if bound || checkout {
+		checksum, err := pinChecksum(jsontext.Value(raw).Clone())
+		if err != nil || !strings.HasSuffix(string(turnID), "-"+checksum) {
+			return PinnedContext{}, invalid
+		}
 	}
-	if !strings.HasPrefix(string(turnID), codingTurnPrefix) {
+	if !bound {
 		if v.CodingRevision != nil {
 			return PinnedContext{}, invalid
 		}
@@ -141,23 +147,20 @@ func DecodePin(turnID TurnID, threadID id.ThreadID, raw []byte) (PinnedContext, 
 				return PinnedContext{}, invalid
 			}
 		}
+		p := PinnedContext{
+			RepositoryResourceID: v.RepositoryResourceID, Repository: v.Repository,
+			WorkRef: v.WorkRef, WorkCommit: v.WorkCommit, PlanRef: v.PlanRef, PlanRevision: v.PlanRevision,
+		}
+		if checkout && !validCheckout(p) {
+			return PinnedContext{}, invalid
+		}
 		return p, nil
 	}
-	if v.CodingRevision == nil || v.Pin().Validate() != nil {
+	pin := v.Pin()
+	if !pin.ValidFor(string(threadID)) {
 		return PinnedContext{}, invalid
 	}
-	checksum, err := pinChecksum(jsontext.Value(raw).Clone())
-	if err != nil || !strings.HasSuffix(string(turnID), "-"+checksum) {
-		return PinnedContext{}, invalid
-	}
-	p.RepositoryBindingVersion, p.TargetRef, p.BaseCommit = v.RepositoryBindingVersion, v.TargetRef, v.BaseCommit
-	p.WorkRevision, p.WorkRefUnborn, p.SummaryRef = v.WorkRevision, v.WorkRefUnborn, v.SummaryRef
-	p.WorkOrigin, p.WorkAt, p.WorkActor = v.WorkOrigin, v.WorkAt, (*coding.Actor)(v.WorkActor)
-	p.WorkExecutionID, p.WorkActionName = v.WorkExecutionID, v.WorkActionName
-	if !p.ValidFor(string(threadID)) {
-		return PinnedContext{}, invalid
-	}
-	return p, nil
+	return coding.FromPin(*pin), nil
 }
 
 // CanSelectPlan never refreshes a worker's comparison to a newer observation.
@@ -170,10 +173,5 @@ func (t Turn) CanSelectPlan(expected uint64, current PinnedContext) bool {
 	if p.BaseCommit == "" {
 		return current.BaseCommit == ""
 	}
-	return p.RepositoryResourceID == current.RepositoryResourceID &&
-		p.RepositoryBindingVersion == current.RepositoryBindingVersion && p.Repository == current.Repository &&
-		p.TargetRef == current.TargetRef && p.BaseCommit == current.BaseCommit &&
-		p.WorkRef == current.WorkRef && p.WorkRefUnborn == current.WorkRefUnborn &&
-		p.WorkRevision == current.WorkRevision && p.WorkCommit == current.WorkCommit &&
-		p.PlanRef == current.PlanRef && p.SummaryRef == current.SummaryRef
+	return coding.SameWork(p.CodingPin(), current.CodingPin()) && p.PlanRef == current.PlanRef && p.SummaryRef == current.SummaryRef
 }

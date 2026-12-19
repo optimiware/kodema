@@ -385,17 +385,17 @@ func TestProductionBuildsEachPoolFromItsOwnRoleDSN(t *testing.T) {
 		path  []string
 		want  string
 	}{
-		{"manager tenant keys (identity executor, runtime)", consumers.Manager, []string{"keys", "executor", "db"}, runtimeDSN},
-		{"manager credential reader (identity executor, runtime)", consumers.Manager, []string{"credentials", "executor", "db"}, runtimeDSN},
-		{"manager principal reader (identity executor, runtime)", consumers.Manager, []string{"principals", "executor", "db"}, runtimeDSN},
-		{"manager service reader (identity executor, runtime)", consumers.Manager, []string{"services", "executor", "db"}, runtimeDSN},
-		{"manager mutation port (identity executor, runtime)", consumers.Manager, []string{"mutations", "executor", "db"}, runtimeDSN},
-		{"manager scanner seam (identity scanner, runtime)", consumers.Manager, []string{"keys", "scanner", "db"}, runtimeDSN},
-		{"manager receipt lookup (runtime)", consumers.Manager, []string{"receipts", "scanner", "db"}, runtimeDSN},
-		{"manager deliverer controller (controller)", consumers.Manager, []string{"deliverer", "identities", "controller", "db"}, controllerDSN},
-		{"resolver credential lookup (auth)", consumers.Resolver, []string{"lookup", "db"}, authDSN},
-		{"resolver credential manager (identity executor, runtime)", consumers.Resolver, []string{"credentials", "keys", "executor", "db"}, runtimeDSN},
-		{"resolver principal reader (identity executor, runtime)", consumers.Resolver, []string{"principals", "executor", "db"}, runtimeDSN},
+		{"manager tenant keys (identity executor, runtime)", consumers.Manager, []string{"config", "Keys", "executor", "db"}, runtimeDSN},
+		{"manager credential reader (identity executor, runtime)", consumers.Manager, []string{"config", "Credentials", "executor", "db"}, runtimeDSN},
+		{"manager principal reader (identity executor, runtime)", consumers.Manager, []string{"config", "Principals", "executor", "db"}, runtimeDSN},
+		{"manager service reader (identity executor, runtime)", consumers.Manager, []string{"config", "Services", "executor", "db"}, runtimeDSN},
+		{"manager mutation port (identity executor, runtime)", consumers.Manager, []string{"config", "Mutations", "executor", "db"}, runtimeDSN},
+		{"manager scanner seam (identity scanner, runtime)", consumers.Manager, []string{"config", "Keys", "scanner", "db"}, runtimeDSN},
+		{"manager receipt lookup (runtime)", consumers.Manager, []string{"config", "Receipts", "scanner", "db"}, runtimeDSN},
+		{"manager deliverer controller (controller)", consumers.Manager, []string{"config", "Deliverer", "identities", "controller", "db"}, controllerDSN},
+		{"resolver credential lookup (auth)", consumers.Resolver, []string{"config", "Lookup", "db"}, authDSN},
+		{"resolver credential manager (identity executor, runtime)", consumers.Resolver, []string{"config", "Credentials", "config", "Keys", "executor", "db"}, runtimeDSN},
+		{"resolver principal reader (identity executor, runtime)", consumers.Resolver, []string{"config", "Principals", "executor", "db"}, runtimeDSN},
 	}
 	for _, seam := range seams {
 		t.Run(seam.name, func(t *testing.T) {

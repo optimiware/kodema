@@ -91,7 +91,7 @@ FROM executions e WHERE e.tenant_id=$1 AND e.project_id=$2 AND (
   OR jsonb_path_exists(e.snapshot,'$.actions[*].publishes_revision'))
 UNION ALL
 SELECT 'turn',id,pinned_context::text,thread_id FROM turns
-WHERE tenant_id=$1 AND project_id=$2 AND (id LIKE 'ct1-%' OR pinned_context ? 'base_commit')
+WHERE tenant_id=$1 AND project_id=$2 AND (id LIKE 'ct1-%' OR id LIKE 'rt1-%' OR pinned_context ? 'base_commit')
 UNION ALL
 SELECT 'revision',subject_id,convert_from(data,'UTF8'),type FROM events
 WHERE tenant_id=$1 AND project_id=$2 AND source_kind='shell'
@@ -387,8 +387,12 @@ func (i *gitInventory) add(kind, key, body, extra string) bool {
 		// A retention scan must reject the same damaged or downgraded
 		// coding snapshots that would prevent a worker from restoring them.
 		p, err := turn.DecodePin(turn.TurnID(key), id.ThreadID(extra), []byte(body))
-		if err != nil || p.BaseCommit == "" {
+		if err != nil {
 			return false
+		}
+		if strings.HasPrefix(key, turn.CheckoutTurnPrefix) {
+			r := i.byResource[p.RepositoryResourceID]
+			return r.Repository == p.Repository && i.keep(r, true, p.WorkCommit)
 		}
 		return i.pin(turn.PinView(p).Pin())
 	case "execution":

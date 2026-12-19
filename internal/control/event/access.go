@@ -8,7 +8,6 @@ import (
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/fault"
-	"github.com/optimiware/kodema/internal/id"
 )
 
 // This file holds the shared authorization/confirmation sequence the authorized
@@ -89,7 +88,7 @@ func confirmCurrentPrincipal(ctx context.Context, principals identity.PrincipalR
 		}
 		return principal, nil
 	}
-	if !scopeCovers(principal.Scope, scope) {
+	if !principal.Scope.Contains(scope) {
 		return identity.Principal{}, fault.New(fault.Forbidden, "principal scope does not cover the requested scope")
 	}
 	if !operation.Requires.Allows(principal) {
@@ -99,47 +98,4 @@ func confirmCurrentPrincipal(ctx context.Context, principals identity.PrincipalR
 		principal = principal.WithVerifiedExpiry(actor.VerifiedExpiry())
 	}
 	return principal, nil
-}
-
-// scopeCovers reports whether the owner scope covers the target scope. A
-// tenant-scoped owner covers every project in its tenant; a project-scoped
-// owner covers only that same project.
-func scopeCovers(owner, target tenancy.Scope) bool {
-	if owner.TenantID != target.TenantID {
-		return false
-	}
-	if owner.ProjectID == "" {
-		return true
-	}
-	return owner.ProjectID == target.ProjectID
-}
-
-// operationAuthorityReads builds the registry's current-authority reads in
-// declaration order for one authorized scope and principal.
-func operationAuthorityReads(operation authorize.Operation, scope tenancy.Scope, principalID id.PrincipalID) []authorize.AuthorityRead {
-	reads := make([]authorize.AuthorityRead, 0, len(operation.Authority))
-	for _, check := range operation.Authority {
-		reads = append(reads, authorize.AuthorityRead{
-			Operation:   operation.Name,
-			Required:    operation.Requires,
-			Check:       check,
-			Scope:       scope,
-			PrincipalID: principalID,
-		})
-	}
-	return reads
-}
-
-// confirmAuthority re-reads and confirms every current-authority fact before
-// any read or setup effect. A missing or mismatched fact is a dependency
-// contract failure, never an implicit allow.
-func confirmAuthority(ctx context.Context, authority authorize.AuthorityReader, reads []authorize.AuthorityRead) error {
-	if len(reads) == 0 {
-		return nil
-	}
-	facts, err := authority.Read(ctx, reads)
-	if err != nil {
-		return err
-	}
-	return authorize.Confirm(reads, facts)
 }

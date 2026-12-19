@@ -9,9 +9,118 @@ import (
 
 const MaxWorkOrderBytes = 256 << 10
 
-// Decode file v1, historic unversioned inspection and the complete v2 pin.
-// A missing discriminator must never downgrade a coding order to legacy.
+// WorkOrderDocument is the immutable workload file and snapshot value.
+// Historical unbound documents can exceed the public inspection bounds.
+// Both surfaces share a single version discriminator and coding codec.
+type WorkOrderDocument ExecutionWorkOrder
+
+// NewWorkOrderDocument chooses the file format from the trusted observation.
+// Unbound pipeline data never creates a coding revision.
+func NewWorkOrderDocument(threadID, parentID string, pin *CodingPin) WorkOrderDocument {
+	w := WorkOrderDocument{Version: 1, ThreadID: threadID, ParentID: parentID}
+	if pin != nil {
+		w.Version, w.CodingRevision = 2, pin.CodingRevision.Clone()
+		w.Repository, w.RepositoryResourceID = pin.Repository, pin.RepositoryResourceID
+		w.WorkRef, w.WorkCommit = pin.WorkRef, pin.WorkCommit
+		w.PlanRef, w.PlanRevision, w.SummaryRef = pin.PlanRef, pin.PlanRevision, pin.SummaryRef
+	}
+	return w
+}
+
+// ForThread restores the identity omitted by historical snapshots. An
+// explicit identity must match its owner, including the optional parent.
+func (w WorkOrderDocument) ForThread(threadID, parentID string) (WorkOrderDocument, error) {
+	if w.Version == 0 && w.ThreadID == "" && w.ParentID == "" {
+		w.Version, w.ThreadID, w.ParentID = 1, threadID, parentID
+	}
+	if w.ThreadID != threadID || w.ParentID != parentID {
+		return WorkOrderDocument{}, invalid("work order identity differs from thread")
+	}
+	return w, nil
+}
+
+// Inspection keeps the API v1 unversioned projection for generic work.
+func (w *WorkOrderDocument) Inspection() *ExecutionWorkOrder {
+	if w == nil {
+		return nil
+	}
+	view := ExecutionWorkOrder(*w)
+	if view.Version == 1 {
+		view.Version, view.ThreadID, view.ParentID = 0, "", ""
+	}
+	return &view
+}
+
+func (w *WorkOrderDocument) IsCoding() bool { return w != nil && w.Version == 2 }
+
+func (w ExecutionWorkOrder) validateUnbound() error {
+	if w.Version != 0 && w.Version != 1 {
+		return invalid("unsupported work order version")
+	}
+	if w.CodingRevision != nil || w.Intent != "" || w.Repository != "" || w.SummaryRef != "" || w.ExpectedBase != "" || w.Feedback != nil {
+		return invalid("unbound work order contains coding fields")
+	}
+	if w.Version == 0 && (w.ThreadID != "" || w.ParentID != "") || w.Version == 1 && (!validID(w.ThreadID) || w.ParentID != "" && !validID(w.ParentID)) {
+		return invalid("invalid unbound work order identity")
+	}
+	return nil
+}
+
+func (w WorkOrderDocument) Pin() *CodingPin {
+	if w.Version != 2 {
+		return nil
+	}
+	w.CodingRevision = w.CodingRevision.Clone()
+	return ExecutionWorkOrder(w).Pin()
+}
+
+func (w WorkOrderDocument) Validate() error {
+	if w.Version == 2 {
+		return ExecutionWorkOrder(w).Validate()
+	}
+	return ExecutionWorkOrder(w).validateUnbound()
+}
+
+func (w WorkOrderDocument) MarshalJSON() ([]byte, error) {
+	if w.Version == 2 {
+		return ExecutionWorkOrder(w).encodeV2()
+	}
+	if err := w.Validate(); err != nil {
+		return nil, err
+	}
+	if len(w.References) == 0 {
+		w.References = nil // v1 omitted empty lists
+	}
+	type wire WorkOrderDocument
+	return compactJSON(wire(w))
+}
+
+func (w *WorkOrderDocument) UnmarshalJSON(data []byte) error {
+	var order ExecutionWorkOrder
+	if err := order.decode(data); err != nil {
+		return err
+	}
+	doc := WorkOrderDocument(order)
+	if err := doc.Validate(); err != nil {
+		return err
+	}
+	*w = doc
+	return nil
+}
+
 func (w *ExecutionWorkOrder) UnmarshalJSON(data []byte) error {
+	var order ExecutionWorkOrder
+	if err := order.decode(data); err != nil {
+		return err
+	}
+	if err := order.Validate(); err != nil {
+		return err
+	}
+	*w = order
+	return nil
+}
+
+func (w *ExecutionWorkOrder) decode(data []byte) error {
 	type wire ExecutionWorkOrder
 	var fields map[string]json.RawMessage
 	if err := jsonv2.Unmarshal(data, &fields); err != nil || fields == nil {
@@ -39,7 +148,7 @@ func (w *ExecutionWorkOrder) UnmarshalJSON(data []byte) error {
 		}
 	}
 	*w = ExecutionWorkOrder(order)
-	return w.Validate()
+	return nil
 }
 
 // MarshalJSON also provides the compact v2 workload-file representation.
@@ -75,11 +184,8 @@ func (w ExecutionWorkOrder) encodeV2() ([]byte, error) {
 
 func (w ExecutionWorkOrder) validateV2() error {
 	pin := w.Pin()
-	if pin == nil || !validID(w.ThreadID) || w.ParentID != "" && !validID(w.ParentID) {
+	if !pin.ValidFor(w.ThreadID) || w.ParentID != "" && !validID(w.ParentID) {
 		return invalid("missing binding or invalid work order identity")
-	}
-	if err := pin.Validate(); err != nil {
-		return err
 	}
 	switch w.Intent {
 	case IntentBuild:

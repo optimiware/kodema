@@ -11,6 +11,7 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/adapter/store/memory"
+	"github.com/optimiware/kodema/internal/adapter/store/storetest"
 	storeexecution "github.com/optimiware/kodema/internal/adapter/store/units/execution"
 	storeidentity "github.com/optimiware/kodema/internal/adapter/store/units/identity"
 	"github.com/optimiware/kodema/internal/adapter/store/units/platform"
@@ -551,6 +552,9 @@ func newHarnessWithTaskStore(t *testing.T, registry pipeline.Resolver, coding *t
 	}
 	if coding != nil {
 		coding.Reader, coding.Fences = adapter, taskAdapter
+		if seeded, ok := coding.Workspace.(*storetest.SeededWorkspace); ok {
+			seeded.DB = instance
+		}
 	}
 	taskService, err := thread.NewService(thread.ServiceConfig{
 		Coding:         coding,

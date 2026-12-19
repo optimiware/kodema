@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"slices"
 
+	"github.com/optimiware/kodema/internal/adapter/store/units/authrow"
+	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/coding/selection"
 	"github.com/optimiware/kodema/internal/control/event"
@@ -13,6 +15,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/store"
+	"github.com/optimiware/kodema/internal/control/store/guard"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	tenancyadmin "github.com/optimiware/kodema/internal/control/tenancy/admin"
 	"github.com/optimiware/kodema/internal/fault"
@@ -37,7 +40,11 @@ func (a *Adapter) CodingAuthority(ctx context.Context, actor authorize.Principal
 		}
 		starter = starter || read.Operation == "thread.start"
 	}
-	if actor.Kind == identity.KindService {
+	var rows authorize.MembershipRows
+	var serviceLock store.Lock
+	var roles map[string][]byte
+	switch actor.Kind {
+	case identity.KindService:
 		// Both initial admission and a bound continuation must identify the
 		// same project-owned starter. A tenant worker is not that starter.
 		if starter && actor.Scope != scope {
@@ -47,49 +54,45 @@ func (a *Adapter) CodingAuthority(ctx context.Context, actor authorize.Principal
 		if err != nil {
 			return nil, err
 		}
-		for _, read := range reads {
-			if !svc.Active() || !read.Required.AllowsRoles(true, svc.Roles) {
-				return nil, fault.New(fault.Forbidden, "coding authority denied")
-			}
-		}
-		if starter && (svc.Version != actor.Version || !sameStarterRoles(tenancy.AssignableServiceRoles(svc.Roles), actor.Roles)) {
+		if !svc.Active() || starter && svc.Version != actor.Version {
 			return nil, fault.New(fault.Forbidden, "starter credentials or grants changed")
 		}
-		return []store.Lock{lock}, nil
-	}
-	if actor.Kind != identity.KindHuman {
-		return nil, fault.New(fault.Forbidden, "invalid coding principal")
-	}
-	// Evaluate all grants against one observation. Keep the actual stored
-	// JSON, since ID and version can both be reused after a revoke/regrant.
-	roles := make(map[string][]byte, 2)
-	rows, err := a.observeMembershipRows(ctx, scope, actor.ID, roles)
-	if err != nil {
-		return nil, err
-	}
-	var fact authorize.MembershipFact
-	for _, read := range reads {
-		fact, err = authorize.EvaluateMembership(read, false, rows)
+		serviceLock = lock
+		row := authorize.MembershipRow{RowID: string(svc.ID), Membership: &tenancy.Membership{
+			PrincipalID: actor.ID, Scope: svc.Scope, Version: svc.Version, Roles: svc.Roles,
+		}}
+		if svc.Scope.ProjectScoped() {
+			rows.Project = row
+		} else {
+			rows.TenantWide = row
+		}
+	case identity.KindHuman:
+		// Keep the stored JSON to guard a same-ID, same-version regrant.
+		roles = make(map[string][]byte, 2)
+		var err error
+		rows, err = guard.ReadMembership(ctx, a.scanner, scope, actor.ID, roles)
 		if err != nil {
 			return nil, err
 		}
+	default:
+		return nil, fault.New(fault.Forbidden, "invalid coding principal")
 	}
-	if starter {
-		effective, ok := tenancy.EffectiveRoles(scope, rows.TenantWide.Membership, rows.Project.Membership)
-		if !ok || !sameStarterRoles(effective, actor.Roles) {
-			return nil, fault.New(fault.Forbidden, "starter grants changed")
-		}
-	}
-	locks, err := membershipLocks(reads[0], fact.Targets)
+	current, err := rows.Resolve(scope, actor.ID, actor.Kind == identity.KindService)
 	if err != nil {
 		return nil, err
 	}
-	for i := range locks {
-		if !locks[i].ExpectAbsent {
-			locks[i].Expect = map[string]any{"principal_id": string(actor.ID), "roles": roles[locks[i].IDs[0]]}
+	for _, read := range reads {
+		if _, err := current.Evaluate(read); err != nil {
+			return nil, err
 		}
 	}
-	return locks, nil
+	if starter && !sameStarterRoles(current.Roles(), actor.Roles) {
+		return nil, fault.New(fault.Forbidden, "starter grants changed")
+	}
+	if actor.Kind == identity.KindService {
+		return []store.Lock{serviceLock}, nil
+	}
+	return guard.MembershipLocks(reads[0], false, current.Targets(), roles)
 }
 
 func sameStarterRoles(a, b []tenancy.Role) bool {
@@ -111,9 +114,9 @@ func (a *Adapter) ReadCodingService(ctx context.Context, req service.ServiceRead
 		return service.Service{}, store.Lock{}, fault.New(fault.NotFound, "service not found")
 	}
 	svc.TokenNonce, svc.TokenExpiry = nil, nil
-	return svc, store.Lock{Table: "services", IDs: []string{string(svc.ID)}, TenantWide: svc.Scope.TenantScoped(), ReferenceOnly: true,
-		ExpectVersion: svc.Version, Expect: map[string]any{"state": string(service.StateEnabled),
-			"roles": row.Values["roles"], "capabilities": row.Values["capabilities"]}}, nil
+	lock := authrow.CodingServiceLock(row, string(svc.ID), svc.Version)
+	lock.Expect["capabilities"] = row.Values["capabilities"]
+	return svc, lock, nil
 }
 
 // ReadCodingDefinition returns the stored bytes, never a fresh expansion.
@@ -153,28 +156,14 @@ func (a *Adapter) ReadCodingBindings(ctx context.Context, scope tenancy.Scope, r
 	if !scope.ProjectScoped() {
 		return nil, fault.New(fault.InvalidInput, "binding lookup requires project scope")
 	}
-	query := store.ScanQuery{Table: bindingsTable, OrderBy: []store.Order{{Column: "id"}}, Limit: store.MaxQueryLimit}
-	if resourceID != "" {
-		query.Equals = map[string]any{"resource_id": resourceID}
-	}
 	var bindings []selection.Binding
-	for {
-		page, err := a.scanner.Query(ctx, scope, query)
+	for b, err := range readers.Bindings(ctx, a.scanner, scope, resourceID) {
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range page.Rows {
-			b, err := decodeBinding(row)
-			if err != nil {
-				return nil, err
-			}
-			bindings = append(bindings, selection.Binding{Binding: b, Row: row})
-		}
-		if !page.HasMore {
-			return bindings, nil
-		}
-		query.After = page.Next
+		bindings = append(bindings, b)
 	}
+	return bindings, nil
 }
 
 func (a *Adapter) CommitCodingDefaults(ctx context.Context, unit tenancyadmin.CodingDefaultsUnit) (store.UnitResult, error) {

@@ -107,6 +107,11 @@ func (e *explorePG) restart() {
 	e.must(err)
 	e.svc, err = turn.NewService(turn.ServiceConfig{
 		Store: e.turns, Services: auth, Authority: auth, Clock: e.clock, IDs: e.ids,
+		Checkout: func(_ context.Context, _ identity.Principal, meta turn.ThreadMeta, commit turn.CommitCheckout) error {
+			pin := meta.PinnedContext
+			pin.RepositoryResourceID, pin.WorkCommit = "git-legacy", strings.Repeat("c", 40)
+			return commit(pin, nil)
+		},
 	})
 	e.must(err)
 }
@@ -140,11 +145,13 @@ func (e *explorePG) fence() store.CodingFence {
 func (e *explorePG) publish() {
 	e.t.Helper()
 	var u store.Unit
-	e.must(e.fence().Publish(&u, store.RevisionProducer{
+	if _, err := e.fence().Publish(&u, store.RevisionProducer{
 		ExecutionID: "e1", ActionID: "a1", ActionName: "implement",
 		Actor: coding.Actor{Kind: "execution", ID: "e1"}, At: e.clock.Now(),
 		Commit: strings.Repeat("1", 40), SummaryRef: e.summary,
-	}))
+	}); err != nil {
+		e.t.Fatal(err)
+	}
 	e.commit(u)
 }
 
@@ -238,12 +245,6 @@ func TestTurnCodingPinsPostgreSQL(t *testing.T) {
 	if p.WorkRevision != 0 || p.WorkCommit != "" || p.CheckoutCommit() != strings.Repeat("a", 40) ||
 		!p.WorkRefUnborn || p.WorkAt != nil || p.Repository != "shop/cart" || p.RepositoryBindingID != "" {
 		t.Fatalf("initial pin: %+v", p)
-	}
-	for _, cmd := range claims { // including a lost-response retry
-		cmd.PinnedContext = &turn.PinnedContext{WorkCommit: strings.Repeat("2", 40)}
-		if _, err := e.svc.Claim(e.ctx, cmd); !isFaultClass(err, fault.InvalidInput) {
-			t.Fatalf("patch on %s: %v", cmd.TurnID, err)
-		}
 	}
 	// A concurrent producer wins between the second agent's read and
 	// claim transaction. The room acknowledgement of another B0 frame lags.
@@ -404,7 +405,9 @@ func TestTurnCodingRotationAndBindingPostgreSQL(t *testing.T) {
 	ref := "refs/heads/work/recovery." + strings.Repeat("b", 32)
 	e.db.hook = sync.OnceFunc(func() {
 		var u store.Unit
-		e.must(e.fence().Reset(&u, 2, ref))
+		if _, err := e.fence().Reset(&u, 2, ref); err != nil {
+			e.t.Fatal(err)
+		}
 		e.commit(u)
 	})
 	e.complete(e.proposal(a), 0)
@@ -543,12 +546,11 @@ func TestTurnLegacyBeforeBindingPostgreSQL(t *testing.T) {
 	cmd := turn.ClaimCommand{
 		Actor: identity.Principal{ID: "agent-a", Kind: identity.KindService, Scope: e.scope, Enabled: true},
 		Scope: e.scope, TurnID: turn.TurnID(res.Turns[0].TurnID),
-		PinnedContext: &turn.PinnedContext{WorkCommit: "legacy-sha"},
 	}
 	old := e.claim(cmd)
 	if p := old.Turn.PinnedContext; p.Repository != "legacy/repo" || p.WorkRef != "refs/heads/legacy" ||
-		p.WorkCommit != "legacy-sha" || p.CheckoutCommit() != "" {
-		t.Fatalf("lost legacy supplementation: %+v", p)
+		p.WorkCommit != strings.Repeat("c", 40) || p.CheckoutCommit() != "" {
+		t.Fatalf("lost submission checkout: %+v", p)
 	}
 	f := e.fence()
 	f.ThreadID, f.Pin.WorkRef = "old", "refs/heads/work/old"
@@ -556,11 +558,7 @@ func TestTurnLegacyBeforeBindingPostgreSQL(t *testing.T) {
 	e.must(f.Bind(&u))
 	e.commit(u)
 	cmd.Actor.ID, cmd.TurnID = "agent-b", turn.TurnID(res.Turns[1].TurnID)
-	if _, err := e.svc.Claim(e.ctx, cmd); !isFaultClass(err, fault.VersionConflict) {
-		t.Fatalf("supplemented an already bound thread: %v", err)
-	}
-	cmd.PinnedContext = nil
-	if p := e.claim(cmd).Turn.PinnedContext; p.BaseCommit != "" || p.Repository != "legacy/repo" || p.WorkCommit != "" {
+	if p := e.claim(cmd).Turn.PinnedContext; p.BaseCommit != "" || p.Repository != "legacy/repo" || p.WorkCommit != old.Turn.PinnedContext.WorkCommit {
 		t.Fatalf("first Build rebound a legacy turn: %+v", p)
 	}
 	done, err := e.svc.Complete(e.ctx, e.proposal(old))

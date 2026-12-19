@@ -58,10 +58,10 @@ func checkGitAdmission(t *testing.T, db backend, cfg thread.ServiceConfig, alice
 	ctx := t.Context()
 	b0, b1, c1 := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("1", 40)
 	g := &admissionGit{db: db, target: b0}
-	observer := &readers.CodingGit{DB: db, Scanner: db, Principals: cfg.Principals, Live: g, Now: cfg.Clock.Now,
+	observer := &readers.CodingGit{DB: db, Scanner: db, Live: g, Now: cfg.Clock.Now,
 		CleanupFailure: func(err error) { t.Error(err) }}
 	coding := *cfg.Coding
-	coding.Workspace = thread.GitWorkspace{Reader: observer}
+	coding.Workspace = observer
 	cfg.Coding = &coding
 	s, err := thread.NewService(cfg)
 	must(t, err)
@@ -147,8 +147,9 @@ func checkGitAdmission(t *testing.T, db backend, cfg thread.ServiceConfig, alice
 		t.Fatal("Verify acquired a writer fence or observed an undeclared target")
 	}
 	g.target = b1
-	restart := thread.RestartCommand{Actor: alice, Scope: scope, ThreadID: tid, ExpectedLifecycleVersion: 2,
-		CallerKey: "live-restart", Content: content("live-restart"), Reason: "retry"}
+	restart := thread.RestartCommand{Reason: "retry", StartCommand: thread.StartCommand{
+		Actor: alice, Scope: scope, ThreadID: tid, ExpectedLifecycleVersion: 2,
+		CallerKey: "live-restart", Content: content("live-restart")}}
 	g.during = func() {
 		_, err := db.Execute(ctx, scope, store.Unit{Writes: []store.Write{{Table: "threads", ID: string(tid),
 			Expect: map[string]any{"plan_revision": int64(0)}, Values: map[string]any{"plan_revision": int64(1), "plan_ref": "kv:sha256:" + strings.Repeat("c", 64)}}}})

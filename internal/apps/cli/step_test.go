@@ -434,6 +434,8 @@ func TestCodingHarnessContext(t *testing.T) {
 	}}
 	deps := cli.CommandDeps{Env: stepEnvMap(map[string]string{"KODEMA_THREAD": w.ThreadID, "KODEMA_ACTION": "implement", "KODEMA_EXECUTION": "e2", "KODEMA_PROJECT": "wrong", "KODEMA_GIT_URL": base})}
 	payloads := map[string]string{w.PlanRef: "plan", w.SummaryRef: "summary", w.References[0]: "intent", w.References[1]: "question"}
+	report := w.Feedback[0].References[0]
+	payloads[report] = "report"
 	mode := ""
 	tr := &scriptedTransport{respond: func(_ context.Context, _ int, inv api.Invocation) (api.Result, error) {
 		switch inv.Operation {
@@ -452,6 +454,9 @@ func TestCodingHarnessContext(t *testing.T) {
 				t.Fatalf("unexpected fetch: %s", req.Key)
 			}
 			project := "proj"
+			if req.Key == report && mode == "wrong-report" {
+				text = "unrelated review"
+			}
 			if req.Key == w.SummaryRef {
 				switch mode {
 				case "missing":
@@ -500,7 +505,10 @@ func TestCodingHarnessContext(t *testing.T) {
 	if first != run() || strings.Contains(first, "not-for-context") || !strings.Contains(first, `"feedback_data"`) || !strings.Contains(first, `"handoff_answer":"Use the public API."`) || !strings.Contains(first, `"instruction":"Add the regression test`) || strings.Count(first, `"text":"intent"`) != 2 || !strings.Contains(first, `"text":"plan"`) || !strings.Contains(first, `"text":"summary"`) || !strings.Contains(first, "https://example.org/inert") {
 		t.Fatalf("wrong coding context: %s", first)
 	}
-	for _, mode = range []string{"missing", "digest", "scope", "mismatch"} {
+	if !strings.Contains(first, `"role":"review_report","ref":"`+report+`","text":"report"`) {
+		t.Fatal("container did not restore the admitted review report")
+	}
+	for _, mode = range []string{"missing", "digest", "scope", "mismatch", "wrong-report"} {
 		run()
 	}
 }

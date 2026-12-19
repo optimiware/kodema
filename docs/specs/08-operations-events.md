@@ -60,7 +60,7 @@ REST handler tests use in-process request/recorder objects; MCP tests use messag
 
 A versioned envelope contains stable event ID, type, authenticated/verified source, occurrence timestamp, tenant/project scope, applicable subject identity/version, optional correlation/causation, and bounded data or authorized durable references. C03 freezes names, size limits, cursor behavior, and serialization fixtures.
 
-State mutation, audit, and event publication intent commit together in PostgreSQL. The event table is the durable stream; publishing retries retain the same event IDs. Lifecycle events follow durable state, not speculative workload observations. Custom observations are authenticated and recorded before routing, and cannot impersonate lifecycle or decision facts.
+State mutation, audit, and event publication intent commit together in PostgreSQL. A command receipt and its audit record share the caller, operation, scope and timestamp. For an assigned reply the respondent owns the receipt, while the queued execution names the bound initiator. The event table is the durable stream; publishing retries retain the same event IDs. Lifecycle events follow durable state, not speculative workload observations. Custom observations are authenticated and recorded before routing, and cannot impersonate lifecycle or decision facts.
 
 NATS subject scope/source derives from identity. Separate Shell-owned facts and Userland observations. JetStream supplies durable at-least-once event delivery/replay; Core NATS supplies live logs/progress. Consumers deduplicate by event ID and tolerate reordering.
 

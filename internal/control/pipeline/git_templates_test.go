@@ -274,6 +274,37 @@ actions:
 	}
 }
 
+func TestScriptShorthandUsesOnlyItsOwnOrigin(t *testing.T) {
+	scope, actor := gitTestScopeAndActor()
+	sha := strings.Repeat("c", 40)
+	action := "  image: " + testGoImage + "\n  commands: [echo hi]\n"
+	plain, err := pipeline.Decode([]byte("scripts: [templates]\nactions:\n- name: run\n"+action), pipeline.DefaultLimits)
+	if err != nil || len(plain.Scripts) != 1 || plain.Scripts[0].Ref != definition.DefaultScriptRef {
+		t.Fatalf("plain shorthand: %+v, %v", plain.Scripts, err)
+	}
+	for _, script := range []string{"templates", "other/repo", `{repository: templates, ref: ""}`} {
+		fetcher := &fakeGitTemplateFetcher{fn: func(context.Context, tenancy.Scope, authorize.Principal, pipeline.GitTemplateRequest) (pipeline.GitTemplateResult, error) {
+			return pipeline.GitTemplateResult{ResolvedSHA: sha, Content: []byte("kind: template\nscripts: [" + script + "]\naction:\n" + action)}, nil
+		}}
+		rendered, err := pipeline.RenderPipelineYAML([]byte("actions:\n- name: run\n  uses: git://templates/a.yaml@v1\n"),
+			pipeline.RenderOptions{Scope: scope, Actor: actor, GitTemplates: fetcher})
+		if script != "templates" {
+			requireFaultClass(t, err, fault.InvalidInput)
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := pipeline.Decode(rendered, pipeline.DefaultLimits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := decoded.Actions[0].Container.Scripts; len(got) != 1 || got[0].Ref != sha {
+			t.Fatalf("template lost its own commit: %+v", got)
+		}
+	}
+}
+
 func TestGitTemplateScriptsValidationAndMaxFourCap(t *testing.T) {
 	sha := strings.Repeat("c", 40)
 	scope, actor := gitTestScopeAndActor()

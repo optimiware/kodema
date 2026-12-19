@@ -47,7 +47,9 @@ func RunBindingIdentity(t *testing.T, db backend) {
 	must(t, f.Bind(&bind))
 	_, err = db.Execute(ctx, scope, bind)
 	must(t, err)
-	must(t, load().Adopt(&adopt, 1, "alice", strings.Repeat("1", 40), at))
+	if _, err := load().Adopt(&adopt, 1, "alice", strings.Repeat("1", 40), at); err != nil {
+		t.Fatal(err)
+	}
 	_, err = db.Execute(ctx, scope, adopt)
 	must(t, err)
 	original := load()
@@ -96,7 +98,9 @@ func RunBindingIdentity(t *testing.T, db backend) {
 		t.Fatal("another binding captured the resource")
 	}
 	var pending, pendingBind store.Unit
-	must(t, original.Adopt(&pending, 2, "bob", strings.Repeat("2", 40), at.Add(time.Second)))
+	if _, err := original.Adopt(&pending, 2, "bob", strings.Repeat("2", 40), at.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	f.ThreadID, f.Pin.WorkRef = "other-thread", "refs/heads/work/other-thread"
 	must(t, f.Bind(&pendingBind))
 	remove(t, "binding-shop")

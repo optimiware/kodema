@@ -223,50 +223,15 @@ func (r TurnReadResult) Validate() error {
 	return r.Turn.Validate()
 }
 
-// TurnClaimContext is the complete legacy claim patch. The historical Go
-// field remains assignable from *TurnPinnedContext, but the wire input
-// cannot contain the server's coding pin or provenance.
-type TurnClaimContext struct {
-	RepositoryResourceID string `json:"repository_resource_id,omitempty"`
-	Repository           string `json:"repository,omitempty"`
-	WorkRef              string `json:"work_ref,omitempty"`
-	WorkCommit           string `json:"work_commit,omitempty"`
-	PlanRef              string `json:"plan_ref,omitempty"`
-	PlanRevision         uint64 `json:"plan_revision,omitempty"`
-}
-
 // TurnClaimRequest is the turn.claim input.
 type TurnClaimRequest struct {
-	TurnID        string             `json:"turn_id,omitempty" schema:"id"`
-	ClaimNonce    string             `json:"claim_nonce,omitempty"`
-	PinnedContext *TurnPinnedContext `json:"pinned_context,omitempty" schema:"legacy_claim"`
-}
-
-func (r TurnClaimRequest) MarshalJSON() ([]byte, error) {
-	if err := r.Validate(); err != nil {
-		return nil, err
-	}
-	type wire TurnClaimRequest
-	return json.Marshal(wire(r))
+	TurnID     string `json:"turn_id,omitempty" schema:"id"`
+	ClaimNonce string `json:"claim_nonce,omitempty"`
 }
 
 func (r *TurnClaimRequest) UnmarshalJSON(data []byte) error {
-	var wire struct {
-		TurnID        string            `json:"turn_id"`
-		ClaimNonce    string            `json:"claim_nonce"`
-		PinnedContext *TurnClaimContext `json:"pinned_context"`
-	}
-	if err := decodeContinuity(data, &wire); err != nil {
-		return err
-	}
-	*r = TurnClaimRequest{TurnID: wire.TurnID, ClaimNonce: wire.ClaimNonce}
-	if p := wire.PinnedContext; p != nil {
-		r.PinnedContext = &TurnPinnedContext{
-			RepositoryResourceID: p.RepositoryResourceID, Repository: p.Repository, WorkRef: p.WorkRef,
-			WorkCommit: p.WorkCommit, PlanRef: p.PlanRef, PlanRevision: p.PlanRevision,
-		}
-	}
-	return nil
+	type wire TurnClaimRequest
+	return decodeContinuity(data, (*wire)(r))
 }
 
 // Validate checks the optional turn identity and optional claim nonce.
@@ -276,9 +241,6 @@ func (r TurnClaimRequest) Validate() error {
 	}
 	if r.ClaimNonce != "" && (len(strings.TrimSpace(r.ClaimNonce)) < 32 || len(r.ClaimNonce) > 256) {
 		return invalid("claim_nonce must be between 32 and 256 characters")
-	}
-	if r.PinnedContext != nil && (r.PinnedContext.CodingRevision != nil || r.PinnedContext.SummaryRef != "") {
-		return invalid("coding pins are read-only")
 	}
 	return nil
 }

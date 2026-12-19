@@ -350,14 +350,14 @@ func TestRealTaskServiceDoesNotDispatchOverALivePredecessor(t *testing.T) {
 			if testCase.next == engine.ExecutionRunning {
 				// Explicit restart supersedes a running writer while still
 				// respecting the live-predecessor stop barrier.
-				_, err := env.service.Restart(context.Background(), thread.RestartCommand{
+				_, err := env.service.Restart(context.Background(), thread.RestartCommand{StartCommand: thread.StartCommand{
 					Actor:                    env.actor,
 					Scope:                    env.scope,
 					ThreadID:                 env.threadID,
 					ExpectedLifecycleVersion: 2,
 					CallerKey:                "task-restart-2",
 					Content:                  receipt.Content{MediaType: "application/json", Bytes: []byte(`{"restart":"second"}`)},
-				})
+				}})
 				if err != nil {
 					t.Fatalf("second task restart: %v", err)
 				}

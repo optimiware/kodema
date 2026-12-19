@@ -80,7 +80,7 @@ func TestSDLCStarterExamplesMatchScaffoldAndValidate(t *testing.T) {
 					t.Fatal(err)
 				}
 				intent := map[string]string{"coding-build.yaml": "build", "coding-verify.yaml": "stage", "coding-delivery.yaml": "delivery"}[f.Name]
-				if err := policy.ValidateIntent(intent, policy.CompletesThread); err != nil {
+				if err := policy.ValidateIntent(intent); err != nil {
 					t.Fatalf("%s %v", rel, err)
 				}
 				if intent == "build" && (!bytes.Contains(rendered, []byte("push-work")) || !bytes.Contains(rendered, []byte("--coding --from implement")) || !bytes.Contains(rendered, []byte("KODEMA_CODING_CONTEXT"))) {

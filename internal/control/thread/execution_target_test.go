@@ -55,7 +55,7 @@ func TestResolveLifecycleTargetExecution(t *testing.T) {
 				"exec-reader": {ID: "exec-reader", State: engine.ExecutionRunning},
 			},
 		}
-		svc := &Service{executions: reader}
+		svc := &Service{config: ServiceConfig{Executions: reader}}
 
 		targetID, view, known, err := svc.resolveLifecycleTargetExecution(ctx, scope, Thread{
 			CurrentExecution:  "exec-reader",
@@ -76,7 +76,7 @@ func TestResolveLifecycleTargetExecution(t *testing.T) {
 				"exec-current": {ID: "exec-current", State: engine.ExecutionRunning},
 			},
 		}
-		svc := &Service{executions: reader}
+		svc := &Service{config: ServiceConfig{Executions: reader}}
 
 		targetID, view, known, err := svc.resolveLifecycleTargetExecution(ctx, scope, Thread{
 			CurrentExecution:  "exec-current",

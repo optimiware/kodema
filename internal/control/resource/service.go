@@ -2,12 +2,10 @@ package resource
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
-	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
@@ -43,12 +41,7 @@ type Config struct {
 // as authority: every mutation carries the registry grant and the
 // current-authority reads the adapter must re-evaluate inside the transaction.
 type Service struct {
-	clock    Clock
-	ids      IDSource
-	bindings BindingPort
-	deletes  BindingDeletePort
-	reads    BindingReadPort
-	queries  BindingQueryPort
+	config Config
 }
 
 // NewService validates the injected boundaries and returns the binding service.
@@ -67,14 +60,7 @@ func NewService(config Config) (*Service, error) {
 	case config.Queries == nil:
 		return nil, fault.New(fault.InternalFailure, "resource binding service requires a query port")
 	}
-	return &Service{
-		clock:    config.Clock,
-		ids:      config.IDs,
-		bindings: config.Bindings,
-		deletes:  config.Deletes,
-		reads:    config.Reads,
-		queries:  config.Queries,
-	}, nil
+	return &Service{config: config}, nil
 }
 
 // The declared registry names used by this capability. They are looked up
@@ -99,23 +85,16 @@ func authorityReads(
 	target string,
 	expected uint64,
 ) []authorize.AuthorityRead {
-	reads := make([]authorize.AuthorityRead, 0, len(op.Authority))
-	for _, check := range op.Authority {
-		read := authorize.AuthorityRead{
-			Operation:   op.Name,
-			Required:    op.Requires,
-			Check:       check,
-			Scope:       scope,
-			PrincipalID: principal,
-		}
-		switch check {
+	reads := op.Reads(scope, principal)
+	for i := range reads {
+		read := &reads[i]
+		switch read.Check {
 		case authorize.CheckBindingVersion:
 			read.TargetID = target
 			read.ExpectedVersion = expected
 		case authorize.CheckResourceOwnership:
 			read.TargetID = target
 		}
-		reads = append(reads, read)
 	}
 	return reads
 }
@@ -147,88 +126,6 @@ func validateBindingForWrite(binding Binding) error {
 		return err
 	}
 	return validateReportableEvents(binding.ReportableEvents)
-}
-
-// buildReceipt builds the scoped idempotency receipt for one binding commit.
-func (s *Service) buildReceipt(
-	scope tenancy.Scope,
-	principal id.PrincipalID,
-	operation string,
-	callerKey string,
-	content receipt.Content,
-	at time.Time,
-	result any,
-) (receipt.Record, error) {
-	key := receipt.Key{
-		TenantID:    scope.TenantID,
-		ProjectID:   scope.ProjectID,
-		PrincipalID: principal,
-		Operation:   operation,
-		CallerKey:   callerKey,
-	}
-	if err := key.Validate(); err != nil {
-		return receipt.Record{}, err
-	}
-	fingerprint, err := receipt.Fingerprint(content)
-	if err != nil {
-		return receipt.Record{}, err
-	}
-	receiptID, err := s.ids.NewReceiptID()
-	if err != nil {
-		return receipt.Record{}, err
-	}
-	body, err := json.Marshal(result)
-	if err != nil {
-		return receipt.Record{}, fault.Wrap(fault.InternalFailure, "binding receipt result could not be encoded", err)
-	}
-	return receipt.Record{ID: receiptID, Key: key, ContentHash: fingerprint, Result: body, At: at}, nil
-}
-
-// buildAudit builds the single immutable audit row committed with the change.
-func (s *Service) buildAudit(
-	scope tenancy.Scope,
-	actor id.PrincipalID,
-	operation string,
-	at time.Time,
-) (event.Audit, error) {
-	eventID, err := s.ids.NewEventID()
-	if err != nil {
-		return event.Audit{}, err
-	}
-	return event.Audit{ID: eventID, Scope: scope, Actor: actor, Operation: operation, At: at}, nil
-}
-
-// buildConfigEvent builds the config.changed publication intent committed with
-// the binding change.
-func (s *Service) buildConfigEvent(
-	scope tenancy.Scope,
-	subject string,
-	subjectVersion uint64,
-	actor id.PrincipalID,
-	at time.Time,
-) (event.Envelope, error) {
-	eventID, err := s.ids.NewEventID()
-	if err != nil {
-		return event.Envelope{}, err
-	}
-	envelope := event.Envelope{
-		ID:             eventID,
-		Type:           event.TypeConfigChanged,
-		Source:         event.Source{Kind: event.SourceShell, PrincipalID: actor},
-		At:             at,
-		Scope:          scope,
-		SubjectID:      subject,
-		SubjectVersion: subjectVersion,
-	}
-	if err := envelope.Validate(); err != nil {
-		return event.Envelope{}, err
-	}
-	return envelope, nil
-}
-
-// publishEffect requests post-commit publication of already-committed events.
-func publishEffect() event.PostCommitEffect {
-	return event.PostCommitEffect{Kind: event.PostPublishEvent}
 }
 
 // RegisterBinding commits one new binding at version 1. It never provisions
@@ -263,17 +160,13 @@ func (s *Service) RegisterBinding(ctx context.Context, command RegisterBindingCo
 		return BindingResult{}, err
 	}
 	scope := binding.Scope
-	at := s.clock.Now()
+	at := s.config.Clock.Now()
 	result := BindingResult{Version: binding.Version}
-	record, err := s.buildReceipt(scope, command.Actor.ID, string(opName), command.CallerKey, command.Content, at, result)
+	record, audit, err := event.CommandRecords(s.config.IDs, scope, command.Actor.ID, string(opName), command.CallerKey, command.Content, at, result)
 	if err != nil {
 		return BindingResult{}, err
 	}
-	audit, err := s.buildAudit(scope, command.Actor.ID, string(opName), at)
-	if err != nil {
-		return BindingResult{}, err
-	}
-	envelope, err := s.buildConfigEvent(scope, string(binding.ID), binding.Version, command.Actor.ID, at)
+	envelope, err := event.ShellEvent(s.config.IDs, event.TypeConfigChanged, scope, string(binding.ID), binding.Version, command.Actor.ID, at)
 	if err != nil {
 		return BindingResult{}, err
 	}
@@ -294,9 +187,9 @@ func (s *Service) RegisterBinding(ctx context.Context, command RegisterBindingCo
 		Audit:           []event.Audit{audit},
 		Events:          []event.Envelope{envelope},
 		Authority:       authority,
-		PostCommit:      []event.PostCommitEffect{publishEffect()},
+		PostCommit:      []event.PostCommitEffect{event.PublishEffect()},
 	}
-	committed, err := s.bindings.Apply(ctx, unit)
+	committed, err := s.config.Bindings.Apply(ctx, unit)
 	if err != nil {
 		return BindingResult{}, err
 	}
@@ -330,17 +223,13 @@ func (s *Service) UpdateBinding(ctx context.Context, command UpdateBindingComman
 		return BindingResult{}, err
 	}
 	scope := binding.Scope
-	at := s.clock.Now()
+	at := s.config.Clock.Now()
 	result := BindingResult{Version: binding.Version}
-	record, err := s.buildReceipt(scope, command.Actor.ID, string(operationBindingUpdate), command.CallerKey, command.Content, at, result)
+	record, audit, err := event.CommandRecords(s.config.IDs, scope, command.Actor.ID, string(operationBindingUpdate), command.CallerKey, command.Content, at, result)
 	if err != nil {
 		return BindingResult{}, err
 	}
-	audit, err := s.buildAudit(scope, command.Actor.ID, string(operationBindingUpdate), at)
-	if err != nil {
-		return BindingResult{}, err
-	}
-	envelope, err := s.buildConfigEvent(scope, string(binding.ID), binding.Version, command.Actor.ID, at)
+	envelope, err := event.ShellEvent(s.config.IDs, event.TypeConfigChanged, scope, string(binding.ID), binding.Version, command.Actor.ID, at)
 	if err != nil {
 		return BindingResult{}, err
 	}
@@ -353,9 +242,9 @@ func (s *Service) UpdateBinding(ctx context.Context, command UpdateBindingComman
 		Audit:           []event.Audit{audit},
 		Events:          []event.Envelope{envelope},
 		Authority:       authorityReads(op, scope, command.Actor.ID, string(binding.ID), command.ExpectedVersion),
-		PostCommit:      []event.PostCommitEffect{publishEffect()},
+		PostCommit:      []event.PostCommitEffect{event.PublishEffect()},
 	}
-	committed, err := s.bindings.Apply(ctx, unit)
+	committed, err := s.config.Bindings.Apply(ctx, unit)
 	if err != nil {
 		return BindingResult{}, err
 	}
@@ -386,17 +275,13 @@ func (s *Service) DeleteBinding(ctx context.Context, command DeleteBindingComman
 	}
 	scope := command.Scope
 	version := command.ExpectedVersion + 1
-	at := s.clock.Now()
+	at := s.config.Clock.Now()
 	result := BindingDeleteResult{Version: version}
-	record, err := s.buildReceipt(scope, command.Actor.ID, string(operationBindingDelete), command.CallerKey, command.Content, at, result)
+	record, audit, err := event.CommandRecords(s.config.IDs, scope, command.Actor.ID, string(operationBindingDelete), command.CallerKey, command.Content, at, result)
 	if err != nil {
 		return BindingDeleteResult{}, err
 	}
-	audit, err := s.buildAudit(scope, command.Actor.ID, string(operationBindingDelete), at)
-	if err != nil {
-		return BindingDeleteResult{}, err
-	}
-	envelope, err := s.buildConfigEvent(scope, string(command.BindingID), version, command.Actor.ID, at)
+	envelope, err := event.ShellEvent(s.config.IDs, event.TypeConfigChanged, scope, string(command.BindingID), version, command.Actor.ID, at)
 	if err != nil {
 		return BindingDeleteResult{}, err
 	}
@@ -434,9 +319,9 @@ func (s *Service) DeleteBinding(ctx context.Context, command DeleteBindingComman
 		Audit:           []event.Audit{audit},
 		Events:          []event.Envelope{envelope},
 		Authority:       reads,
-		PostCommit:      []event.PostCommitEffect{publishEffect()},
+		PostCommit:      []event.PostCommitEffect{event.PublishEffect()},
 	}
-	committed, err := s.deletes.DeleteBinding(ctx, unit)
+	committed, err := s.config.Deletes.DeleteBinding(ctx, unit)
 	if err != nil {
 		return BindingDeleteResult{}, err
 	}
@@ -460,7 +345,7 @@ func (s *Service) ReadBinding(ctx context.Context, command ReadBindingCommand) (
 	if err := request.Validate(); err != nil {
 		return Binding{}, err
 	}
-	binding, err := s.reads.ReadBinding(ctx, request)
+	binding, err := s.config.Reads.ReadBinding(ctx, request)
 	if err != nil {
 		return Binding{}, err
 	}
@@ -499,7 +384,7 @@ func (s *Service) QueryBindings(ctx context.Context, command QueryBindingsComman
 	if err := query.Validate(); err != nil {
 		return BindingPage{}, err
 	}
-	page, err := s.queries.QueryBindings(ctx, query)
+	page, err := s.config.Queries.QueryBindings(ctx, query)
 	if err != nil {
 		return BindingPage{}, err
 	}

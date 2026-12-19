@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
+	"time"
 
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/request"
+	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/fault"
@@ -34,11 +36,17 @@ type TriggerMetadata struct {
 	PreviousCommit string     `json:"previous_commit,omitempty"`
 }
 
+// Only the v1 storage boundary accepts the old, unresolved YAML alias.
+type storedSnapshot struct {
+	pipeline.Snapshot
+	SettlesThread *bool `json:"settles_thread,omitempty"`
+}
+
 // document is the exact persisted executions.snapshot shape. See doc.go.
 type document struct {
 	Version         int                       `json:"version"`
 	YAML            []byte                    `json:"yaml"`
-	Snapshot        pipeline.Snapshot         `json:"snapshot"`
+	Snapshot        storedSnapshot            `json:"snapshot"`
 	Actions         []pipeline.AdmittedAction `json:"actions"`
 	PipelineID      pipeline.PipelineID       `json:"pipeline_id,omitempty"`
 	PipelineVersion uint64                    `json:"pipeline_version,omitempty"`
@@ -62,11 +70,11 @@ type Admitted struct {
 	Trigger         *TriggerMetadata
 }
 
-func (admitted Admitted) validateDefinition() error {
+func (admitted Admitted) validateEnvelope() error {
 	if err := validateActions(admitted.Actions); err != nil {
 		return err
 	}
-	coding := admitted.Snapshot.WorkOrder != nil && admitted.Snapshot.WorkOrder.Version == 2
+	coding := admitted.Snapshot.WorkOrder.IsCoding()
 	if coding && (admitted.PipelineID == "" || admitted.Trigger != nil) {
 		return fault.New(fault.InvalidInput, "coding snapshot requires a stored non-trigger pipeline")
 	}
@@ -76,36 +84,31 @@ func (admitted Admitted) validateDefinition() error {
 			return fault.New(fault.InvalidInput, "invalid starter identity in execution snapshot")
 		}
 	}
-	return admitted.Snapshot.ValidateRevisions(admitted.Actions)
+	return nil
 }
 
 // Encode renders the authoritative executions.snapshot document. It validates
 // the admitted action list so a writer cannot persist a document a reader must
 // refuse.
 func Encode(admitted Admitted) ([]byte, error) {
-	if len(admitted.Snapshot.YAMLBytes()) == 0 {
-		return nil, fault.New(fault.InvalidInput, "admitted snapshot yaml is empty")
-	}
-	if err := admitted.validateDefinition(); err != nil {
+	if err := admitted.validateEnvelope(); err != nil {
 		return nil, err
 	}
-	var trigger *TriggerMetadata
-	if admitted.Trigger != nil {
-		copied := *admitted.Trigger
-		trigger = &copied
+	if err := admitted.Snapshot.ValidateRevisions(admitted.Actions); err != nil {
+		return nil, err
 	}
 	document := document{
 		Version:         documentVersion,
 		YAML:            admitted.Snapshot.YAMLBytes(),
-		Snapshot:        admitted.Snapshot,
-		Actions:         append([]pipeline.AdmittedAction(nil), admitted.Actions...),
+		Snapshot:        storedSnapshot{Snapshot: admitted.Snapshot},
+		Actions:         admitted.Actions,
 		PipelineID:      admitted.PipelineID,
 		PipelineVersion: admitted.PipelineVersion,
 		StartedBy:       admitted.StartedBy,
 		StartedByKind:   admitted.StartedByKind,
-		Trigger:         trigger,
+		Trigger:         admitted.Trigger,
 	}
-	if w := admitted.Snapshot.WorkOrder; w != nil && w.Version == 2 {
+	if admitted.Snapshot.WorkOrder.IsCoding() {
 		document.Version = codingDocumentVersion
 	}
 	encoded, err := json.Marshal(document)
@@ -126,65 +129,39 @@ func Decode(data []byte) (Admitted, error) {
 	if err := json.Unmarshal(data, &document); err != nil {
 		return Admitted{}, fault.Wrap(fault.InternalFailure, "execution snapshot row is malformed", err)
 	}
-	coding := document.Snapshot.WorkOrder != nil && document.Snapshot.WorkOrder.Version == 2
+	coding := document.Snapshot.WorkOrder.IsCoding()
 	switch document.Version {
 	case documentVersion:
 		if coding {
 			return Admitted{}, fault.New(fault.InternalFailure, "coding work order in legacy execution snapshot")
 		}
+		if document.Snapshot.CompletesThread == nil {
+			document.Snapshot.CompletesThread = document.Snapshot.SettlesThread
+		}
 	case codingDocumentVersion:
-		if !coding || !exactCodingDocument(data, document) {
+		if !coding || document.Snapshot.SettlesThread != nil || !exactCodingDocument(data, document) {
 			return Admitted{}, fault.New(fault.InternalFailure, "incomplete or malformed coding execution snapshot")
 		}
 	default:
 		return Admitted{}, fault.New(fault.InternalFailure, fmt.Sprintf("execution snapshot version %d is not supported", document.Version))
 	}
-	snapshot, err := pipeline.NewSnapshot(pipeline.SnapshotInput{
-		YAML:            document.YAML,
-		Inputs:          document.Snapshot.Inputs,
-		Env:             document.Snapshot.Env,
-		Budget:          document.Snapshot.Budget,
-		Images:          document.Snapshot.Images,
-		SecretNames:     document.Snapshot.SecretNames,
-		Requirements:    document.Snapshot.Requirements,
-		ThreadID:        document.Snapshot.ThreadID,
-		ParentID:        document.Snapshot.ParentID,
-		Title:           document.Snapshot.Title,
-		Description:     document.Snapshot.Description,
-		Conversation:    document.Snapshot.Conversation,
-		References:      document.Snapshot.References,
-		Metadata:        document.Snapshot.Metadata,
-		CompletesThread: document.Snapshot.CompletesThread,
-		SettlesThread:   document.Snapshot.SettlesThread,
-		WritesWorkRef:   document.Snapshot.WritesWorkRef,
-		WorkOrder:       document.Snapshot.WorkOrder,
-
-		InputBindings:       document.Snapshot.InputBindings,
-		ExplicitInstruction: document.Snapshot.ExplicitInstruction,
-	})
-	if err != nil {
-		return Admitted{}, fault.Wrap(fault.InternalFailure, "execution snapshot could not be rebuilt", err)
-	}
-	if snapshot.YAMLSHA256 != document.Snapshot.YAMLSHA256 {
-		return Admitted{}, fault.New(fault.InternalFailure, "execution snapshot does not match its yaml digest")
-	}
-	var trigger *TriggerMetadata
-	if document.Trigger != nil {
-		copied := *document.Trigger
-		trigger = &copied
-	}
 	admitted := Admitted{
 		PipelineID:      document.PipelineID,
 		PipelineVersion: document.PipelineVersion,
-		Snapshot:        snapshot,
-		Actions:         append([]pipeline.AdmittedAction(nil), document.Actions...),
+		Snapshot:        document.Snapshot.Snapshot,
+		Actions:         document.Actions,
 		StartedBy:       document.StartedBy,
 		StartedByKind:   document.StartedByKind,
-		Trigger:         trigger,
+		Trigger:         document.Trigger,
 	}
-	if err := admitted.validateDefinition(); err != nil {
+	if err := admitted.validateEnvelope(); err != nil {
 		return Admitted{}, fault.Wrap(fault.InternalFailure, "execution snapshot definition is malformed", err)
 	}
+	snapshot, err := admitted.Snapshot.Restore(document.YAML, admitted.Actions)
+	if err != nil {
+		return Admitted{}, fault.Wrap(fault.InternalFailure, "execution snapshot could not be rebuilt", err)
+	}
+	admitted.Snapshot = snapshot
 	return admitted, nil
 }
 
@@ -220,10 +197,35 @@ func validateActions(actions []pipeline.AdmittedAction) error {
 	return nil
 }
 
-// ActionRow is the actions-table projection of one admitted action.
-type ActionRow struct {
-	ID     string
-	Values map[string]any
+// Queue builds one atomic execution and its actions from the same validated
+// document. Legacy trigger context is descriptive; a coding order must
+// identify the exact thread that owns the execution.
+func (a Admitted) Queue(exec id.ExecutionID, principal id.PrincipalID, thread id.ThreadID, at time.Time) ([]store.Write, error) {
+	if _, err := id.ParseExecutionID(string(exec)); err != nil {
+		return nil, fault.Wrap(fault.InvalidInput, "start execution id is invalid", err)
+	}
+	if principal == "" || at.IsZero() || a.Snapshot.WorkOrder.IsCoding() && a.Snapshot.ThreadID != thread {
+		return nil, fault.New(fault.InvalidInput, "invalid execution owner or admission time")
+	}
+	document, err := Encode(a)
+	if err != nil {
+		return nil, err
+	}
+	values := map[string]any{
+		"principal_id": string(principal), "state": string(engine.ExecutionQueued), "version": int64(1),
+		"yaml_sha256": a.Snapshot.YAMLSHA256[:], "snapshot": document, "created_at": at,
+		"workspace_id": string(DeriveWorkspaceID(exec)), "token_nonce": nil, "token_expires_at": nil,
+		"pipeline_id": nil, "thread_id": nil,
+	}
+	if a.PipelineID != "" {
+		values["pipeline_id"] = string(a.PipelineID)
+	}
+	if thread != "" {
+		values["thread_id"] = string(thread)
+	}
+	writes := make([]store.Write, 1, len(a.Actions)+1)
+	writes[0] = store.Write{Table: "executions", ID: string(exec), Insert: true, Values: values}
+	return appendActions(writes, exec, a.Actions)
 }
 
 // ActionRows renders the ordered actions rows one start writes beside the
@@ -237,12 +239,15 @@ type ActionRow struct {
 // port, so this insert is the only writer that can persist the assignment
 // before the row becomes answerable; a later activation must never be the first
 // writer of an immutable admitted fact.
-func ActionRows(executionID id.ExecutionID, actions []pipeline.AdmittedAction) ([]ActionRow, error) {
+func ActionRows(executionID id.ExecutionID, actions []pipeline.AdmittedAction) ([]store.Write, error) {
 	if err := validateActions(actions); err != nil {
 		return nil, err
 	}
-	rows := make([]ActionRow, len(actions))
-	for position, action := range actions {
+	return appendActions(nil, executionID, actions)
+}
+
+func appendActions(rows []store.Write, executionID id.ExecutionID, actions []pipeline.AdmittedAction) ([]store.Write, error) {
+	for _, action := range actions {
 		values := map[string]any{
 			"execution_id":       string(executionID),
 			"index":              int64(action.Index),
@@ -261,10 +266,7 @@ func ActionRows(executionID id.ExecutionID, actions []pipeline.AdmittedAction) (
 		if assignment != nil {
 			values["request_assignment"] = assignment
 		}
-		rows[position] = ActionRow{
-			ID:     string(DeriveActionID(executionID, action.Index)),
-			Values: values,
-		}
+		rows = append(rows, store.Write{Table: "actions", ID: string(DeriveActionID(executionID, action.Index)), Insert: true, Values: values})
 	}
 	return rows, nil
 }

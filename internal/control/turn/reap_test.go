@@ -41,7 +41,7 @@ func (f reapFixture) CommitExpire(_ context.Context, unit ExpireUnit) error {
 
 func TestReapExpiredReportsWriteFailureAndContinues(t *testing.T) {
 	f := reapFixture{failure: errors.New("write failed")}
-	s := Service{store: f, clock: f, ids: f}
+	s := Service{config: ServiceConfig{Store: f, Clock: f, IDs: f}}
 	if count, err := s.ReapExpired(t.Context()); count != 1 || !errors.Is(err, f.failure) {
 		t.Fatalf("ReapExpired = (%d, %v), want one committed expiry and the write failure", count, err)
 	}

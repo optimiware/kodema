@@ -2425,10 +2425,8 @@ func (a *Adapter) readTask(ctx context.Context, threadID string) (api.ThreadRead
 }
 
 func (a *Adapter) kvGet(ctx context.Context, key string) (client.KVObject, error) {
-	decoded, err := servicekit.InvokePublicOperation(ctx, a.handler, OperationKVGet, api.KVGetRequest{
-		ProjectID: string(a.project),
-		Key:       key,
-	}, nil, "")
+	req := api.KVGetRequest{ProjectID: string(a.project), Key: key}
+	decoded, err := servicekit.InvokePublicOperation(ctx, a.handler, OperationKVGet, req, nil, "")
 	if err != nil {
 		return client.KVObject{}, err
 	}
@@ -2436,20 +2434,7 @@ func (a *Adapter) kvGet(ctx context.Context, key string) (client.KVObject, error
 	if !ok {
 		return client.KVObject{}, fmt.Errorf("kv.get returned unexpected %T", decoded)
 	}
-	data, err := base64.StdEncoding.DecodeString(out.DataBase64)
-	if err != nil {
-		return client.KVObject{}, fmt.Errorf("decode kv.get base64: %w", err)
-	}
-	return client.KVObject{
-		Key:         out.Key,
-		ProjectID:   out.ProjectID,
-		SizeBytes:   out.SizeBytes,
-		ContentType: out.ContentType,
-		CreatedBy:   out.CreatedBy,
-		CreatedAt:   out.CreatedAt,
-		Data:        data,
-		Raw:         out,
-	}, nil
+	return client.DecodeKVObject(req, out)
 }
 
 func (a *Adapter) kvPut(ctx context.Context, data []byte, contentType string) (api.KVPutResult, error) {
@@ -2466,10 +2451,7 @@ func (a *Adapter) kvPut(ctx context.Context, data []byte, contentType string) (a
 	if !ok {
 		return api.KVPutResult{}, fmt.Errorf("kv.put returned unexpected %T", decoded)
 	}
-	if out.ProjectID != string(a.project) || out.SizeBytes != int64(len(data)) || out.Key != fmt.Sprintf("%s%x", api.KVKeyPrefix, sha256.Sum256(data)) {
-		return api.KVPutResult{}, errors.New("kv.put returned mismatched object")
-	}
-	return out, nil
+	return client.VerifyKVPut(string(a.project), data, out)
 }
 
 func (a *Adapter) publishProgress(ctx context.Context, executionID, actionID, threadID, sessionID, mode, phase, detail string, seq int64) {

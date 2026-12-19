@@ -17,7 +17,6 @@ import (
 	"github.com/optimiware/kodema/api"
 	storepg "github.com/optimiware/kodema/internal/adapter/store/postgres"
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
-	identitystore "github.com/optimiware/kodema/internal/adapter/store/units/identity"
 	"github.com/optimiware/kodema/internal/adapter/store/units/platform"
 	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
 	"github.com/optimiware/kodema/internal/control/authorize"
@@ -94,11 +93,7 @@ func TestCodingGitPostgreSQL(t *testing.T) {
 	pgtest.RequireNonOwnerSession(t, ctx, runtime, "kodema_runtime")
 	db := storepg.New(runtime)
 	g := &observedGit{db: db, scope: scope}
-	principals, err := identitystore.New(identitystore.Config{Executor: db, Scanner: db, Clock: g})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader := readers.CodingGit{DB: db, Scanner: db, Live: g, Principals: principals, Now: g.Now, CleanupFailure: func(err error) { t.Error(err) }}
+	reader := readers.CodingGit{DB: db, Scanner: db, Live: g, Now: g.Now, CleanupFailure: func(err error) { t.Error(err) }}
 	binding, err := db.Read(ctx, scope, "resource_bindings", "binding")
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +151,7 @@ func TestCodingGitPostgreSQL(t *testing.T) {
 		if err := obs.GuardAuthority(&unit); err != nil {
 			return observation.RolledBack, err
 		}
-		if err := obs.Fence.Adopt(&unit, 1, "alice", published, time.Now()); err != nil {
+		if _, err := obs.Fence.Adopt(&unit, 1, "alice", published, time.Now()); err != nil {
 			return observation.RolledBack, err
 		}
 		_, err := db.Execute(ctx, scope, unit)
@@ -640,11 +635,7 @@ func TestCodingGitCredentialPostgreSQL(t *testing.T) {
 	defer runtime.Close()
 	db := storepg.New(runtime)
 	live := &observedGit{db: db, scope: scope}
-	principals, err := identitystore.New(identitystore.Config{Executor: db, Scanner: db, Clock: live})
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := readers.CodingGit{DB: db, Scanner: db, Principals: principals, Live: live, Now: live.Now}
+	g := readers.CodingGit{DB: db, Scanner: db, Live: live, Now: live.Now}
 	binding, err := db.Read(ctx, scope, "resource_bindings", "binding")
 	if err != nil {
 		t.Fatal(err)

@@ -2,6 +2,7 @@ import {
   createAndStartThread,
   restartThread,
   startThread,
+  workGuard,
   type KodemaClient,
   type components,
 } from "@kodema/sdk";
@@ -41,8 +42,7 @@ export class BuildAttempt {
     const input = {
       ...draft,
       intent: "build" as const,
-      expected_work_commit: thread?.work_commit ?? "",
-      expected_work_revision: thread?.work_revision ?? 0,
+      ...workGuard(thread),
     };
     const fingerprint = JSON.stringify([
       "create" in target ? target.create : thread?.thread_id,

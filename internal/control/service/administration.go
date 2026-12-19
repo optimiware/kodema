@@ -19,8 +19,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"time"
 
 	"github.com/optimiware/kodema/internal/control/authorize"
@@ -79,14 +77,7 @@ type AdminConfig struct {
 // holds no cached authority and no mutable state, so concurrent commands re-read
 // current state independently and exactly one versioned commit wins.
 type Admin struct {
-	authorizer    authorize.Authorizer
-	authority     authorize.AuthorityReader
-	principals    identity.PrincipalReader
-	services      ServiceReader
-	port          AdminPort
-	invalidations Invalidator
-	clock         Clock
-	ids           IDSource
+	config AdminConfig
 }
 
 // NewAdmin validates the injected boundaries and returns the administration
@@ -110,16 +101,7 @@ func NewAdmin(config AdminConfig) (*Admin, error) {
 	case config.IDs == nil:
 		return nil, fault.New(fault.InternalFailure, "service administration requires an identity source")
 	}
-	return &Admin{
-		authorizer:    config.Authorizer,
-		authority:     config.Authority,
-		principals:    config.Principals,
-		services:      config.Services,
-		port:          config.Port,
-		invalidations: config.Invalidations,
-		clock:         config.Clock,
-		ids:           config.IDs,
-	}, nil
+	return &Admin{config: config}, nil
 }
 
 // The declared registry names used by this capability. They are looked up
@@ -169,163 +151,6 @@ type StatusCommand struct {
 	Content         receipt.Content     `json:"content"`
 }
 
-// authorizeCommand runs the matrix authorization first, then confirms the
-// current principal. The current read is authority evidence for this command,
-// never durable permission.
-func (admin *Admin) authorizeCommand(
-	ctx context.Context,
-	actor authorize.Principal,
-	name authorize.OperationName,
-	scope tenancy.Scope,
-) (authorize.Operation, error) {
-	if err := scope.Validate(); err != nil {
-		return authorize.Operation{}, err
-	}
-	if !actor.Scope.Contains(scope) {
-		return authorize.Operation{}, fault.New(fault.Forbidden, "actor scope does not match the command scope")
-	}
-	op, err := authorize.AdmitPrincipalKind(actor, name)
-	if err != nil {
-		return authorize.Operation{}, err
-	}
-	decision, err := admin.authorizer.Authorize(ctx, actor, name, scope)
-	if err != nil {
-		return authorize.Operation{}, err
-	}
-	if decision != authorize.DecisionAllow {
-		return authorize.Operation{}, fault.New(fault.Forbidden, fmt.Sprintf("principal is not authorized for %q", name))
-	}
-	if err := admin.confirmActor(ctx, actor, op, scope); err != nil {
-		return authorize.Operation{}, err
-	}
-	return op, nil
-}
-
-// confirmActor re-reads the actor's current principal so a previously calculated
-// allow never substitutes for current enablement and role. Execution principals
-// are refused before confirmActor because every service-administration operation
-// grants no execution permission.
-func (admin *Admin) confirmActor(ctx context.Context, actor authorize.Principal, op authorize.Operation, scope tenancy.Scope) error {
-	principal, err := identity.Current(ctx, admin.principals, identity.PrincipalRequest{
-		Scope:       scope,
-		PrincipalID: actor.ID,
-	})
-	if err != nil {
-		return err
-	}
-	if principal.Kind != actor.Kind {
-		return fault.New(fault.Forbidden, "current principal kind does not match the authenticated actor")
-	}
-	if !op.RequiresForScope(scope).Allows(principal) {
-		return fault.New(fault.Forbidden, fmt.Sprintf("principal does not currently hold the grant for %q", op.Name))
-	}
-	return nil
-}
-
-// authorityReads builds the current-authority reads for one registry operation.
-// Every read names the operation and its required grant for scope so the
-// adapter can re-evaluate the exact grant inside the transaction.
-func authorityReads(op authorize.Operation, scope tenancy.Scope, principal id.PrincipalID) []authorize.AuthorityRead {
-	required := op.RequiresForScope(scope)
-	reads := make([]authorize.AuthorityRead, 0, len(op.Authority))
-	for _, check := range op.Authority {
-		reads = append(reads, authorize.AuthorityRead{
-			Operation:   op.Name,
-			Required:    required,
-			Check:       check,
-			Scope:       scope,
-			PrincipalID: principal,
-		})
-	}
-	return reads
-}
-
-// confirm reads the supplied non-versioned authority facts before the commit.
-// The same reads travel in the unit so the adapter re-evaluates them inside its
-// transaction.
-func (admin *Admin) confirm(ctx context.Context, reads []authorize.AuthorityRead) error {
-	if len(reads) == 0 {
-		return nil
-	}
-	facts, err := admin.authority.Read(ctx, reads)
-	if err != nil {
-		return err
-	}
-	return authorize.Confirm(reads, facts)
-}
-
-// buildReceipt builds the scoped idempotency receipt for one commit unit. The
-// durable result is encoded with the unit so an identical retry converges on
-// the same body without repeating the effect.
-func (admin *Admin) buildReceipt(
-	scope tenancy.Scope,
-	principal id.PrincipalID,
-	operation string,
-	callerKey string,
-	content receipt.Content,
-	at time.Time,
-	result any,
-) (receipt.Record, error) {
-	key := receipt.Key{
-		TenantID:    scope.TenantID,
-		ProjectID:   scope.ProjectID,
-		PrincipalID: principal,
-		Operation:   operation,
-		CallerKey:   callerKey,
-	}
-	if err := key.Validate(); err != nil {
-		return receipt.Record{}, err
-	}
-	fingerprint, err := receipt.Fingerprint(content)
-	if err != nil {
-		return receipt.Record{}, err
-	}
-	receiptID, err := admin.ids.NewReceiptID()
-	if err != nil {
-		return receipt.Record{}, err
-	}
-	body, err := json.Marshal(result)
-	if err != nil {
-		return receipt.Record{}, fault.Wrap(fault.InternalFailure, "service administration receipt result could not be encoded", err)
-	}
-	return receipt.Record{ID: receiptID, Key: key, ContentHash: fingerprint, Result: body, At: at}, nil
-}
-
-// buildAudit builds the single immutable audit row committed with the change.
-func (admin *Admin) buildAudit(scope tenancy.Scope, actor id.PrincipalID, operation string, at time.Time) (event.Audit, error) {
-	eventID, err := admin.ids.NewEventID()
-	if err != nil {
-		return event.Audit{}, err
-	}
-	return event.Audit{ID: eventID, Scope: scope, Actor: actor, Operation: operation, At: at}, nil
-}
-
-// buildEvent builds the service.changed publication intent committed with the
-// change. It is intent, never evidence of publication.
-func (admin *Admin) buildEvent(scope tenancy.Scope, subject string, subjectVersion uint64, actor id.PrincipalID, at time.Time) (event.Envelope, error) {
-	eventID, err := admin.ids.NewEventID()
-	if err != nil {
-		return event.Envelope{}, err
-	}
-	envelope := event.Envelope{
-		ID:             eventID,
-		Type:           event.TypeServiceChanged,
-		Source:         event.Source{Kind: event.SourceShell, PrincipalID: actor},
-		At:             at,
-		Scope:          scope,
-		SubjectID:      subject,
-		SubjectVersion: subjectVersion,
-	}
-	if err := envelope.Validate(); err != nil {
-		return event.Envelope{}, err
-	}
-	return envelope, nil
-}
-
-func publishEffect() event.PostCommitEffect {
-	return event.PostCommitEffect{Kind: event.PostPublishEvent}
-}
-
 // readTarget reads one service's current committed state and confirms it is the
 // command's target in the command scope. The fact is current evidence for this
 // command, never durable permission.
@@ -333,7 +158,7 @@ func (admin *Admin) readTarget(ctx context.Context, scope tenancy.Scope, service
 	if _, err := ParseServiceID(string(serviceID)); err != nil {
 		return Service{}, err
 	}
-	current, err := admin.services.ReadService(ctx, ServiceReadRequest{Scope: scope, ServiceID: serviceID})
+	current, err := admin.config.Services.ReadService(ctx, ServiceReadRequest{Scope: scope, ServiceID: serviceID})
 	if err != nil {
 		return Service{}, err
 	}
@@ -349,7 +174,7 @@ func (admin *Admin) readTarget(ctx context.Context, scope tenancy.Scope, service
 // Create commits one new service account together with its receipt, audit and
 // event intent. The created service starts at version 1 with no credential.
 func (admin *Admin) Create(ctx context.Context, command CreateCommand) (CreateResult, error) {
-	op, err := admin.authorizeCommand(ctx, command.Actor, operationServiceCreate, command.Scope)
+	op, err := authorize.CheckCurrentGrant(ctx, admin.config.Authorizer, admin.config.Principals, command.Actor, operationServiceCreate, command.Scope)
 	if err != nil {
 		return CreateResult{}, err
 	}
@@ -363,24 +188,20 @@ func (admin *Admin) Create(ctx context.Context, command CreateCommand) (CreateRe
 	if err != nil {
 		return CreateResult{}, err
 	}
-	reads := authorityReads(op, command.Scope, command.Actor.ID)
-	if err := admin.confirm(ctx, reads); err != nil {
+	reads := op.Reads(command.Scope, command.Actor.ID)
+	if err := authorize.ConfirmCurrent(ctx, admin.config.Authority, reads); err != nil {
 		return CreateResult{}, err
 	}
-	at := admin.clock.Now()
+	at := admin.config.Clock.Now()
 	if at.IsZero() {
 		return CreateResult{}, fault.New(fault.InvalidInput, "service administration clock returned zero time")
 	}
 	result := CreateResult{ServiceID: created.ID, Version: created.Version}
-	record, err := admin.buildReceipt(command.Scope, command.Actor.ID, string(operationServiceCreate), command.CallerKey, command.Content, at, result)
+	record, audit, err := event.CommandRecords(admin.config.IDs, command.Scope, command.Actor.ID, string(operationServiceCreate), command.CallerKey, command.Content, at, result)
 	if err != nil {
 		return CreateResult{}, err
 	}
-	audit, err := admin.buildAudit(command.Scope, command.Actor.ID, string(operationServiceCreate), at)
-	if err != nil {
-		return CreateResult{}, err
-	}
-	envelope, err := admin.buildEvent(command.Scope, string(created.ID), created.Version, command.Actor.ID, at)
+	envelope, err := event.ShellEvent(admin.config.IDs, event.TypeServiceChanged, command.Scope, string(created.ID), created.Version, command.Actor.ID, at)
 	if err != nil {
 		return CreateResult{}, err
 	}
@@ -393,18 +214,18 @@ func (admin *Admin) Create(ctx context.Context, command CreateCommand) (CreateRe
 		Audit:      []event.Audit{audit},
 		Events:     []event.Envelope{envelope},
 		Authority:  reads,
-		PostCommit: []event.PostCommitEffect{publishEffect()},
+		PostCommit: []event.PostCommitEffect{event.PublishEffect()},
 	}
 	if err := unit.Validate(); err != nil {
 		return CreateResult{}, err
 	}
-	return admin.port.Create(ctx, unit)
+	return admin.config.Port.Create(ctx, unit)
 }
 
 // Update commits one complete role replacement at the expected version. The
 // next value keeps the current enablement and never carries a credential pair.
 func (admin *Admin) Update(ctx context.Context, command UpdateCommand) (UpdateResult, error) {
-	op, err := admin.authorizeCommand(ctx, command.Actor, operationServiceUpdate, command.Scope)
+	op, err := authorize.CheckCurrentGrant(ctx, admin.config.Authorizer, admin.config.Principals, command.Actor, operationServiceUpdate, command.Scope)
 	if err != nil {
 		return UpdateResult{}, err
 	}
@@ -433,24 +254,20 @@ func (admin *Admin) Update(ctx context.Context, command UpdateCommand) (UpdateRe
 	if err := next.Validate(); err != nil {
 		return UpdateResult{}, err
 	}
-	reads := authorityReads(op, command.Scope, command.Actor.ID)
-	if err := admin.confirm(ctx, reads); err != nil {
+	reads := op.Reads(command.Scope, command.Actor.ID)
+	if err := authorize.ConfirmCurrent(ctx, admin.config.Authority, reads); err != nil {
 		return UpdateResult{}, err
 	}
-	at := admin.clock.Now()
+	at := admin.config.Clock.Now()
 	if at.IsZero() {
 		return UpdateResult{}, fault.New(fault.InvalidInput, "service administration clock returned zero time")
 	}
 	result := UpdateResult{Version: next.Version}
-	record, err := admin.buildReceipt(command.Scope, command.Actor.ID, string(operationServiceUpdate), command.CallerKey, command.Content, at, result)
+	record, audit, err := event.CommandRecords(admin.config.IDs, command.Scope, command.Actor.ID, string(operationServiceUpdate), command.CallerKey, command.Content, at, result)
 	if err != nil {
 		return UpdateResult{}, err
 	}
-	audit, err := admin.buildAudit(command.Scope, command.Actor.ID, string(operationServiceUpdate), at)
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	envelope, err := admin.buildEvent(command.Scope, string(command.ServiceID), next.Version, command.Actor.ID, at)
+	envelope, err := event.ShellEvent(admin.config.IDs, event.TypeServiceChanged, command.Scope, string(command.ServiceID), next.Version, command.Actor.ID, at)
 	if err != nil {
 		return UpdateResult{}, err
 	}
@@ -466,12 +283,12 @@ func (admin *Admin) Update(ctx context.Context, command UpdateCommand) (UpdateRe
 		Audit:           []event.Audit{audit},
 		Events:          []event.Envelope{envelope},
 		Authority:       reads,
-		PostCommit:      []event.PostCommitEffect{publishEffect()},
+		PostCommit:      []event.PostCommitEffect{event.PublishEffect()},
 	}
 	if err := unit.Validate(); err != nil {
 		return UpdateResult{}, err
 	}
-	return admin.port.Update(ctx, unit)
+	return admin.config.Port.Update(ctx, unit)
 }
 
 // Enable marks the service enabled. It never carries a credential and cannot
@@ -492,7 +309,7 @@ func (admin *Admin) setStatus(
 	name authorize.OperationName,
 	state State,
 ) (StatusResult, error) {
-	op, err := admin.authorizeCommand(ctx, command.Actor, name, command.Scope)
+	op, err := authorize.CheckCurrentGrant(ctx, admin.config.Authorizer, admin.config.Principals, command.Actor, name, command.Scope)
 	if err != nil {
 		return StatusResult{}, err
 	}
@@ -503,11 +320,11 @@ func (admin *Admin) setStatus(
 	if err != nil {
 		return StatusResult{}, err
 	}
-	reads := authorityReads(op, command.Scope, command.Actor.ID)
-	if err := admin.confirm(ctx, reads); err != nil {
+	reads := op.Reads(command.Scope, command.Actor.ID)
+	if err := authorize.ConfirmCurrent(ctx, admin.config.Authority, reads); err != nil {
 		return StatusResult{}, err
 	}
-	at := admin.clock.Now()
+	at := admin.config.Clock.Now()
 	if at.IsZero() {
 		return StatusResult{}, fault.New(fault.InvalidInput, "service administration clock returned zero time")
 	}
@@ -515,15 +332,11 @@ func (admin *Admin) setStatus(
 	if state == StateDisabled && serviceHasCredential(current) {
 		result.RevokedCredentials = 1
 	}
-	record, err := admin.buildReceipt(command.Scope, command.Actor.ID, string(name), command.CallerKey, command.Content, at, result)
+	record, audit, err := event.CommandRecords(admin.config.IDs, command.Scope, command.Actor.ID, string(name), command.CallerKey, command.Content, at, result)
 	if err != nil {
 		return StatusResult{}, err
 	}
-	audit, err := admin.buildAudit(command.Scope, command.Actor.ID, string(name), at)
-	if err != nil {
-		return StatusResult{}, err
-	}
-	envelope, err := admin.buildEvent(command.Scope, string(command.ServiceID), result.Version, command.Actor.ID, at)
+	envelope, err := event.ShellEvent(admin.config.IDs, event.TypeServiceChanged, command.Scope, string(command.ServiceID), result.Version, command.Actor.ID, at)
 	if err != nil {
 		return StatusResult{}, err
 	}
@@ -538,7 +351,7 @@ func (admin *Admin) setStatus(
 		Audit:           []event.Audit{audit},
 		Events:          []event.Envelope{envelope},
 		Authority:       reads,
-		PostCommit:      []event.PostCommitEffect{publishEffect()},
+		PostCommit:      []event.PostCommitEffect{event.PublishEffect()},
 	}
 	if state == StateDisabled {
 		unit.RevokeAll = &RevokeAll{}
@@ -546,13 +359,13 @@ func (admin *Admin) setStatus(
 	if err := unit.Validate(); err != nil {
 		return StatusResult{}, err
 	}
-	committed, err := admin.port.SetStatus(ctx, unit)
+	committed, err := admin.config.Port.SetStatus(ctx, unit)
 	if err != nil {
 		return StatusResult{}, err
 	}
 	if state == StateDisabled {
 		invalidation := ServiceInvalidation{Scope: command.Scope, ServiceID: command.ServiceID, At: at}
-		if err := admin.invalidations.InvalidateService(ctx, invalidation); err != nil {
+		if err := admin.config.Invalidations.InvalidateService(ctx, invalidation); err != nil {
 			return committed, fault.Wrap(fault.UncertainExternalEffect, "service invalidation failed", err)
 		}
 	}

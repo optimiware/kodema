@@ -68,70 +68,47 @@ func (p Publisher) Publish(ctx context.Context, db store.Executor, r Publication
 		}
 	}
 	q.FenceReceives, q.RequireDescendant = true, !unchanged
-	var attempted, committed bool
-	err := p.Git.WithObservation(ctx, q, func(o observation.GitObservation) (observation.Outcome, error) {
-		if attempted || o.Fence.ThreadID != q.ThreadID || !sameWork(r.Pin, Thread{Pin: o.Fence.Pin}.CodingPin()) {
-			return observation.RolledBack, fault.New(fault.VersionConflict, "producer reservation changed")
+	return observation.Transact(ctx, p.Git, q, unit, func(o observation.GitObservation, tx *store.Unit) error {
+		if !coding.SameWork(r.Pin, o.Fence.Pin.CodingPin()) {
+			return fault.New(fault.VersionConflict, "producer reservation changed")
 		}
-		attempted = true
 		if o.WorkTip != candidate {
-			return observation.RolledBack, fault.New(fault.InvalidInput, "publication candidate differs from live work tip")
-		}
-		if err := o.GuardAuthority(&unit); err != nil {
-			return observation.RolledBack, err
-		}
-		if err := o.Fence.Guard(&unit); err != nil {
-			return observation.RolledBack, err
+			return fault.New(fault.InvalidInput, "publication candidate differs from live work tip")
 		}
 		if !unchanged {
 			proof, err := p.applied(ctx, r, candidate)
 			if err != nil {
-				return observation.RolledBack, err
+				return err
 			}
 			lock, err := p.ProofLock(proof)
 			if err != nil {
-				return observation.RolledBack, err
+				return err
 			}
-			unit.Locks = append(unit.Locks, lock)
-			if err := r.advance(&unit, o.Fence, proof, summary); err != nil {
-				return observation.RolledBack, err
-			}
-		} else {
-			// A push followed by external restoration is not a no-op. Look
-			// across all candidates while the live receive fence is held.
-			query, staged := r.proofQuery("")
-			found, err := p.Proofs.HasAppliedWorkUpdate(ctx, query, staged)
-			if err != nil {
-				return observation.RolledBack, err
-			}
-			if found {
-				return observation.RolledBack, fault.New(fault.InvalidInput, "unchanged result after an applied work push")
-			}
-			if r.Terminal {
-				unit.Writes = append(unit.Writes, store.Write{Table: "threads", ID: string(q.ThreadID),
-					Expect: map[string]any{"writer_execution_id": r.Lease.WorkAttempt.ExecutionID},
-					Values: map[string]any{"writer_execution_id": nil}})
-			}
+			tx.Locks = append(tx.Locks, lock)
+			return r.advance(tx, o.Fence, proof, summary)
 		}
-		var err error
-		result, err = db.Execute(ctx, q.Scope, unit)
-		switch commitOutcome(err) {
-		case WorkspaceCommitted:
-			committed = true
-			return observation.Committed, nil
-		case WorkspaceRolledBack:
-			return observation.RolledBack, err
-		default:
-			return observation.Uncertain, err
+		if err := o.Fence.Guard(tx); err != nil {
+			return err
 		}
+		// A push followed by external restoration is not a no-op. Look
+		// across all candidates while the live receive fence is held.
+		query, staged := r.proofQuery("")
+		found, err := p.Proofs.HasAppliedWorkUpdate(ctx, query, staged)
+		if err != nil {
+			return err
+		}
+		if found {
+			return fault.New(fault.InvalidInput, "unchanged result after an applied work push")
+		}
+		if r.Terminal {
+			tx.Writes = append(tx.Writes, store.Write{Table: "threads", ID: string(q.ThreadID),
+				Expect: map[string]any{"writer_execution_id": r.Lease.WorkAttempt.ExecutionID},
+				Values: map[string]any{"writer_execution_id": nil}})
+		}
+		return nil
+	}, func(tx store.Unit) (store.UnitResult, error) {
+		return db.Execute(ctx, q.Scope, tx)
 	})
-	if committed {
-		return result, nil
-	}
-	if err == nil {
-		err = fault.New(fault.InternalFailure, "missing publication decision")
-	}
-	return result, err
 }
 
 func (r Publication) proofQuery(candidate string) (verify.AppliedWorkQuery, uint64) {
@@ -187,19 +164,13 @@ func (r Publication) advance(u *store.Unit, f store.CodingFence, proof api.Appli
 			Expect: map[string]any{"work_child_id": proof.Actor.ID}})
 	}
 	at := r.At.UTC().Truncate(time.Microsecond)
-	if err := f.Publish(u, store.RevisionProducer{ExecutionID: id.ExecutionID(a.ExecutionID), ActionID: id.ActionID(a.ActionID),
-		ActionName: r.Action, Actor: coding.Actor(actor), Commit: proof.Candidate, SummaryRef: summary, At: at, ReleaseWriter: r.Terminal}); err != nil {
+	next, err := f.Publish(u, store.RevisionProducer{ExecutionID: id.ExecutionID(a.ExecutionID), ActionID: id.ActionID(a.ActionID),
+		ActionName: r.Action, Actor: coding.Actor(actor), Commit: proof.Candidate, SummaryRef: summary, At: at, ReleaseWriter: r.Terminal})
+	if err != nil {
 		return err
 	}
-	pin := Thread{Pin: f.Pin}.CodingPin()
-	change := api.RevisionChange{Kind: "published", ThreadID: string(f.ThreadID), Actor: actor, At: at, LifecycleVersion: r.Lifecycle,
-		PreviousWorkRevision: pin.WorkRevision, PreviousWorkCommit: pin.WorkCommit, PreviousWorkRef: pin.WorkRef,
-		VerificationID: proof.VerificationID, SourceEventID: proof.SourceEventID}
-	pin.WorkRevision++
-	pin.WorkCommit, pin.CheckoutCommit, pin.WorkRefUnborn, pin.SummaryRef = proof.Candidate, proof.Candidate, false, summary
-	pin.WorkOrigin, pin.WorkActor, pin.WorkAt = coding.Producer, &actor, &at
-	pin.WorkExecutionID, pin.WorkActionName = a.ExecutionID, string(r.Action)
-	change.Pin = *pin
+	change := revisionChange(f, next, actor, at, r.Lifecycle)
+	change.Kind, change.VerificationID, change.SourceEventID = "published", proof.VerificationID, proof.SourceEventID
 	if err := change.Validate(); err != nil {
 		return fault.Wrap(fault.InternalFailure, "invalid publication event", err)
 	}
@@ -228,4 +199,10 @@ func (r Publication) advance(u *store.Unit, f store.CodingFence, proof api.Appli
 		Operation: string(envelope.Type), At: at, Detail: string(detail)})
 	u.Events = append(u.Events, envelope)
 	return nil
+}
+
+func revisionChange(f store.CodingFence, next coding.Pin, actor api.Actor, at time.Time, lifecycle uint64) api.RevisionChange {
+	return api.RevisionChange{ThreadID: string(f.ThreadID), Actor: actor, At: at, LifecycleVersion: lifecycle,
+		PreviousWorkRevision: f.Pin.WorkRevision, PreviousWorkCommit: f.Pin.WorkCommit, PreviousWorkRef: f.Pin.WorkRef,
+		Pin: *next.CodingPin()}
 }

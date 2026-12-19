@@ -673,18 +673,13 @@ func SchemaDesign() Schema {
 			{
 				Name:       "projects",
 				PrimaryKey: primaryKey("id"),
-				Columns: []Column{
+				Columns: append([]Column{
 					column("id", "text", false),
 					column("tenant_id", "text", false),
 					column("name", "text", false),
 					column("version", "bigint", false),
 					column("created_at", "timestamptz", false),
-					column("coding_defaults_version", "bigint", false, "1"),
-					column("default_coding_pipeline_id", "text", true),
-					column("default_repository_resource_id", "text", true),
-					column("default_target_ref", "text", true),
-					column("default_agent_service_id", "text", true),
-				},
+				}, codingColumns["projects"]...),
 				ForeignKeys: []ForeignKey{
 					foreignKey("projects_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
 				},
@@ -913,7 +908,7 @@ func SchemaDesign() Schema {
 			{
 				Name:       "threads",
 				PrimaryKey: primaryKey("id"),
-				Columns: []Column{
+				Columns: append([]Column{
 					column("id", "text", false),
 					column("tenant_id", "text", false),
 					column("project_id", "text", false),
@@ -952,22 +947,7 @@ func SchemaDesign() Schema {
 					column("summary_ref", "text", true),
 					column("writer_execution_id", "text", true),
 					column("created_at", "timestamptz", false),
-					column("repository_binding_id", "text", true),
-					column("repository_binding_sha256", "bytea", true),
-					column("repository_binding_version", "bigint", true),
-					column("repository", "text", true),
-					column("target_ref", "text", true),
-					column("base_commit", "text", true),
-					column("work_ref_unborn", "boolean", true),
-					column("work_revision", "bigint", false, "0"),
-					column("work_commit", "text", true),
-					column("work_origin", "text", true),
-					column("work_actor_kind", "text", true),
-					column("work_actor_id", "text", true),
-					column("work_at", "timestamptz", true),
-					column("work_execution_id", "text", true),
-					column("work_action_name", "text", true),
-				},
+				}, codingColumns["threads"]...),
 				ForeignKeys: []ForeignKey{
 					foreignKey("threads_tenant", []string{"tenant_id"}, "tenants", []string{"id"}),
 					foreignKey("threads_project", []string{"tenant_id", "project_id"}, "projects", []string{"tenant_id", "id"}),

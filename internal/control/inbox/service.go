@@ -44,10 +44,7 @@ type QueryCommand struct {
 
 // Service is the read-only inbox query seam.
 type Service struct {
-	authorizer authorize.Authorizer
-	authority  authorize.AuthorityReader
-	principals identity.PrincipalReader
-	queries    QueryPort
+	config ServiceConfig
 }
 
 // NewService validates the inbox boundary dependencies.
@@ -55,12 +52,7 @@ func NewService(config ServiceConfig) (*Service, error) {
 	if config.Authorizer == nil || config.Authority == nil || config.Principals == nil || config.Queries == nil {
 		return nil, fault.New(fault.InternalFailure, "inbox service requires an authorizer, an authority reader, a principal reader and a query port")
 	}
-	return &Service{
-		authorizer: config.Authorizer,
-		authority:  config.Authority,
-		principals: config.Principals,
-		queries:    config.Queries,
-	}, nil
+	return &Service{config: config}, nil
 }
 
 // Query authorizes one scoped inbox read and returns the adapter's
@@ -92,7 +84,7 @@ func (service *Service) Query(ctx context.Context, command QueryCommand) (Page, 
 		return Page{}, fault.New(fault.Forbidden, "actor scope does not match command scope")
 	}
 	const operation authorize.OperationName = "thread.inbox"
-	decision, err := service.authorizer.Authorize(ctx, command.Actor, operation, command.Scope)
+	decision, err := service.config.Authorizer.Authorize(ctx, command.Actor, operation, command.Scope)
 	if err != nil {
 		return Page{}, err
 	}
@@ -113,14 +105,14 @@ func (service *Service) Query(ctx context.Context, command QueryCommand) (Page, 
 			PrincipalID: command.Actor.ID,
 		})
 	}
-	facts, err := service.authority.Read(ctx, reads)
+	facts, err := service.config.Authority.Read(ctx, reads)
 	if err != nil {
 		return Page{}, err
 	}
 	if err := authorize.Confirm(reads, facts); err != nil {
 		return Page{}, err
 	}
-	current, err := service.principals.ReadPrincipal(ctx, identity.PrincipalRequest{
+	current, err := service.config.Principals.ReadPrincipal(ctx, identity.PrincipalRequest{
 		Scope:       command.Scope,
 		PrincipalID: command.Actor.ID,
 	})
@@ -138,7 +130,7 @@ func (service *Service) Query(ctx context.Context, command QueryCommand) (Page, 
 	}
 	kinds := make([]Kind, len(command.Kinds))
 	copy(kinds, command.Kinds)
-	return service.queries.Query(ctx, Query{
+	return service.config.Queries.Query(ctx, Query{
 		Scope:     command.Scope,
 		Principal: current,
 		Kinds:     kinds,

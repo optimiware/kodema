@@ -2,7 +2,6 @@ package harness
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"reflect"
@@ -46,18 +45,18 @@ func codingSubject(exec api.ExecutionInspectResult, action api.ExecutionAction, 
 	if err != nil {
 		return Subject{}, err
 	}
-	expected := map[string]string{
-		"resource": w.RepositoryResourceID, "resource_id": w.RepositoryResourceID, "repository_resource_id": w.RepositoryResourceID,
-		"repository": w.Repository, "repo_path": w.Repository, "repo": w.Repository,
+	aliases := map[string]string{
+		"resource": w.RepositoryResourceID, "resource_id": w.RepositoryResourceID,
+		"repo_path": w.Repository, "repo": w.Repository, "branch": w.WorkRef,
 		"repository_binding_version": strconv.FormatUint(w.RepositoryBindingVersion, 10),
-		"target_ref":                 w.TargetRef, "base_commit": w.BaseCommit, "expected_base": w.ExpectedBase,
-		"work_ref": w.WorkRef, "branch": w.WorkRef, "work_revision": strconv.FormatUint(w.WorkRevision, 10),
-		"work_ref_unborn": strconv.FormatBool(w.WorkRefUnborn), "work_commit": w.WorkCommit,
-		"checkout_commit": w.CheckoutCommit, "base_ref": sha, "candidate": sha,
-		"plan_ref": w.PlanRef, "summary_ref": w.SummaryRef, "plan_revision": strconv.FormatUint(w.PlanRevision, 10), "instruction": w.Instruction,
+		"base_ref":                   sha, "candidate": sha,
 	}
 	for _, f := range fields {
-		if want, ok := expected[f.Name]; ok && (f.Kind != "string" || f.Value != want) {
+		want, ok := (*api.WorkOrderDocument)(w).Binding("thread." + f.Name)
+		if !ok {
+			want, ok = aliases[f.Name]
+		}
+		if ok && (f.Kind != "string" || f.Value != want) {
 			return Subject{}, fmt.Errorf("coding subject %s contradicts admission", f.Name)
 		}
 	}
@@ -176,9 +175,8 @@ func (a *Adapter) referenceText(ctx context.Context, ref string) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("required context %s unavailable: %w", key, err)
 	}
-	if obj.ProjectID != string(a.project) || obj.Key != key || obj.SizeBytes != int64(len(obj.Data)) ||
-		fmt.Sprintf("%s%x", api.KVKeyPrefix, sha256.Sum256(obj.Data)) != key || !utf8.Valid(obj.Data) {
-		return "", errors.New("invalid or mismatched required context")
+	if !utf8.Valid(obj.Data) {
+		return "", errors.New("required context is not UTF-8")
 	}
 	return boundedCodingText(RedactSecrets(string(obj.Data)), maxPromptBlobBytes), nil
 }

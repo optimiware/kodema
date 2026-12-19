@@ -35,10 +35,7 @@ type ReadConfig struct {
 // holds only immutable dependencies, so concurrent reads share no per-request
 // state and every read re-applies the current grant.
 type Reader struct {
-	authorizer authorize.Authorizer
-	authority  authorize.AuthorityReader
-	principals identity.PrincipalReader
-	port       ReadPort
+	config ReadConfig
 }
 
 // NewReader validates the composition and returns a reader.
@@ -53,12 +50,7 @@ func NewReader(config ReadConfig) (*Reader, error) {
 	case config.Port == nil:
 		return nil, fault.New(fault.InvalidInput, "event reader requires a read port")
 	}
-	return &Reader{
-		authorizer: config.Authorizer,
-		authority:  config.Authority,
-		principals: config.Principals,
-		port:       config.Port,
-	}, nil
+	return &Reader{config: config}, nil
 }
 
 // Read authorizes event.read, confirms the current principal and the registry's
@@ -71,15 +63,15 @@ func (reader *Reader) Read(ctx context.Context, command ReadCommand) (ReadPage, 
 	if err != nil {
 		return ReadPage{}, err
 	}
-	if err := authorizeGrant(ctx, reader.authorizer, command.Actor, operation, command.Scope); err != nil {
+	if err := authorizeGrant(ctx, reader.config.Authorizer, command.Actor, operation, command.Scope); err != nil {
 		return ReadPage{}, err
 	}
-	principal, err := confirmCurrentPrincipal(ctx, reader.principals, command.Actor, operation, command.Scope)
+	principal, err := confirmCurrentPrincipal(ctx, reader.config.Principals, command.Actor, operation, command.Scope)
 	if err != nil {
 		return ReadPage{}, err
 	}
-	reads := operationAuthorityReads(operation, command.Scope, principal.ID)
-	if err := confirmAuthority(ctx, reader.authority, reads); err != nil {
+	reads := operation.Reads(command.Scope, principal.ID)
+	if err := authorize.ConfirmCurrent(ctx, reader.config.Authority, reads); err != nil {
 		return ReadPage{}, err
 	}
 	if command.Query.Scope != (tenancy.Scope{}) && command.Query.Scope != command.Scope {
@@ -90,7 +82,7 @@ func (reader *Reader) Read(ctx context.Context, command ReadCommand) (ReadPage, 
 	if err := query.Validate(); err != nil {
 		return ReadPage{}, err
 	}
-	page, err := reader.port.Read(ctx, query)
+	page, err := reader.config.Port.Read(ctx, query)
 	if err != nil {
 		return ReadPage{}, err
 	}

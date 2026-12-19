@@ -12,16 +12,12 @@ import (
 )
 
 const (
-	MaxRevision = 1<<53 - 1
+	MaxRevision = api.MaxSafeRevision
 	Producer    = "producer"
 	Adoption    = "adoption"
-	workPrefix  = "refs/heads/work/"
 )
 
-type Actor struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-}
+type Actor = api.Actor
 
 // Pin is shared by thread and turn reads. Legacy repository, topic, plan and
 // summary columns survive upgrades but do not imply a binding or a candidate.
@@ -60,11 +56,7 @@ func (p Pin) CheckoutCommit() string {
 	return p.WorkCommit
 }
 
-var (
-	oid      = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
-	kv       = regexp.MustCompile(`^kv:sha256:[0-9a-f]{64}$`)
-	recovery = regexp.MustCompile(`^refs/heads/work/recovery\.[0-9a-f]{32}$`)
-)
+var oid = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func ValidOID(value string) bool {
 	return oid.MatchString(value) && strings.Trim(value, "0") != ""
@@ -87,37 +79,53 @@ func ValidResourceID(resource string) bool {
 }
 
 func ValidPlan(ref string, revision uint64) bool {
-	return revision <= MaxRevision && (ref == "" || kv.MatchString(ref))
+	return revision <= MaxRevision && (ref == "" || api.ValidKVKey(ref))
 }
 
-// ValidFor checks the complete bound shape, not the live binding, grants,
-// object type or ancestry. An unborn recovery ref may retain a publication.
+// CodingPin detaches the public projection from the relational binding.
+func (p Pin) CodingPin() *api.CodingPin {
+	if p.BaseCommit == "" {
+		return nil
+	}
+	rev := api.CodingRevision{
+		RepositoryBindingVersion: p.RepositoryBindingVersion, TargetRef: p.TargetRef,
+		BaseCommit: p.BaseCommit, WorkRevision: p.WorkRevision, CheckoutCommit: p.CheckoutCommit(),
+		WorkRefUnborn: p.WorkRefUnborn, WorkOrigin: p.WorkOrigin,
+		WorkExecutionID: p.WorkExecutionID, WorkActionName: p.WorkActionName,
+	}
+	rev.WorkActor, rev.WorkAt = p.WorkActor, p.WorkAt
+	return &api.CodingPin{
+		CodingRevision: *rev.Clone(), RepositoryResourceID: p.RepositoryResourceID, Repository: p.Repository,
+		WorkRef: p.WorkRef, WorkCommit: p.WorkCommit, SummaryRef: p.SummaryRef,
+		PlanRef: p.PlanRef, PlanRevision: p.PlanRevision,
+	}
+}
+
+// Plan selection can change while a question is outstanding. The work tuple,
+// including a rotation to an unborn ref at the same revision, cannot.
+func SameWork(a, b *api.CodingPin) bool {
+	if a == nil || b == nil || a.Validate() != nil || b.Validate() != nil {
+		return false
+	}
+	return a.RepositoryResourceID == b.RepositoryResourceID && a.RepositoryBindingVersion == b.RepositoryBindingVersion &&
+		a.Repository == b.Repository && a.TargetRef == b.TargetRef && a.BaseCommit == b.BaseCommit &&
+		a.WorkRef == b.WorkRef && a.WorkRefUnborn == b.WorkRefUnborn && a.WorkCommit == b.WorkCommit &&
+		a.WorkRevision == b.WorkRevision
+}
+
+// FromPin restores public facts only. Neither identity nor the private
+// binding fingerprint can come from an execution or a turn.
+func FromPin(w api.CodingPin) Pin {
+	return Pin{
+		RepositoryResourceID: w.RepositoryResourceID, RepositoryBindingVersion: w.RepositoryBindingVersion,
+		Repository: w.Repository, TargetRef: w.TargetRef, BaseCommit: w.BaseCommit,
+		WorkRef: w.WorkRef, WorkRefUnborn: w.WorkRefUnborn, WorkRevision: w.WorkRevision,
+		WorkCommit: w.WorkCommit, WorkOrigin: w.WorkOrigin, WorkAt: w.WorkAt,
+		WorkActor: w.WorkActor, WorkExecutionID: w.WorkExecutionID, WorkActionName: w.WorkActionName,
+		PlanRef: w.PlanRef, PlanRevision: w.PlanRevision, SummaryRef: w.SummaryRef,
+	}
+}
+
 func (p Pin) ValidFor(threadID string) bool {
-	if !id.Valid(threadID) || !ValidResourceID(p.RepositoryResourceID) ||
-		p.RepositoryBindingVersion == 0 || p.RepositoryBindingVersion > MaxRevision ||
-		!ValidRepository(p.Repository) || !ValidTarget(p.TargetRef) || !ValidOID(p.BaseCommit) ||
-		p.WorkRevision > MaxRevision || !ValidPlan(p.PlanRef, p.PlanRevision) {
-		return false
-	}
-	if !recovery.MatchString(p.WorkRef) &&
-		(p.WorkRef != workPrefix+threadID || len("work/"+threadID) > 128 || (p.WorkRevision > 0 && p.WorkRefUnborn)) {
-		return false
-	}
-	if p.WorkRevision == 0 {
-		return p.WorkRefUnborn && p.WorkCommit == "" && p.WorkOrigin == "" && p.WorkActor == nil &&
-			p.WorkAt == nil && p.WorkExecutionID == "" && p.WorkActionName == "" && p.SummaryRef == ""
-	}
-	if !ValidOID(p.WorkCommit) || len(p.WorkCommit) != len(p.BaseCommit) ||
-		p.WorkAt == nil || p.WorkAt.IsZero() || p.WorkActor == nil || !id.Valid(p.WorkActor.ID) {
-		return false
-	}
-	switch p.WorkOrigin {
-	case Adoption:
-		return p.WorkActor.Kind == "human" && p.WorkExecutionID == "" && p.WorkActionName == "" && p.SummaryRef == ""
-	case Producer:
-		_, err := id.ParseActionName(p.WorkActionName)
-		return err == nil && id.Valid(p.WorkExecutionID) && (p.SummaryRef == "" || kv.MatchString(p.SummaryRef)) &&
-			(p.WorkActor.Kind == "service" || (p.WorkActor.Kind == "execution" && p.WorkActor.ID == p.WorkExecutionID))
-	}
-	return false
+	return p.CodingPin().ValidFor(threadID)
 }

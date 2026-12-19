@@ -110,9 +110,9 @@ func restoreExit(data []byte, doc snapshotdoc.Admitted, exec id.ExecutionID) (*e
 			if !ok {
 				return nil, bad
 			}
-			a.Container = &engine.ContainerAction{Definition: cloneContainer(d.Container), WorkloadID: c.WorkloadID, WorkspaceID: c.WorkspaceID, Launch: c.Launch, Observation: engine.Observation(c.Observation)}
+			a.Container = &engine.ContainerAction{Definition: *d.Container, WorkloadID: c.WorkloadID, WorkspaceID: c.WorkspaceID, Launch: c.Launch, Observation: engine.Observation(c.Observation)}
 		case d.Request != nil && a.Request != nil:
-			a.Request.Definition = cloneRequest(d.Request)
+			a.Request.Definition = *d.Request
 		default:
 			return nil, bad
 		}

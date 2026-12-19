@@ -463,6 +463,7 @@ func TestManagerRefusesChangedServiceAuthorityAtCommit(t *testing.T) {
 	}{
 		{name: "disabled", state: "disabled", roles: `["engineer"]`, version: 5},
 		{name: "role narrowed", state: "enabled", roles: `["viewer"]`, version: 5},
+		{name: "same-version role replacement", state: "enabled", roles: `["viewer"]`, version: 4},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

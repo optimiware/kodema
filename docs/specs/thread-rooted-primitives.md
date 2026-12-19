@@ -1,14 +1,12 @@
 # Thread-rooted runs: core primitives
 
-Design addendum to the thread-rooted runs specification.
-
-> A thread is a shared context. A turn is a read-only contribution. An execution is a governed operation. A pipeline defines execution. An action is the smallest executable unit.
+Discuss adds a message. Explore asks an agent for a read-only contribution. Build explicitly admits a coding execution. These are user intents within one [thread lifecycle](06-shell-lifecycles.md#3-thread-model-and-transitions).
 
 ## Ownership
 
-- **Thread** holds the conversation and links related work. It can exist without a selected pipeline, an agent, or an execution.
+- **Thread** holds the conversation, selected work and history. It may own one repository binding and published revision. A thread can exist before either is selected.
 - **Turn** lets one agent inspect authorized context and contribute one response. It cannot modify project resources, start or restart an execution, or resolve a request.
-- **Execution** runs one admitted pipeline snapshot. It owns its inputs, initiating identity, action outcomes, and evidence. Standalone executions remain valid.
+- **Execution** runs one immutable pipeline snapshot. It owns its inputs, initiating identity, action outcomes, evidence and, for thread work, its [WorkOrder](03-admission.md#work-order). Standalone executions remain valid.
 - **Pipeline** defines an ordered sequence of actions. Editing the definition cannot change an admitted execution.
 - **Action** runs a container or requests an answer from an authorized human or service.
 
@@ -23,4 +21,4 @@ Design addendum to the thread-rooted runs specification.
 
 ## Acceptance scenario
 
-While implementation runs, ask two agents a question. Cancel one and let the other finish. After reconnecting, the CLI and desktop app show the same turn outcomes and the original execution. When implementation succeeds, verification can still consume `implement.candidate`, even after another successful chat turn.
+Alice publishes C1. Ask two agents about it, cancel one, and run a verifier. After a reviewer requests changes, Bob selects a different producer. Its checkout is C1 and its brief includes the matching feedback. After it publishes C2, C1's checks remain visible as history. Protected delivery requires a fresh decision on C2. See [AC22](11-verification.md#thread-continuity).

@@ -305,7 +305,7 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 			At: timeValue(row, "deadline"),
 		}
 		order := exec.snapshot.Snapshot.WorkOrder
-		coding := order != nil && order.Version == 2
+		coding := order.IsCoding()
 		if coding && subject.Fields()["operation"].Literal == "git.ref.update" {
 			reasons, err := executionstore.New(adapter.executor, adapter.scanner).ReviewStaleness(ctx, scope, exec.row)
 			if err != nil {

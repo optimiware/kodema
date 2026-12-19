@@ -3,14 +3,17 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -139,7 +142,6 @@ type threadRoomConfig struct {
 	Validity          event.CredentialValidity
 	Tasks             threadEntityReader
 	Executions        threadExecutionReader
-	Store             store.Executor
 	Scanner           store.Scanner
 	KV                kv.ObjectStore
 	Bus               thread.ThreadBus
@@ -161,7 +163,6 @@ type threadRoomHandler struct {
 	validity          event.CredentialValidity
 	tasks             threadEntityReader
 	executions        threadExecutionReader
-	store             store.Executor
 	scanner           store.Scanner
 	kv                kv.ObjectStore
 	bus               thread.ThreadBus
@@ -214,7 +215,6 @@ func newThreadRoomHandler(cfg threadRoomConfig) (*threadRoomHandler, error) {
 		validity:          cfg.Validity,
 		tasks:             cfg.Tasks,
 		executions:        cfg.Executions,
-		store:             cfg.Store,
 		scanner:           cfg.Scanner,
 		kv:                cfg.KV,
 		bus:               cfg.Bus,
@@ -696,71 +696,49 @@ func (handler *threadRoomHandler) loadSettledFrames(ctx context.Context, room th
 	var ordered []api.ThreadFrame
 	var latestArchivedVersion uint64
 
-	// 1. Primary path: load immutable NDJSON archive object(s) from KV in stage order.
-	if len(stages) > 0 && handler.kv != nil {
-		for _, stage := range stages {
-			if stage.version > latestArchivedVersion {
-				latestArchivedVersion = stage.version
+	// Old archive stages can restart sequence numbering. Order within
+	// each stage, retaining distinct IDs at the same sequence number.
+	appendStage := func(frames []api.ThreadFrame) {
+		start := len(ordered)
+		for _, frame := range frames {
+			key := frameDedupKey{frame.Seq, frame.ID}
+			if _, ok := seen[key]; !ok {
+				seen[key] = struct{}{}
+				ordered = append(ordered, frame)
 			}
-			var stageFrames []api.ThreadFrame
+		}
+		slices.SortFunc(ordered[start:], func(a, b api.ThreadFrame) int {
+			return cmp.Or(cmp.Compare(a.Seq, b.Seq), strings.Compare(a.ID, b.ID))
+		})
+	}
+	if handler.kv != nil {
+		for _, stage := range stages {
+			latestArchivedVersion = stage.version
+			var frames []api.ThreadFrame
 			for _, key := range stage.keys {
 				obj, err := handler.kv.Get(ctx, room.Scope, key)
-				if err != nil {
-					continue
-				}
-				parsed := decodeArchiveNDJSON(obj.Data)
-				for _, frame := range parsed {
-					if err := frame.Validate(); err != nil {
-						continue
-					}
-					dk := frameDedupKey{seq: frame.Seq, id: frame.ID}
-					if _, dup := seen[dk]; dup {
-						continue
-					}
-					seen[dk] = struct{}{}
-					stageFrames = append(stageFrames, frame)
+				if err == nil {
+					frames = append(frames, decodeArchiveNDJSON(obj.Data)...)
 				}
 			}
-			sort.Slice(stageFrames, func(i, j int) bool {
-				if stageFrames[i].Seq != stageFrames[j].Seq {
-					return stageFrames[i].Seq < stageFrames[j].Seq
-				}
-				return stageFrames[i].ID < stageFrames[j].ID
-			})
-			ordered = append(ordered, stageFrames...)
+			appendStage(frames)
 		}
 	}
-
-	// 2. Fallback / in-flight multi-stage merge: when the current lifecycle
-	// version has not finished archiving to KV yet (including Stage 2+ while
-	// Stage 1 is already archived), merge any unpurged durable frames still in
-	// the ThreadBus after the archived stage frames.
+	// Current settlements retain the durable room instead of copying it to KV.
 	if len(ordered) == 0 || latestArchivedVersion < taskView.LifecycleVersion {
-		if busFrames, err := handler.bus.ReadFrames(ctx, room, 0, 0); err == nil && len(busFrames) > 0 {
-			var pending []api.ThreadFrame
-			for _, frame := range busFrames {
-				apiFrame := frame.ToAPI()
-				dk := frameDedupKey{seq: apiFrame.Seq, id: apiFrame.ID}
-				if _, dup := seen[dk]; dup {
-					continue
-				}
-				seen[dk] = struct{}{}
-				pending = append(pending, apiFrame)
+		if frames, err := handler.bus.ReadFrames(ctx, room, 0, 0); err == nil {
+			pending := make([]api.ThreadFrame, 0, len(frames))
+			for _, frame := range frames {
+				pending = append(pending, frame.ToAPI())
 			}
-			sort.Slice(pending, func(i, j int) bool {
-				if pending[i].Seq != pending[j].Seq {
-					return pending[i].Seq < pending[j].Seq
-				}
-				return pending[i].ID < pending[j].ID
-			})
-			ordered = append(ordered, pending...)
+			appendStage(pending)
 		}
 	}
 	if len(ordered) > 0 {
 		return ordered, archiveRef
 	}
 
-	// 3. Final fallback: synthesize durable frames from committed task messages.
+	// No retained frames: synthesize durable frames from committed task messages.
 	if len(taskView.Messages) == 0 {
 		return nil, archiveRef
 	}
@@ -793,88 +771,42 @@ type verifiedArchiveStage struct {
 }
 
 func (handler *threadRoomHandler) collectVerifiedArchiveStages(ctx context.Context, scope tenancy.Scope, taskView thread.Thread) ([]verifiedArchiveStage, string) {
-	const directReadStageLimit = 64
-
-	byVersion := make(map[uint64][]kv.Key)
-	addStage := func(version uint64, keys []kv.Key) {
-		if len(keys) == 0 {
-			return
-		}
-		merged := append(byVersion[version], keys...)
-		byVersion[version] = dedupeKVKeys(merged)
-	}
-
-	// 1. Primary path: archive refs stored directly on the task row (migration 0011+).
+	byVersion := make(map[uint64][]string)
 	for _, stage := range taskView.ThreadArchiveRefs {
-		if stage.LifecycleVersion > taskView.LifecycleVersion && taskView.LifecycleVersion > 0 {
-			continue
+		if stage.LifecycleVersion <= taskView.LifecycleVersion || taskView.LifecycleVersion == 0 {
+			byVersion[stage.LifecycleVersion] = append(byVersion[stage.LifecycleVersion], stage.Refs...)
 		}
-		addStage(stage.LifecycleVersion, dedupeKVKeys(thread.ExtractArchiveKeys(stage.Refs)))
 	}
-
-	// 2. Legacy read fallback: verified system-authored archive rows written to
-	// thread_messages prior to migration 0011.
-	if handler.store != nil {
-		if taskView.LifecycleVersion > directReadStageLimit && handler.scanner != nil {
-			for _, stage := range handler.scanVerifiedArchiveStages(ctx, scope, taskView) {
-				addStage(stage.version, stage.keys)
-			}
-		} else {
-			start := uint64(1)
-			if taskView.LifecycleVersion == 0 {
-				start = 0
-			}
-			for v := start; v <= taskView.LifecycleVersion; v++ {
-				if len(byVersion[v]) > 0 {
-					continue
-				}
-				msgID := threadArchiveMessageID(scope, taskView.ID, v)
-				row, err := handler.store.Read(ctx, scope, "thread_messages", msgID)
-				if err != nil {
-					continue
-				}
-				author, _ := row.Values["author_id"].(string)
-				rowThreadID, _ := row.Values["thread_id"].(string)
-				if author != thread.SystemAuthor || rowThreadID != string(taskView.ID) {
-					continue
-				}
-				addStage(v, dedupeKVKeys(thread.ExtractArchiveKeys(decodeRowRefs(row))))
-			}
+	// Only verified historical system rows can supplement the recorded refs.
+	// Never probe every possible lifecycle version or trust display messages.
+	if handler.scanner != nil {
+		handler.readArchiveRefs(ctx, scope, taskView, byVersion)
+	}
+	var stages []verifiedArchiveStage
+	var latest string
+	for _, version := range slices.Sorted(maps.Keys(byVersion)) {
+		keys := thread.ExtractArchiveKeys(byVersion[version])
+		if len(keys) > 0 {
+			stages = append(stages, verifiedArchiveStage{version, keys})
+			latest, _ = thread.ArchiveRef(keys[0])
 		}
-	} else if len(byVersion) == 0 {
-		// Minimal unit-test fallback when no store is wired: only trust system-authored messages.
-		keys, archiveRef := collectSystemTaskArchiveKeys(taskView.Messages)
-		if len(keys) == 0 {
-			return nil, ""
-		}
-		return []verifiedArchiveStage{{version: taskView.LifecycleVersion, keys: keys}}, archiveRef
 	}
-
-	if len(byVersion) == 0 {
-		return nil, ""
-	}
-	versions := make([]uint64, 0, len(byVersion))
-	for v := range byVersion {
-		versions = append(versions, v)
-	}
-	sort.Slice(versions, func(i, j int) bool { return versions[i] < versions[j] })
-	stages := make([]verifiedArchiveStage, 0, len(versions))
-	for _, v := range versions {
-		stages = append(stages, verifiedArchiveStage{version: v, keys: byVersion[v]})
-	}
-	return stages, latestArchiveStageRef(stages)
+	return stages, latest
 }
 
-func (handler *threadRoomHandler) scanVerifiedArchiveStages(ctx context.Context, scope tenancy.Scope, taskView thread.Thread) []verifiedArchiveStage {
+// Pre-0011 archive IDs used this exact domain separator and scope encoding.
+func threadArchiveMessageIDPrefix(scope tenancy.Scope, threadID id.ThreadID) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("task-message:thread-archive:%s\x00%s\x00%s", scope.TenantID, scope.ProjectID, threadID)))
+	return "tmsg-thread-archive-" + hex.EncodeToString(sum[:12]) + "-v"
+}
+
+func (handler *threadRoomHandler) readArchiveRefs(ctx context.Context, scope tenancy.Scope, taskView thread.Thread, byVersion map[uint64][]string) {
 	prefix := threadArchiveMessageIDPrefix(scope, taskView.ID)
-	var (
-		stages []verifiedArchiveStage
-		cursor string
-	)
+	var cursor string
 	for {
 		page, err := handler.scanner.Query(ctx, scope, store.ScanQuery{
 			Table:   "thread_messages",
-			Equals:  map[string]any{"thread_id": string(taskView.ID)},
+			Equals:  map[string]any{"thread_id": string(taskView.ID), "author_id": thread.SystemAuthor},
 			OrderBy: []store.Order{{Column: "at"}, {Column: "id"}},
 			Limit:   store.MaxQueryLimit,
 			After:   cursor,
@@ -894,50 +826,16 @@ func (handler *threadRoomHandler) scanVerifiedArchiveStages(ctx context.Context,
 				continue
 			}
 			v, parseErr := strconv.ParseUint(suffix, 10, 64)
-			if parseErr != nil || strconv.FormatUint(v, 10) != suffix || v > taskView.LifecycleVersion {
+			if parseErr != nil || strconv.FormatUint(v, 10) != suffix || v > taskView.LifecycleVersion || v == 0 && taskView.LifecycleVersion != 0 {
 				continue
 			}
-			keys := dedupeKVKeys(thread.ExtractArchiveKeys(decodeRowRefs(row)))
-			if len(keys) > 0 {
-				stages = append(stages, verifiedArchiveStage{version: v, keys: keys})
-			}
+			byVersion[v] = append(byVersion[v], decodeRowRefs(row)...)
 		}
 		if !page.HasMore || page.Next == "" {
 			break
 		}
 		cursor = page.Next
 	}
-	sort.Slice(stages, func(i, j int) bool {
-		return stages[i].version < stages[j].version
-	})
-	return stages
-}
-
-func latestArchiveStageRef(stages []verifiedArchiveStage) string {
-	for i := len(stages) - 1; i >= 0; i-- {
-		if len(stages[i].keys) > 0 {
-			if formatted, err := thread.ArchiveRef(stages[i].keys[0]); err == nil {
-				return formatted
-			}
-		}
-	}
-	return ""
-}
-
-func dedupeKVKeys(keys []kv.Key) []kv.Key {
-	if len(keys) <= 1 {
-		return keys
-	}
-	seen := make(map[kv.Key]struct{}, len(keys))
-	out := make([]kv.Key, 0, len(keys))
-	for _, key := range keys {
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, key)
-	}
-	return out
 }
 
 func decodeRowRefs(row store.Row) []string {
@@ -1387,35 +1285,6 @@ func writeThreadJSON(writer http.ResponseWriter, payload any) {
 	_, _ = writer.Write(encoded)
 }
 
-func collectSystemTaskArchiveKeys(messages []thread.Message) ([]kv.Key, string) {
-	var (
-		keys       []kv.Key
-		seen       map[kv.Key]struct{}
-		archiveRef string
-	)
-	for _, msg := range messages {
-		if msg.Author != thread.SystemAuthor {
-			continue
-		}
-		for _, key := range thread.ExtractArchiveKeys(msg.References) {
-			if seen == nil {
-				seen = make(map[kv.Key]struct{})
-			}
-			if _, exists := seen[key]; exists {
-				continue
-			}
-			seen[key] = struct{}{}
-			keys = append(keys, key)
-			if archiveRef == "" {
-				if formatted, err := thread.ArchiveRef(key); err == nil {
-					archiveRef = formatted
-				}
-			}
-		}
-	}
-	return keys, archiveRef
-}
-
 func firstArchiveRef(refs []string) string {
 	for _, ref := range refs {
 		if _, err := thread.ParseArchiveRef(ref); err == nil {
@@ -1438,7 +1307,7 @@ func decodeArchiveNDJSON(data []byte) []api.ThreadFrame {
 			continue
 		}
 		var frame api.ThreadFrame
-		if err := json.Unmarshal(line, &frame); err != nil {
+		if err := json.Unmarshal(line, &frame); err != nil || frame.Validate() != nil {
 			continue
 		}
 		frames = append(frames, frame)

@@ -5,7 +5,6 @@ import (
 
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/resource"
-	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/fault"
 )
@@ -127,7 +126,7 @@ func (a *Adapter) DeleteBinding(ctx context.Context, unit resource.BindingDelete
 	// unit's binding_version guard reports it.
 	bindingRow, err := a.executor.Read(ctx, unit.Owner, bindingsTable, string(unit.BindingID))
 	if err == nil {
-		binding, decodeErr := decodeBinding(bindingRow)
+		binding, decodeErr := bindingRow.DecodeBinding()
 		if decodeErr != nil {
 			return resource.BindingDeleteResult{}, decodeErr
 		}
@@ -174,7 +173,7 @@ func (a *Adapter) ReadBinding(ctx context.Context, request resource.BindingReadR
 	if err != nil {
 		return resource.Binding{}, err
 	}
-	binding, err := decodeBinding(row)
+	binding, err := row.DecodeBinding()
 	if err != nil {
 		return resource.Binding{}, err
 	}
@@ -211,7 +210,7 @@ func (a *Adapter) QueryBindings(ctx context.Context, query resource.BindingQuery
 	}
 	bindings := make([]resource.Binding, 0, len(page.Rows))
 	for _, row := range page.Rows {
-		binding, err := decodeBinding(row)
+		binding, err := row.DecodeBinding()
 		if err != nil {
 			return resource.BindingPage{}, err
 		}
@@ -250,94 +249,4 @@ func bindingValues(binding resource.Binding) (map[string]any, error) {
 		"reportable_events": reportable,
 		"metadata":          metadata,
 	}, nil
-}
-
-// decodeBinding rebuilds one binding value from its committed row.
-func decodeBinding(row store.Row) (resource.Binding, error) {
-	scope, err := decodeScope(row)
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	identity, err := rowString(row, "id")
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	resourceID, err := rowString(row, "resource_id")
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	serviceID, err := rowString(row, "service_id")
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	origins, err := decodeStringList(row, "origins")
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	operations, err := decodeOperations(row)
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	reportable, err := decodeStringList(row, "reportable_events")
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	metadata, err := decodeMetadata(row)
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	version, err := rowUint(row, "version")
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	return resource.Binding{
-		ID:               resource.BindingID(identity),
-		ResourceID:       resource.ResourceID(resourceID),
-		Scope:            scope,
-		EnforcingService: service.ServiceID(serviceID),
-		TrustedOrigins:   origins,
-		Operations:       operations,
-		ReportableEvents: reportable,
-		Version:          version,
-		Metadata:         metadata,
-	}, nil
-}
-
-// decodeStringList decodes one JSON string-array column.
-func decodeStringList(row store.Row, name string) ([]string, error) {
-	data, err := rowBytes(row, name)
-	if err != nil {
-		return nil, err
-	}
-	var values []string
-	if err := decodeJSON(data, &values); err != nil {
-		return nil, err
-	}
-	return values, nil
-}
-
-// decodeOperations decodes the declared resource-operation column.
-func decodeOperations(row store.Row) ([]resource.Operation, error) {
-	names, err := decodeStringList(row, "operations")
-	if err != nil {
-		return nil, err
-	}
-	operations := make([]resource.Operation, 0, len(names))
-	for _, name := range names {
-		operations = append(operations, resource.Operation(name))
-	}
-	return operations, nil
-}
-
-// decodeMetadata decodes the bounded metadata object column.
-func decodeMetadata(row store.Row) (map[string]string, error) {
-	data, err := rowBytes(row, "metadata")
-	if err != nil {
-		return nil, err
-	}
-	var metadata map[string]string
-	if err := decodeJSON(data, &metadata); err != nil {
-		return nil, err
-	}
-	return metadata, nil
 }

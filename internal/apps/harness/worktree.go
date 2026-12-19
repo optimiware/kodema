@@ -370,42 +370,6 @@ func (m *GitWorktreeManager) Remove(ctx context.Context, repository, threadID st
 	return os.RemoveAll(worktreePath)
 }
 
-// ResolveRef refreshes the local bare mirror for repository and resolves ref
-// to an exact commit SHA without creating a writable worktree.
-func (m *GitWorktreeManager) ResolveRef(ctx context.Context, repository, ref string) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if !servicekit.ValidRepository(repository) {
-		return "", fmt.Errorf("repository %q is invalid", repository)
-	}
-	if strings.TrimSpace(ref) == "" {
-		ref = DefaultBaseRef
-	}
-	if !ValidGitRef(ref) {
-		return "", fmt.Errorf("git ref %q is invalid", ref)
-	}
-	repoSlug := safeRepoSlug(repository)
-	mirrorPath := filepath.Join(m.reposDir, repoSlug+".git")
-	if !isContainedPath(m.reposDir, mirrorPath) {
-		return "", fmt.Errorf("derived mirror path escapes state directory")
-	}
-	remoteURL := m.repositoryURL(repository)
-	env, remoteArgs, err := m.remoteEnvironment(remoteURL)
-	if err != nil {
-		return "", err
-	}
-
-	mu := m.mirrorLock(repoSlug)
-	mu.Lock()
-	defer mu.Unlock()
-
-	if err := m.ensureMirror(ctx, mirrorPath, remoteURL, env, remoteArgs); err != nil {
-		return "", err
-	}
-	return m.resolveMirrorRef(ctx, mirrorPath, ref)
-}
-
 // PrepareReadOnly materializes an ephemeral, detached read-only worktree
 // pinned to commitSHA, strictly isolated from any concurrent writer worktree.
 // Callers must invoke the returned ReadOnlyCheckout.Cleanup when the turn ends.

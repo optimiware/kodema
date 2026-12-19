@@ -80,7 +80,7 @@ func TestTurnViewCodingPins(t *testing.T) {
 	check("reset", false, 0)
 }
 
-func TestTurnClaimStrictLegacyPatchRESTAndMCP(t *testing.T) {
+func TestTurnClaimCannotChangeCheckoutRESTAndMCP(t *testing.T) {
 	rest := func(raw []byte) (any, error) {
 		return api.DecodeRESTRequest("turn.claim", raw, map[string]string{"turn": "t"})
 	}
@@ -94,6 +94,8 @@ func TestTurnClaimStrictLegacyPatchRESTAndMCP(t *testing.T) {
 	for name, decode := range map[string]func([]byte) (any, error){"REST": rest, "MCP": mcp} {
 		t.Run(name, func(t *testing.T) {
 			for _, raw := range []string{
+				`{"turn_id":"t","pinned_context":{}}`,
+				`{"turn_id":"t","pinned_context":{"work_commit":"legacy-sha","plan_revision":0}}`,
 				`{"turn_id":"t","pinned_context":null}`,
 				`{"turn_id":"t","pinned_context":{},"PINNED_CONTEXT":null}`,
 				`{"turn_id":"t","pinned_context":{"repository":"ok","Repository":"wrong"}}`,
@@ -105,10 +107,9 @@ func TestTurnClaimStrictLegacyPatchRESTAndMCP(t *testing.T) {
 					t.Errorf("accepted %s", raw)
 				}
 			}
-			for _, raw := range []string{`{"turn_id":"t"}`, `{"turn_id":"t","pinned_context":{}}`,
-				`{"turn_id":"t","pinned_context":{"work_commit":"legacy-sha","plan_revision":0}}`} {
+			for _, raw := range []string{`{"turn_id":"t"}`, `{"turn_id":"t","claim_nonce":"12345678901234567890123456789012"}`} {
 				if _, err := decode([]byte(raw)); err != nil {
-					t.Errorf("refused legacy request %s: %v", raw, err)
+					t.Errorf("refused claim %s: %v", raw, err)
 				}
 			}
 		})

@@ -180,7 +180,7 @@ func questionMessage(question *Question) *Message {
 		Author:     question.AskedBy,
 		At:         question.At,
 		Body:       question.Body,
-		References: cloneStrings(question.References),
+		References: slices.Clone(question.References),
 	}
 }
 

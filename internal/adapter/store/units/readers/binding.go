@@ -2,23 +2,17 @@ package readers
 
 import (
 	"context"
+	"iter"
 
+	"github.com/optimiware/kodema/internal/control/coding/selection"
 	"github.com/optimiware/kodema/internal/control/resource"
-	"github.com/optimiware/kodema/internal/control/service"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/verify"
 	"github.com/optimiware/kodema/internal/fault"
-	"github.com/optimiware/kodema/internal/id"
 )
 
-// BindingReader is the store-neutral verify.BindingReader.
-//
-// The PostgreSQL adapter keeps its own binding reader; this adapter answers the
-// same query over store.Scanner so the memory store serves it too. It reads the
-// current binding of one calling service on one resource inside the caller's
-// project scope. The binding is current evidence for one verification, never
-// durable permission.
+// BindingReader reads current verification evidence, never durable permission.
 type BindingReader struct {
 	scanner store.Scanner
 }
@@ -36,6 +30,11 @@ var _ verify.BindingReader = (*BindingReader)(nil)
 // ReadBinding returns the current binding that authorizes one calling service
 // on one resource.
 func (reader *BindingReader) ReadBinding(ctx context.Context, query verify.BindingQuery) (resource.Binding, error) {
+	return ReadBinding(ctx, reader.scanner, query)
+}
+
+// ReadBinding uses the unique project, resource and enforcing service tuple.
+func ReadBinding(ctx context.Context, scanner store.Scanner, query verify.BindingQuery) (resource.Binding, error) {
 	if err := ctx.Err(); err != nil {
 		return resource.Binding{}, err
 	}
@@ -45,7 +44,7 @@ func (reader *BindingReader) ReadBinding(ctx context.Context, query verify.Bindi
 	if query.Scope.TenantScoped() {
 		return resource.Binding{}, fault.New(fault.InvalidInput, "a binding read requires a project scope")
 	}
-	page, err := reader.scanner.Query(ctx, query.Scope, store.ScanQuery{
+	page, err := scanner.Query(ctx, query.Scope, store.ScanQuery{
 		Table: "resource_bindings",
 		Equals: map[string]any{
 			"resource_id": string(query.ResourceID),
@@ -59,87 +58,54 @@ func (reader *BindingReader) ReadBinding(ctx context.Context, query verify.Bindi
 	if len(page.Rows) == 0 {
 		return resource.Binding{}, fault.New(fault.NotFound, "no binding for the requested resource and service")
 	}
-	binding, err := bindingFromRow(page.Rows[0])
+	binding, err := page.Rows[0].DecodeBinding()
 	if err != nil {
 		return resource.Binding{}, err
 	}
 	if binding.Scope != query.Scope || binding.ResourceID != query.ResourceID || binding.EnforcingService != query.ServiceID {
 		return resource.Binding{}, fault.New(fault.InternalFailure, "stored binding does not match its lookup identity")
 	}
+	if err := binding.Validate(); err != nil {
+		return resource.Binding{}, fault.Wrap(fault.InternalFailure, "durable binding row is not usable evidence", err)
+	}
 	return binding, nil
 }
 
-// bindingFromRow rebuilds one binding value from its committed row.
-func bindingFromRow(row store.Row) (resource.Binding, error) {
-	identity, err := rowString(row, "id")
-	if err != nil {
-		return resource.Binding{}, err
+// Bindings preserves row order and the raw evidence needed for a selection
+// guard. Exact lookups can stop early; ambiguity checks consume every page.
+func Bindings(ctx context.Context, scanner store.Scanner, scope tenancy.Scope, resourceID string) iter.Seq2[selection.Binding, error] {
+	return func(yield func(selection.Binding, error) bool) {
+		query := store.ScanQuery{Table: "resource_bindings", OrderBy: []store.Order{{Column: "id"}}, Limit: store.MaxQueryLimit}
+		if resourceID != "" {
+			query.Equals = map[string]any{"resource_id": resourceID}
+		}
+		for {
+			page, err := scanner.Query(ctx, scope, query)
+			if err != nil {
+				yield(selection.Binding{}, err)
+				return
+			}
+			for _, row := range page.Rows {
+				b, err := row.DecodeBinding()
+				if err != nil {
+					yield(selection.Binding{}, err)
+					return
+				}
+				if b.Scope != scope || resourceID != "" && string(b.ResourceID) != resourceID {
+					continue
+				}
+				if !yield(selection.Binding{Binding: b, Row: row}, nil) {
+					return
+				}
+			}
+			if !page.HasMore {
+				return
+			}
+			if page.Next == "" || page.Next == query.After {
+				yield(selection.Binding{}, fault.New(fault.InternalFailure, "missing binding page cursor"))
+				return
+			}
+			query.After = page.Next
+		}
 	}
-	tenant, err := rowString(row, "tenant_id")
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	project, err := rowString(row, "project_id")
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	resourceID, err := rowString(row, "resource_id")
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	serviceID, err := rowString(row, "service_id")
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	originsData, err := rowBytes(row, "origins")
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	origins, err := decodeStringList(originsData)
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	operationsData, err := rowBytes(row, "operations")
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	operationNames, err := decodeStringList(operationsData)
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	operations := make([]resource.Operation, 0, len(operationNames))
-	for _, name := range operationNames {
-		operations = append(operations, resource.Operation(name))
-	}
-	reportableData, err := rowBytes(row, "reportable_events")
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	reportable, err := decodeStringList(reportableData)
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	metadataData, err := rowBytes(row, "metadata")
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	var metadata map[string]string
-	if err := decodeJSON(metadataData, &metadata); err != nil {
-		return resource.Binding{}, err
-	}
-	version, err := rowUint(row, "version")
-	if err != nil {
-		return resource.Binding{}, err
-	}
-	return resource.Binding{
-		ID:               resource.BindingID(identity),
-		ResourceID:       resource.ResourceID(resourceID),
-		Scope:            tenancy.Scope{TenantID: id.TenantID(tenant), ProjectID: id.ProjectID(project)},
-		EnforcingService: service.ServiceID(serviceID),
-		TrustedOrigins:   origins,
-		Operations:       operations,
-		ReportableEvents: reportable,
-		Version:          version,
-		Metadata:         metadata,
-	}, nil
 }

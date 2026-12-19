@@ -120,18 +120,7 @@ type ManagerConfig struct {
 // authentication. It holds no cached authority and no mutable state, so
 // concurrent calls re-read current state independently.
 type Manager struct {
-	keys          TenantKeyReader
-	resolver      DerivationKeyResolver
-	credentials   CredentialReader
-	principals    identity.PrincipalReader
-	services      service.ServiceReader
-	mutations     MutationPort
-	receipts      ReceiptLookup
-	deliverer     Deliverer
-	invalidations InvalidationPort
-	clock         Clock
-	random        io.Reader
-	bounds        Bounds
+	config ManagerConfig
 }
 
 // NewManager builds a manager with every dependency present and a usable bound
@@ -180,20 +169,8 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 	if bounds.ServiceMaxTTL > 0 && bounds.ServiceMaxTTL < bounds.MinTTL {
 		return nil, fault.New(fault.InvalidInput, "credential bounds service maximum ttl is below the minimum")
 	}
-	return &Manager{
-		keys:          config.Keys,
-		resolver:      config.Resolver,
-		credentials:   config.Credentials,
-		principals:    config.Principals,
-		services:      config.Services,
-		mutations:     config.Mutations,
-		receipts:      config.Receipts,
-		deliverer:     config.Deliverer,
-		invalidations: config.Invalidations,
-		clock:         config.Clock,
-		random:        config.Random,
-		bounds:        bounds,
-	}, nil
+	config.Bounds = bounds
+	return &Manager{config: config}, nil
 }
 
 // IssueRequest is one credential issue or rotation input.
@@ -380,14 +357,14 @@ func (manager *Manager) EnsureExecution(ctx context.Context, request IssueReques
 	if request.ExecutionID == "" || request.ServiceID != "" {
 		return EnsureResult{}, fault.New(fault.InvalidInput, "execution activation requires exactly one execution target")
 	}
-	now := manager.clock.Now()
+	now := manager.config.Clock.Now()
 	if now.IsZero() {
 		return EnsureResult{}, fault.New(fault.InvalidInput, "credential clock returned zero time")
 	}
 	if _, err := manager.expiry(now, request); err != nil {
 		return EnsureResult{}, err
 	}
-	current, err := identity.Current(ctx, manager.principals, identity.PrincipalRequest{
+	current, err := identity.Current(ctx, manager.config.Principals, identity.PrincipalRequest{
 		Scope:       request.Scope,
 		PrincipalID: request.PrincipalID,
 	})
@@ -425,7 +402,7 @@ func (manager *Manager) Revoke(ctx context.Context, request RevokeRequest) (Revo
 	if err := request.Validate(); err != nil {
 		return RevokeResult{}, err
 	}
-	now := manager.clock.Now()
+	now := manager.config.Clock.Now()
 	if now.IsZero() {
 		return RevokeResult{}, fault.New(fault.InvalidInput, "credential clock returned zero time")
 	}
@@ -465,7 +442,7 @@ func (manager *Manager) Revoke(ctx context.Context, request RevokeRequest) (Revo
 		Events:          append([]event.Envelope(nil), request.Events...),
 		Authority:       append([]authorize.AuthorityRead(nil), request.Authority...),
 	}
-	result, err := manager.mutations.Mutate(ctx, unit)
+	result, err := manager.config.Mutations.Mutate(ctx, unit)
 	if err != nil {
 		return RevokeResult{}, publicFault("credential mutation failed", err, fault.DependencyUnavailable)
 	}
@@ -481,7 +458,7 @@ func (manager *Manager) Revoke(ctx context.Context, request RevokeRequest) (Revo
 		return RevokeResult{Mutation: result, Invalidation: invalidation}, err
 	}
 	revoked := RevokeResult{Mutation: result, Invalidation: invalidation}
-	if err := manager.invalidations.Invalidate(ctx, invalidation); err != nil {
+	if err := manager.config.Invalidations.Invalidate(ctx, invalidation); err != nil {
 		return revoked, publicFault("credential invalidation failed", err, fault.UncertainExternalEffect)
 	}
 	revoked.Invalidated = true
@@ -512,7 +489,7 @@ func (manager *Manager) Authenticate(ctx context.Context, request AuthenticateRe
 	if err := credentialRequest.Validate(); err != nil {
 		return Authenticated{}, err
 	}
-	fact, err := manager.credentials.ReadCredential(ctx, credentialRequest)
+	fact, err := manager.config.Credentials.ReadCredential(ctx, credentialRequest)
 	if err != nil {
 		return Authenticated{}, authReadFault("credential state is unavailable", err)
 	}
@@ -578,7 +555,7 @@ func (manager *Manager) Authenticate(ctx context.Context, request AuthenticateRe
 			ExecutionID: current.ExecutionID,
 		}, nil
 	}
-	currentService, err := manager.services.ReadService(ctx, service.ServiceReadRequest{
+	currentService, err := manager.config.Services.ReadService(ctx, service.ServiceReadRequest{
 		Scope:     request.Scope,
 		ServiceID: request.ServiceID,
 	})
@@ -629,7 +606,7 @@ func (manager *Manager) confirmVersion(ctx context.Context, req CredentialReques
 	if verified.Version == version {
 		return nil
 	}
-	current, err := manager.credentials.ReadCredential(ctx, req)
+	current, err := manager.config.Credentials.ReadCredential(ctx, req)
 	if err != nil {
 		return authReadFault("credential state is unavailable", err)
 	}
@@ -645,7 +622,7 @@ func (manager *Manager) mutate(ctx context.Context, request IssueRequest, kind M
 	if err := request.Validate(); err != nil {
 		return IssueResult{}, err
 	}
-	now := manager.clock.Now()
+	now := manager.config.Clock.Now()
 	if now.IsZero() {
 		return IssueResult{}, fault.New(fault.InvalidInput, "credential clock returned zero time")
 	}
@@ -716,7 +693,7 @@ func (manager *Manager) mutate(ctx context.Context, request IssueRequest, kind M
 		}
 		unit.PostCommit = []event.PostCommitEffect{{Kind: postCommit, Target: string(request.ExecutionID)}}
 	}
-	result, err := manager.mutations.Mutate(ctx, unit)
+	result, err := manager.config.Mutations.Mutate(ctx, unit)
 	if err != nil {
 		return IssueResult{}, publicFault("credential mutation failed", err, fault.DependencyUnavailable)
 	}
@@ -753,7 +730,7 @@ func (manager *Manager) mutate(ctx context.Context, request IssueRequest, kind M
 		return issueResult, err
 	}
 	issueResult.Delivery = delivery
-	if err := manager.deliverer.Deliver(ctx, *delivery); err != nil {
+	if err := manager.config.Deliverer.Deliver(ctx, *delivery); err != nil {
 		return issueResult, publicFault("credential delivery failed", err, fault.UncertainExternalEffect)
 	}
 	issueResult.Delivered = true
@@ -762,17 +739,17 @@ func (manager *Manager) mutate(ctx context.Context, request IssueRequest, kind M
 
 func (manager *Manager) expiry(now time.Time, request IssueRequest) (time.Time, error) {
 	if request.ServiceID != "" {
-		maxTTL := manager.bounds.EffectiveServiceMaxTTL()
-		if !manager.bounds.ValidServiceTTL(request.TTL) {
+		maxTTL := manager.config.Bounds.EffectiveServiceMaxTTL()
+		if !manager.config.Bounds.ValidServiceTTL(request.TTL) {
 			return time.Time{}, fault.New(fault.InvalidInput, fmt.Sprintf(
 				"service credential ttl is outside the allowed bounds [%s, %s]",
-				manager.bounds.MinTTL, maxTTL))
+				manager.config.Bounds.MinTTL, maxTTL))
 		}
 	} else {
-		if !manager.bounds.ValidTTL(request.TTL) {
+		if !manager.config.Bounds.ValidTTL(request.TTL) {
 			return time.Time{}, fault.New(fault.InvalidInput, fmt.Sprintf(
 				"execution credential ttl is outside the allowed bounds [%s, %s]",
-				manager.bounds.MinTTL, manager.bounds.MaxTTL))
+				manager.config.Bounds.MinTTL, manager.config.Bounds.MaxTTL))
 		}
 	}
 	expiry := now.Add(request.TTL)
@@ -784,7 +761,7 @@ func (manager *Manager) expiry(now time.Time, request IssueRequest) (time.Time, 
 			expiry = request.Deadline
 		}
 	}
-	if expiry.Sub(now) < manager.bounds.MinTTL {
+	if expiry.Sub(now) < manager.config.Bounds.MinTTL {
 		return time.Time{}, fault.New(fault.InvalidInput, "credential lifetime is shorter than the minimum")
 	}
 	return expiry, nil
@@ -800,7 +777,7 @@ func (manager *Manager) readFact(ctx context.Context, request IssueRequest) (Cre
 	if err := credentialRequest.Validate(); err != nil {
 		return CredentialFact{}, err
 	}
-	fact, err := manager.credentials.ReadCredential(ctx, credentialRequest)
+	fact, err := manager.config.Credentials.ReadCredential(ctx, credentialRequest)
 	if err != nil {
 		return CredentialFact{}, publicFault("credential state is unavailable", err, fault.DependencyUnavailable)
 	}
@@ -811,7 +788,7 @@ func (manager *Manager) readFact(ctx context.Context, request IssueRequest) (Cre
 }
 
 func (manager *Manager) executionAuthorityVersion(ctx context.Context, scope tenancy.Scope, principalID id.PrincipalID, executionID id.ExecutionID) (uint64, error) {
-	current, err := identity.Current(ctx, manager.principals, identity.PrincipalRequest{
+	current, err := identity.Current(ctx, manager.config.Principals, identity.PrincipalRequest{
 		Scope:       scope,
 		PrincipalID: principalID,
 	})
@@ -825,7 +802,7 @@ func (manager *Manager) executionAuthorityVersion(ctx context.Context, scope ten
 }
 
 func (manager *Manager) serviceAuthorityVersion(ctx context.Context, scope tenancy.Scope, serviceID service.ServiceID) (uint64, error) {
-	current, err := manager.services.ReadService(ctx, service.ServiceReadRequest{Scope: scope, ServiceID: serviceID})
+	current, err := manager.config.Services.ReadService(ctx, service.ServiceReadRequest{Scope: scope, ServiceID: serviceID})
 	if err != nil {
 		return 0, publicFault("current service is unavailable", err, fault.DependencyUnavailable)
 	}
@@ -854,7 +831,7 @@ func (manager *Manager) resolveKey(ctx context.Context, tenantID id.TenantID, fo
 		}
 		return publicFault(message, err, fault.Unauthenticated)
 	}
-	key, err := manager.keys.ReadTenantKey(ctx, TenantKeyRequest{TenantID: tenantID})
+	key, err := manager.config.Keys.ReadTenantKey(ctx, TenantKeyRequest{TenantID: tenantID})
 	if err != nil {
 		return nil, mapRead("tenant derivation key is unavailable", err)
 	}
@@ -864,11 +841,11 @@ func (manager *Manager) resolveKey(ctx context.Context, tenantID id.TenantID, fo
 	if err := key.Validate(); err != nil {
 		return nil, mapInvalid("tenant derivation key is invalid", err)
 	}
-	plaintext, err := manager.resolver.ResolveDerivationKey(ctx, key)
+	plaintext, err := manager.config.Resolver.ResolveDerivationKey(ctx, key)
 	if err != nil {
 		return nil, mapRead("tenant derivation key cannot be resolved", err)
 	}
-	if len(plaintext) < manager.bounds.MinNonceBytes {
+	if len(plaintext) < manager.config.Bounds.MinNonceBytes {
 		return nil, fault.New(fault.Unauthenticated, "tenant derivation key is shorter than the minimum")
 	}
 	return plaintext, nil
@@ -892,7 +869,7 @@ func authReadFault(message string, err error) error {
 // genuine not-found as a refusal and reports any other read failure as an
 // unavailable dependency.
 func (manager *Manager) currentPrincipal(ctx context.Context, request identity.PrincipalRequest) (identity.Principal, error) {
-	current, err := manager.principals.ReadPrincipal(ctx, request)
+	current, err := manager.config.Principals.ReadPrincipal(ctx, request)
 	if err != nil {
 		return identity.Principal{}, authReadFault("current principal is unavailable", err)
 	}
@@ -909,8 +886,8 @@ func (manager *Manager) currentPrincipal(ctx context.Context, request identity.P
 }
 
 func (manager *Manager) newNonce() ([]byte, error) {
-	nonce := make([]byte, manager.bounds.MinNonceBytes)
-	if _, err := io.ReadFull(manager.random, nonce); err != nil {
+	nonce := make([]byte, manager.config.Bounds.MinNonceBytes)
+	if _, err := io.ReadFull(manager.config.Random, nonce); err != nil {
 		return nil, fault.Wrap(fault.InternalFailure, "credential nonce generation failed", err)
 	}
 	return nonce, nil

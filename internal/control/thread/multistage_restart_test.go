@@ -19,15 +19,14 @@ import (
 const stageTwoPipeline = pipeline.PipelineID("pipeline-integrate")
 
 func restartCommand(actor authorize.Principal, expectedLifecycle uint64, reason string) thread.RestartCommand {
-	return thread.RestartCommand{
+	return thread.RestartCommand{Reason: reason, StartCommand: thread.StartCommand{
 		Actor:                    actor,
 		Scope:                    actor.Scope,
 		ThreadID:                 threadID,
 		ExpectedLifecycleVersion: expectedLifecycle,
-		Reason:                   reason,
 		CallerKey:                "caller-restart",
 		Content:                  receiptContent(`{"restart":"task"}`),
-	}
+	}}
 }
 
 func TestStartAtomicPipelineAndInputSwitch(t *testing.T) {

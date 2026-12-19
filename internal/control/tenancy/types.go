@@ -117,6 +117,17 @@ func (scope Scope) Contains(target Scope) bool {
 	return scope.ProjectID == "" || scope.ProjectID == target.ProjectID
 }
 
+// RequireProject rejects tenant-only targets before a project operation.
+func (scope Scope) RequireProject() error {
+	if err := scope.Validate(); err != nil {
+		return err
+	}
+	if !scope.ProjectScoped() {
+		return fault.New(fault.InvalidInput, "operation requires a project scope")
+	}
+	return nil
+}
+
 // Validate checks that the scope names a usable tenant and, when present, a
 // usable project. Failures use the declared invalid_input class.
 func (scope Scope) Validate() error {

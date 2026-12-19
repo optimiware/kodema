@@ -18,7 +18,7 @@ import (
 
 // Generic create-and-start predates the smaller execution.inspect field
 // bounds. Neither storage nor a container's v1 file is a public projection.
-func TestLegacyCreateAndStartOutsideInspectBounds(t *testing.T) {
+func TestGenericCreateAndStartOutsideInspectBounds(t *testing.T) {
 	for _, tc := range []struct {
 		name, title, description, instruction, resource string
 	}{
@@ -53,7 +53,11 @@ func TestLegacyCreateAndStartOutsideInspectBounds(t *testing.T) {
 				t.Fatal(err)
 			}
 			var order workspace.TaskWorkOrder
+			var input string
 			for _, file := range mat.Files {
+				if file.Path == workspace.InputRoot+"/instruction" {
+					input = string(file.Data)
+				}
 				if file.Path == workspace.TaskWorkOrderPath {
 					if err := json.Unmarshal(file.Data, &order); err != nil {
 						t.Fatal(err)
@@ -61,9 +65,10 @@ func TestLegacyCreateAndStartOutsideInspectBounds(t *testing.T) {
 				}
 			}
 			if order.Version != 1 || order.ThreadID != started.ThreadID || order.Title != tc.title ||
-				order.Description != tc.description || order.Instruction != tc.instruction ||
-				order.RepositoryResourceID != tc.resource || order.Metadata["repository_resource_id"] != tc.resource {
-				t.Fatal("v1 file lost or changed admitted task content")
+				order.Description != tc.description || order.Instruction != tc.description ||
+				order.RepositoryResourceID != "" || order.Metadata["repository_resource_id"] != tc.resource ||
+				input != tc.instruction {
+				t.Fatal("v1 materialization lost or promoted an ordinary input or metadata field")
 			}
 		})
 	}

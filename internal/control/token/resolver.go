@@ -70,13 +70,9 @@ type ResolverConfig struct {
 // authority and no mutable authentication state, so concurrent calls re-read
 // current state independently.
 type Resolver struct {
-	lookup      store.CredentialLookup
-	credentials CredentialAuthenticator
-	oidc        identity.OIDCVerifier
-	principals  identity.PrincipalReader
-	clock       Clock
-	dummyKey    []byte
-	dummyInput  []byte
+	config     ResolverConfig
+	dummyKey   []byte
+	dummyInput []byte
 }
 
 // The two public refusals of this boundary. Every authentication failure uses
@@ -113,15 +109,7 @@ func NewResolver(config ResolverConfig) (*Resolver, error) {
 	if err != nil {
 		return nil, fault.Wrap(fault.InternalFailure, "credential resolver dummy input is invalid", err)
 	}
-	return &Resolver{
-		lookup:      config.Lookup,
-		credentials: config.Credentials,
-		oidc:        config.OIDC,
-		principals:  config.Principals,
-		clock:       config.Clock,
-		dummyKey:    sum[:],
-		dummyInput:  dummyInput,
-	}, nil
+	return &Resolver{config: config, dummyKey: sum[:], dummyInput: dummyInput}, nil
 }
 
 // Resolve authenticates one presented credential. A kodex/kodsvc token is
@@ -162,7 +150,7 @@ func (resolver *Resolver) resolveDerived(
 	kind store.CredentialKind,
 	credentialID string,
 ) (authorize.Principal, error) {
-	candidate, err := resolver.lookup.LookupCredential(ctx, kind, credentialID)
+	candidate, err := resolver.config.Lookup.LookupCredential(ctx, kind, credentialID)
 	if err != nil {
 		resolver.dummyWork(presented)
 		if class, ok := fault.ClassOf(err); ok {
@@ -182,7 +170,7 @@ func (resolver *Resolver) resolveDerived(
 		resolver.dummyWork(presented)
 		return authorize.Principal{}, resolverUnavailable()
 	}
-	now := resolver.clock.Now()
+	now := resolver.config.Clock.Now()
 	if now.IsZero() {
 		return authorize.Principal{}, resolverUnavailable()
 	}
@@ -201,7 +189,7 @@ func (resolver *Resolver) resolveDerived(
 		resolver.dummyWork(presented)
 		return authorize.Principal{}, resolverUnavailable()
 	}
-	authenticated, err := resolver.credentials.Authenticate(ctx, request)
+	authenticated, err := resolver.config.Credentials.Authenticate(ctx, request)
 	if err != nil {
 		return authorize.Principal{}, resolverFailure(err)
 	}
@@ -261,11 +249,11 @@ func authenticatedPrincipal(
 // authority. The token's verified scope is a hint for the current read; a
 // removed, disabled or changed principal fails closed.
 func (resolver *Resolver) resolveBearer(ctx context.Context, presented string) (authorize.Principal, error) {
-	now := resolver.clock.Now()
+	now := resolver.config.Clock.Now()
 	if now.IsZero() {
 		return authorize.Principal{}, resolverUnavailable()
 	}
-	verified, err := resolver.oidc.Verify(ctx, identity.OIDCRequest{AccessToken: presented, Now: now})
+	verified, err := resolver.config.OIDC.Verify(ctx, identity.OIDCRequest{AccessToken: presented, Now: now})
 	if err != nil {
 		return authorize.Principal{}, resolverFailure(err)
 	}
@@ -288,15 +276,15 @@ func (resolver *Resolver) resolveBearer(ctx context.Context, presented string) (
 	allowUnassigned := authorize.AllowsUnassignedPrincipal(ctx) ||
 		(!verified.Scope.ProjectScoped() && readScope == verified.Scope && authorize.AllowsProjectScopeResolution(ctx))
 	checkProjectMembership := !allowUnassigned && !verified.Scope.ProjectScoped() && readScope == verified.Scope
-	if (allowUnassigned || checkProjectMembership) && resolver.principals != nil {
-		current, readErr := resolver.principals.ReadPrincipal(ctx, identity.PrincipalRequest{
+	if (allowUnassigned || checkProjectMembership) && resolver.config.Principals != nil {
+		current, readErr := resolver.config.Principals.ReadPrincipal(ctx, identity.PrincipalRequest{
 			Scope:       readScope,
 			PrincipalID: verified.ID,
 		})
 		if readErr != nil {
 			if class, ok := fault.ClassOf(readErr); ok && class == fault.NotFound {
 				if !allowUnassigned {
-					checker, ok := resolver.principals.(tenantProjectMembershipReader)
+					checker, ok := resolver.config.Principals.(tenantProjectMembershipReader)
 					if !ok {
 						return authorize.Principal{}, resolverRefusal()
 					}
@@ -329,7 +317,7 @@ func (resolver *Resolver) resolveBearer(ctx context.Context, presented string) (
 		principal.Roles = append([]tenancy.Role(nil), current.Roles...)
 		return principal, nil
 	}
-	current, err := resolver.principals.ReadPrincipal(ctx, identity.PrincipalRequest{
+	current, err := resolver.config.Principals.ReadPrincipal(ctx, identity.PrincipalRequest{
 		Scope:       readScope,
 		PrincipalID: verified.ID,
 	})
@@ -368,7 +356,7 @@ func (resolver *Resolver) ResolveInScope(ctx context.Context, principal authoriz
 	if principal.Scope.TenantID != scope.TenantID {
 		return authorize.Principal{}, fault.New(fault.NotFound, "tenant is not visible")
 	}
-	current, err := resolver.principals.ReadPrincipal(ctx, identity.PrincipalRequest{
+	current, err := resolver.config.Principals.ReadPrincipal(ctx, identity.PrincipalRequest{
 		Scope:       scope,
 		PrincipalID: principal.ID,
 	})

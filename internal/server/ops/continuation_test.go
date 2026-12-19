@@ -14,6 +14,7 @@ import (
 	"github.com/optimiware/kodema/internal/adapter/store/storetest"
 	storeexecution "github.com/optimiware/kodema/internal/adapter/store/units/execution"
 	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/coding/observation"
 	"github.com/optimiware/kodema/internal/control/coding/selection"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
@@ -688,7 +689,7 @@ func TestBuildTransactionWinnerRechecksVisibility(t *testing.T) {
 			} else if loser.err != nil || string(loser.result.Body) != string(winner.Body) {
 				t.Fatalf("lost commit race: %s %v", loser.result.Body, loser.err)
 			}
-			if h.executionRowCount(t) != 1 || !slices.Equal(ws.Outcomes, []thread.WorkspaceOutcome{thread.WorkspaceCommitted, thread.WorkspaceCommitted}) {
+			if h.executionRowCount(t) != 1 || !slices.Equal(ws.Outcomes, []observation.Outcome{observation.Committed, observation.Committed}) {
 				t.Fatalf("receipt race repeated work or lost decision: %v", ws.Outcomes)
 			}
 		})
@@ -765,7 +766,7 @@ func TestCodingRestartAndConditionalRetry(t *testing.T) {
 	}
 	var second api.ThreadRestartResult
 	decodeResult(t, raw, &second)
-	if second.SupersededExecution != first.ExecutionID || ws.Requests[len(ws.Requests)-1].Selected != nil {
+	if second.SupersededExecution != first.ExecutionID || ws.Requests[len(ws.Requests)-1].First != nil {
 		t.Fatal("restart did not use the interrupted writer")
 	}
 	_, admitted, err := h.execs.LoadWithAdmitted(t.Context(), scope, id.ExecutionID(second.ExecutionID))
@@ -834,7 +835,7 @@ func TestCodingRestartAndConditionalRetry(t *testing.T) {
 	}
 	if retried.StartedBy != "operator" || retried.PipelineID != admitted.PipelineID || retried.Snapshot.YAMLSHA256 != admitted.Snapshot.YAMLSHA256 ||
 		retried.Snapshot.WorkOrder.Instruction != order.Instruction || !slices.Equal(retried.Snapshot.WorkOrder.References, order.References) ||
-		retried.Snapshot.CompletesThreadOnSuccess() || ws.Requests[len(ws.Requests)-1].Selected != nil {
+		retried.Snapshot.CompletesThreadOnSuccess() || ws.Requests[len(ws.Requests)-1].First != nil {
 		t.Fatalf("operator changed the failed selection: %+v", retried)
 	}
 	ws.Offline = true

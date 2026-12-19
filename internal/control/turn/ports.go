@@ -7,7 +7,9 @@ import (
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/service"
+	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/id"
@@ -47,6 +49,11 @@ type ListFilter struct {
 	IncludeAll bool
 }
 
+// CheckoutResolver holds an authorized repository observation through one
+// admission. Bound threads already own their exact checkout.
+type CommitCheckout func(PinnedContext, []store.Lock) error
+type CheckoutResolver func(context.Context, identity.Principal, ThreadMeta, CommitCheckout) error
+
 // AdmitUnit is the complete atomic commit unit for admitting a durable room
 // frame plus zero or more disposable agent turns under a thread row lock.
 type AdmitUnit struct {
@@ -55,6 +62,7 @@ type AdmitUnit struct {
 	ExpectedContentVersion uint64
 	ExpectedNextSeq        uint64
 	ExpectedPin            PinnedContext // relational observation, including private binding identity
+	CheckoutLocks          []store.Lock
 	ServiceVersions        map[service.ServiceID]uint64
 	NextAdmissionSeq       uint64
 	Delivery               Delivery
@@ -95,7 +103,6 @@ type ClaimUnit struct {
 	ClaimTokenHash  [32]byte
 	ClaimedAt       time.Time
 	LeaseExpiresAt  time.Time
-	PinnedContext   *PinnedContext
 	At              time.Time
 	Events          []event.Envelope
 }

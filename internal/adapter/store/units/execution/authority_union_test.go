@@ -884,7 +884,7 @@ func TestMembershipAnyEnabledServiceForRolelessService(t *testing.T) {
 	if err != nil {
 		t.Fatalf("authorityLocks enabled roleless service: %v", err)
 	}
-	if len(locks) != 1 || locks[0].Table != tableServices || locks[0].Expect["state"] != serviceStateEnabled {
+	if len(locks) != 1 || locks[0].Table != tableServices || locks[0].Expect["state"] != "enabled" {
 		t.Fatalf("locks = %+v; want one enabled services lock", locks)
 	}
 

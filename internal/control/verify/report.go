@@ -98,13 +98,7 @@ type ReportCommand struct {
 // cited verification fact and rebuilds the complete commit unit; a previously
 // allowed grant or a replayed receipt is never treated as current permission.
 type Reporter struct {
-	authorizer    authorize.Authorizer
-	authority     authorize.AuthorityReader
-	bindings      BindingReader
-	verifications VerificationReader
-	reports       ReportPort
-	clock         Clock
-	ids           ReportIDSource
+	config ReportConfig
 }
 
 // NewReporter validates the composition and returns a reporter.
@@ -125,15 +119,7 @@ func NewReporter(config ReportConfig) (*Reporter, error) {
 	case config.IDs == nil:
 		return nil, fault.New(fault.InvalidInput, "reporter requires an identity source")
 	}
-	return &Reporter{
-		authorizer:    config.Authorizer,
-		authority:     config.Authority,
-		bindings:      config.Bindings,
-		verifications: config.Verifications,
-		reports:       config.Reports,
-		clock:         config.Clock,
-		ids:           config.IDs,
-	}, nil
+	return &Reporter{config: config}, nil
 }
 
 // Report authenticates and authorizes the reporting service, validates the
@@ -160,7 +146,7 @@ func (reporter *Reporter) Report(ctx context.Context, command ReportCommand) (Re
 	if !ok {
 		return ReportResult{}, fault.New(fault.InternalFailure, "resource.report operation is not registered")
 	}
-	decision, err := reporter.authorizer.Authorize(ctx, command.Service, operation.Name, command.Scope)
+	decision, err := reporter.config.Authorizer.Authorize(ctx, command.Service, operation.Name, command.Scope)
 	if err != nil {
 		return ReportResult{}, reportDependencyError(err, "resource.report authorization failed")
 	}
@@ -173,7 +159,7 @@ func (reporter *Reporter) Report(ctx context.Context, command ReportCommand) (Re
 		return ReportResult{}, err
 	}
 
-	binding, err := reporter.bindings.ReadBinding(ctx, BindingQuery{
+	binding, err := reporter.config.Bindings.ReadBinding(ctx, BindingQuery{
 		Scope:      command.Scope,
 		ResourceID: command.ResourceID,
 		ServiceID:  service.ServiceID(command.Service.ID),
@@ -190,7 +176,7 @@ func (reporter *Reporter) Report(ctx context.Context, command ReportCommand) (Re
 	}
 
 	reads := reportAuthorityReads(operation, command.Scope, command.Service.ID, binding, command.ResourceID)
-	facts, err := reporter.authority.Read(ctx, reads)
+	facts, err := reporter.config.Authority.Read(ctx, reads)
 	if err != nil {
 		return ReportResult{}, reportDependencyError(err, "report authority read failed")
 	}
@@ -198,7 +184,7 @@ func (reporter *Reporter) Report(ctx context.Context, command ReportCommand) (Re
 		return ReportResult{}, err
 	}
 
-	record, err := reporter.verifications.ReadVerification(ctx, command.Scope, command.VerificationID)
+	record, err := reporter.config.Verifications.ReadVerification(ctx, command.Scope, command.VerificationID)
 	if err != nil {
 		return ReportResult{}, reportDependencyError(err, "verification record read failed")
 	}
@@ -224,7 +210,7 @@ func (reporter *Reporter) Report(ctx context.Context, command ReportCommand) (Re
 		approvalID = VerificationID(evidence.ApprovalVerificationID)
 		approval := record
 		if approvalID != record.ID {
-			approval, err = reporter.verifications.ReadVerification(ctx, command.Scope, approvalID)
+			approval, err = reporter.config.Verifications.ReadVerification(ctx, command.Scope, approvalID)
 			if err != nil {
 				return ReportResult{}, reportDependencyError(err, "approval verification unavailable")
 			}
@@ -264,8 +250,8 @@ func (reporter *Reporter) Report(ctx context.Context, command ReportCommand) (Re
 		}
 	}
 
-	at := reporter.clock.Now()
-	eventID, err := reporter.ids.NewEventID()
+	at := reporter.config.Clock.Now()
+	eventID, err := reporter.config.IDs.NewEventID()
 	if err != nil {
 		return ReportResult{}, reportDependencyError(err, "report event identity allocation failed")
 	}
@@ -291,7 +277,7 @@ func (reporter *Reporter) Report(ctx context.Context, command ReportCommand) (Re
 	if err != nil {
 		return ReportResult{}, err
 	}
-	auditID, err := reporter.ids.NewEventID()
+	auditID, err := reporter.config.IDs.NewEventID()
 	if err != nil {
 		return ReportResult{}, reportDependencyError(err, "report audit identity allocation failed")
 	}
@@ -342,7 +328,7 @@ func (reporter *Reporter) Report(ctx context.Context, command ReportCommand) (Re
 		return ReportResult{}, err
 	}
 
-	committed, err := reporter.reports.Report(ctx, unit)
+	committed, err := reporter.config.Reports.Report(ctx, unit)
 	if err != nil {
 		return ReportResult{}, reportDependencyError(err, "report commit failed")
 	}
@@ -428,7 +414,7 @@ func (reporter *Reporter) buildReportReceipt(
 	if err != nil {
 		return receipt.Record{}, err
 	}
-	receiptID, err := reporter.ids.NewReceiptID()
+	receiptID, err := reporter.config.IDs.NewReceiptID()
 	if err != nil {
 		return receipt.Record{}, reportDependencyError(err, "report receipt identity allocation failed")
 	}
