@@ -153,7 +153,9 @@ func (s *codingStep) cleanHead(ctx context.Context) (string, error) {
 	if err != nil || !s.validOID(oid) {
 		return "", errors.New("invalid coding HEAD")
 	}
-	status, err := s.git(ctx, "status", "--porcelain=v1", "--branch", "--untracked-files=all", "--ignored", "--ignore-submodules=none")
+	// A cached repository may disable mode checks. Losing the executable
+	// bit changes what the next action runs even if the bytes are identical.
+	status, err := s.git(ctx, "-c", "core.fileMode=true", "status", "--porcelain=v1", "--branch", "--untracked-files=all", "--ignored", "--ignore-submodules=none")
 	if err != nil || status != "## HEAD (no branch)\n" {
 		return "", errors.New("coding checkout must be detached and clean")
 	}
@@ -381,6 +383,16 @@ func (s *codingStep) deliver(ctx context.Context, decision string) error {
 	w := s.order
 	if w.Intent != api.IntentDelivery || w.ExpectedBase == "" {
 		return errors.New("coding delivery requires an admitted target observation")
+	}
+	// Explicit flags were validated at parse time, including rejection of
+	// empty values. Only an absent input may defer to implicit approval.
+	if decision == "" {
+		if admitted, supplied := s.execution.Inputs["decision_id"]; supplied {
+			if err := validateStepDecisionID(admitted); err != nil {
+				return errors.New("invalid admitted decision_id")
+			}
+			decision = admitted
+		}
 	}
 	if err := s.requireHead(ctx, w.WorkCommit); err != nil {
 		return err

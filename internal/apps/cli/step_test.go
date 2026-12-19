@@ -113,6 +113,8 @@ func testCodingStep(t *testing.T, format string) {
 	}
 	writeHook("exit 0")
 	runGitMust(t, seed, "init", "--object-format="+format, "-b", "main")
+	mustWriteStepFile(t, filepath.Join(seed, "tool"), "#!/bin/sh\nexit 0\n")
+	runGitMust(t, seed, "add", "--chmod=+x", "tool")
 	commit := func(path, msg string) string {
 		t.Helper()
 		mustWriteStepFile(t, filepath.Join(path, "code"), msg)
@@ -227,6 +229,18 @@ func testCodingStep(t *testing.T, format string) {
 	runGitMust(t, dir, "remote", "set-url", "origin", bare)
 	run(false, "checkout")
 	runGitMust(t, dir, "remote", "set-url", "origin", "file://"+bare)
+	runGitMust(t, dir, "config", "core.fileMode", "false")
+	if err := os.Chmod(filepath.Join(dir, "tool"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := runGitMust(t, dir, "status", "--porcelain"); got != "" {
+		t.Fatalf("expected ordinary status to hide mode change, got %q", got)
+	}
+	run(false, "checkout")
+	if err := os.Chmod(filepath.Join(dir, "tool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(true, "checkout")
 	mustWriteStepFile(t, filepath.Join(dir, "code"), "dirty")
 	run(false, "checkout")
 	runGitMust(t, dir, "update-index", "--assume-unchanged", "code")
@@ -341,10 +355,40 @@ func testCodingStep(t *testing.T, format string) {
 	ex.Actions[0].PublishesRevision = nil
 	run(false, "merge", "--target-ref", "other")
 	run(false, "merge") // moved target
-	runGitMust(t, bare, "update-ref", w.TargetRef, b0)
-	run(true, "merge")
-	if strings.TrimSpace(runGitMust(t, bare, "rev-parse", w.TargetRef)) != next {
-		t.Fatal("delivery did not use the admitted candidate")
+	mustWriteStepFile(t, filepath.Join(root, "inputs/decision_id"), "dec-untrusted")
+	for _, tc := range []struct {
+		name, input, option string
+		flags               []string
+		refuse              bool
+	}{
+		{name: "absent"},
+		{name: "admitted", input: "dec-cross-1", option: "kodema.decision_id=dec-cross-1"},
+		{name: "explicit", input: "dec-cross-1", flags: []string{"--decision-id", "dec-flag"}, option: "kodema.decision_id=dec-flag"},
+		{name: "invalid input", input: "bad=id", refuse: true},
+		{name: "empty input", refuse: true},
+		{name: "invalid flag", input: "dec-cross-1", flags: []string{"--decision-id", "bad=id"}, refuse: true},
+		{name: "empty flag", input: "dec-cross-1", flags: []string{"--decision-id", ""}, refuse: true},
+	} {
+		t.Run("delivery "+tc.name, func(t *testing.T) {
+			runGitMust(t, bare, "update-ref", w.TargetRef, b0)
+			delete(ex.Inputs, "decision_id")
+			if tc.name != "absent" {
+				ex.Inputs["decision_id"] = tc.input
+			}
+			log := filepath.Join(bare, "attempts")
+			before := mustReadStepFile(t, log)
+			run(!tc.refuse, "merge", tc.flags...)
+			wantTip, wantLog := b0, before
+			if !tc.refuse {
+				wantTip, wantLog = next, before+tc.option+"\n"
+			}
+			if got := strings.TrimSpace(runGitMust(t, bare, "rev-parse", w.TargetRef)); got != wantTip {
+				t.Fatalf("target %s, want %s", got, wantTip)
+			}
+			if got := mustReadStepFile(t, log); got != wantLog {
+				t.Fatalf("receive log %q, want %q", got, wantLog)
+			}
+		})
 	}
 }
 

@@ -1228,6 +1228,8 @@ commit SHA to <root>/outputs/$KODEMA_ACTION/commit unless --no-outputs is set.
 
 With --coding, fast-forward only the WorkOrder v2 delivery target at its
 expected_base to the published commit. Only --decision-id and --root may accompany it.
+An explicit --decision-id takes precedence over the admitted decision_id input.
+A malformed or empty supplied ID fails instead of using implicit approval.
 
 Flags:
   --repo <name>         Repository path under $KODEMA_GIT_URL (default: <root>/inputs/repository)
