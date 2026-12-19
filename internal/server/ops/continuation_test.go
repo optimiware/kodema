@@ -77,6 +77,57 @@ func seedBuild(t *testing.T, h *harness) string {
 	return container
 }
 
+func TestFirstBindingConflictsAcrossRESTAndMCP(t *testing.T) {
+	ws := &storetest.SeededWorkspace{Target: strings.Repeat("a", 40), Tip: strings.Repeat("1", 40)}
+	h := newHarnessWithWorkspace(t, imageResolver{}, &thread.CodingAdmission{Workspace: ws})
+	seedBuild(t, h)
+	client, closeClient := newRESTClient(t, h.router, testToken)
+	defer closeClient()
+	created, err := client.Invoke(t.Context(), runInvocation(t, "thread.create", "empty", 0,
+		map[string]any{"project_id": testProject, "title": "Cart"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plain api.ThreadCreateResult
+	decodeResult(t, created, &plain)
+	cmd := func(version uint64, options map[string]any) api.Invocation {
+		options["thread_id"], options["intent"], options["instruction"] = plain.ThreadID, "build", "Start"
+		return runInvocation(t, "thread.start", "first", version, options)
+	}
+	for _, tc := range []struct {
+		version uint64
+		fields  map[string]any
+		reason  string
+	}{
+		{2, map[string]any{}, "lifecycle_changed"},
+		{1, map[string]any{"expected_work_revision": 1}, "stale_candidate"},
+		{1, map[string]any{"expected_work_commit": ws.Tip}, "stale_candidate"},
+		{1, map[string]any{"expected_work_commit": "", "expected_work_revision": 0}, "work_ref_mismatch"},
+	} {
+		in := cmd(tc.version, tc.fields)
+		_, restErr := client.Invoke(t.Context(), in)
+		_, mcpErr := invokeMCP(t, h, testToken, in)
+		for _, err := range []error{restErr, mcpErr} {
+			e, ok := errors.AsType[*api.Error](err)
+			if !ok || e.Validate() != nil || e.Details == nil || e.Details.Reason != tc.reason {
+				t.Fatalf("expected %s: %v", tc.reason, err)
+			}
+			if tc.reason == "work_ref_mismatch" && (e.Code != api.CodeRevisionDrift ||
+				e.Details.WorkRef != "refs/heads/work/"+plain.ThreadID || *e.Details.RecordedWorkCommit != "" ||
+				*e.Details.ObservedWorkCommit != ws.Tip || *e.Details.WorkRevision != 0) {
+				t.Fatalf("wrong first lease: %+v", e.Details)
+			}
+		}
+	}
+	if len(ws.Requests) != 2 || h.executionRowCount(t) != 0 {
+		t.Fatal("guard refusal reached Git or admitted a writer")
+	}
+	ws.Tip = ""
+	if _, err := invokeMCP(t, h, testToken, cmd(1, map[string]any{})); err != nil || h.executionRowCount(t) != 1 {
+		t.Fatalf("refusal consumed command: %v", err)
+	}
+}
+
 type countedCodingReader struct {
 	selection.Reader
 	definitions, projects int
@@ -177,6 +228,8 @@ func TestBuildRESTAndMCPAttributionHandoffAndReceipt(t *testing.T) {
 		t.Fatalf("implicit writer replacement: %v", err)
 	}
 	completeSingleContainerExecution(t, h, scope, id.ExecutionID(first.ExecutionID), 1)
+	b0 := ws.Target
+	ws.Target = strings.Repeat("b", 40)
 	comment := runInvocation(t, "thread.comment", "discuss", 1, map[string]any{"thread_id": first.ThreadID, "body": "@agent use a different pipeline"})
 	if _, err := bob.Invoke(ctx, comment); err != nil {
 		t.Fatal(err)
@@ -201,7 +254,8 @@ func TestBuildRESTAndMCPAttributionHandoffAndReceipt(t *testing.T) {
 	}
 	var info api.ExecutionInspectResult
 	decodeResult(t, inspect, &info)
-	if info.StartedBy != "bob" || info.WorkOrder.Instruction != start()["instruction"] || info.Inputs["suite"] != "unit" || info.InputBindings["task"] != "thread.instruction" {
+	if info.StartedBy != "bob" || info.WorkOrder.Instruction != start()["instruction"] || info.Inputs["suite"] != "unit" || info.InputBindings["task"] != "thread.instruction" ||
+		info.WorkOrder.CheckoutCommit != b0 || info.WorkOrder.ExpectedBase != ws.Target || info.Inputs["checkout"] != b0 || info.Inputs["target_tip"] != ws.Target {
 		t.Fatalf("wrong inspect: %+v", info)
 	}
 	get := func() thread.Thread {
@@ -296,6 +350,23 @@ func TestBuildRESTAndMCPAttributionHandoffAndReceipt(t *testing.T) {
 		t.Fatal("reply gained Bob's former grant")
 	}
 	membership(2, "engineer")
+	// The assigned reviewer has no independent Git observation. An
+	// unpublished push is visible only to the authorized starter.
+	ws.Tip = strings.Repeat("e", 40)
+	callsBefore := len(ws.Requests)
+	_, restErr := ruth.Invoke(ctx, reply)
+	_, mcpErr := invokeMCP(t, h, "ruth", reply)
+	for _, err := range []error{restErr, mcpErr} {
+		e, ok := errors.AsType[*api.Error](err)
+		if !ok || e.Code != api.CodeForbidden || e.Details != nil || e.Message != "continuation denied" {
+			t.Fatalf("reply disclosed initiator observation: %v", err)
+		}
+	}
+	if cur := get(); cur.State != thread.StateWaiting || cur.Question == nil || cur.LifecycleVersion != 4 ||
+		h.executionRowCount(t) != 2 || len(ws.Requests) != callsBefore+2 {
+		t.Fatal("refused reply changed the handoff or resolved Git twice")
+	}
+	ws.Tip = ""
 	ws.Target = strings.Repeat("d", 40)
 	answered, err := invokeMCP(t, h, "ruth", reply)
 	if err != nil {

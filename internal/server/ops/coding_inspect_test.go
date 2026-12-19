@@ -15,6 +15,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
+	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/workspace"
 	"github.com/optimiware/kodema/internal/id"
@@ -78,6 +79,12 @@ func TestCodingInspectMatchesMountedAdmissionAfterEdit(t *testing.T) {
 			_, err = h.tasks.Create(t.Context(), thread.CreateUnit{
 				Owner: scope, ThreadID: admitted.Snapshot.ThreadID, Title: want.Title, Initiator: testEngineer, At: fixedNow,
 				Start: &thread.StartUnit{
+					// This inspect-only fixture supplies a historical WorkOrder.
+					Guard: func(u *store.Unit) error {
+						u.Locks = append(u.Locks, store.Lock{Table: "pipelines", IDs: []string{pipelineID},
+							Expect: map[string]any{"yaml_sha256": admitted.Snapshot.YAMLSHA256[:]}})
+						return nil
+					},
 					Owner: scope, ThreadID: admitted.Snapshot.ThreadID, PipelineID: admitted.PipelineID, ExpectedPipelineVersion: admitted.PipelineVersion,
 					NewExecutionID: executionID, ExecutionPrincipal: "seed-executor", Initiator: testEngineer, InitiatorKind: identity.KindHuman,
 					At: fixedNow, Snapshot: admitted.Snapshot, Actions: admitted.Actions,
