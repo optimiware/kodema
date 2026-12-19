@@ -48,6 +48,24 @@ function makeEvent(overrides: Partial<StreamEvent> = {}): StreamEvent {
   };
 }
 
+test("replayed publication and older lifecycle events never replace the active writer", () => {
+  const task = makeTask({ lifecycle_version: 5, current_execution: "writer" });
+  for (const type of [
+    "thread.revision.published",
+    "thread.revision.reset",
+    "thread.cancelled",
+  ]) {
+    const event = makeEvent({
+      type,
+      subject_version: 3,
+      data: { execution_id: "producer" },
+    });
+    const result = applyProjectStreamEvent([task], event, null);
+    assert.equal(result.needsRefresh, true);
+    assert.deepEqual(result.tasks, [task]);
+  }
+});
+
 test("applyProjectStreamEvent updates state and increments unread only for non-selected tasks", () => {
   const initial = [
     makeTask({ thread_id: "tsk_1", state: "open" }),

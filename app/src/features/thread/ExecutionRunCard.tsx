@@ -1,3 +1,4 @@
+import { WorkOrder } from "./Changes";
 import type { KodemaClient, components } from "@kodema/sdk";
 import {
   Check,
@@ -367,6 +368,7 @@ export function ExecutionRunCard({
       {/* Collapsible steps & inline logs */}
       {expanded && (
         <div className="border-t border-border/70 px-3 py-2 space-y-2">
+          <WorkOrder order={detail?.work_order} />
           {/* Step selector strip */}
           {stepDisplayList.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">

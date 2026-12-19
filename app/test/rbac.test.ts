@@ -73,6 +73,23 @@ const operator: WhoamiLike = {
   memberships: [{ project_id: "tenant-qa", roles: ["operator"] }],
 };
 
+test("Build and Explore require the scoped human grant; service roles never grant human review", () => {
+  const service = { ...projectAdmin, kind: "service" };
+  for (const actor of [reviewer, operator, service, null]) {
+    const caps = getThreadRoleCapabilities(actor, "tenant-qa");
+    assert.equal(caps.canBuild, false);
+    assert.equal(caps.canExplore, false);
+  }
+  assert.equal(
+    hasRoleForAssignment(service, "tenant-qa", "role/reviewer"),
+    false,
+  );
+  assert.ok(getThreadRoleCapabilities(projectOnlyOidcHuman, "proj-a").canBuild);
+  assert.ok(
+    !getThreadRoleCapabilities(projectOnlyOidcHuman, "proj-b").canBuild,
+  );
+});
+
 test("canListProjectMemberships matches server ScopeTenant rules across real whoami shapes", () => {
   assert.equal(canListProjectMemberships(null), false);
   assert.equal(canListProjectMemberships(projectAdmin), false);

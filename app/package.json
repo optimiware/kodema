@@ -12,6 +12,7 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:web": "vite",
+    "test:continuity": "node test/continuity.mjs",
     "build:sdk": "npm --prefix ../sdk/ts run build",
     "build:electron": "node -e \"import('node:fs').then(fs => { fs.rmSync('dist/electron', { recursive: true, force: true }); fs.rmSync('dist/tsconfig.electron.tsbuildinfo', { force: true }); })\" && tsc -p tsconfig.electron.json && node -e \"import('node:fs').then(fs => fs.writeFileSync('dist/electron/package.json', JSON.stringify({ type: 'commonjs' }, null, 2) + '\\n'))\"",
     "build:renderer": "vite build",
@@ -40,6 +41,7 @@
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.7.0",
     "electron-builder": "26.18.0",
+    "playwright-core": "^1.66.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.8.3",
     "vite": "^8.4.2"
