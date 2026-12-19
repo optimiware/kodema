@@ -20,6 +20,16 @@ import (
 	"github.com/optimiware/kodema/internal/id"
 )
 
+type Evidence struct {
+	Checks    []api.CandidateCheck
+	Revisions []api.RevisionChange
+	Feedback  []api.RevisionFeedback
+}
+
+type EvidenceReader interface {
+	Evidence(ctx context.Context, current Thread, feedbackOnly bool) (Evidence, error)
+}
+
 // runPlan is local to one command. An explicit Build has no binding, even if
 // its pipeline ID happens to equal the interrupted one.
 type runPlan struct {
@@ -225,7 +235,18 @@ func withAdmission[R any](ctx context.Context, s *Service, r runPlan, commit fun
 		var coding *pipeline.ResolvedCodingContext
 		if req.Intent != "" {
 			coding = &pipeline.ResolvedCodingContext{Intent: req.Intent, Pin: *Thread{Pin: w.Fence.Pin}.CodingPin(),
-				ExpectedBase: w.ExpectedBase, Feedback: w.Feedback}
+				ExpectedBase: w.ExpectedBase}
+			if req.Intent == api.IntentBuild && w.Fence.Pin.WorkRevision > 0 {
+				reader, ok := s.reader.(EvidenceReader)
+				if !ok {
+					return zero, WorkspaceRolledBack, fault.New(fault.DependencyUnavailable, "coding feedback unavailable")
+				}
+				evidence, err := reader.Evidence(ctx, req.Thread, true)
+				if err != nil {
+					return zero, WorkspaceRolledBack, err
+				}
+				coding.Feedback = evidence.Feedback
+			}
 		}
 		admitted, err := r.admit(ctx, s, req.Definition, coding)
 		if err != nil {

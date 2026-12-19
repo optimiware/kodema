@@ -309,6 +309,7 @@ func (s *Store) Resolve(ctx context.Context, unit request.ResolveUnit) (request.
 	}
 
 	var producer bool
+	var review *snapshotdoc.ReviewGuard
 	var row store.Row
 	if unit.Decision == request.DecisionPass {
 		row, err = s.executor.Read(ctx, scope, tableExecutions, string(unit.ExecutionID))
@@ -318,6 +319,15 @@ func (s *Store) Resolve(ctx context.Context, unit request.ResolveUnit) (request.
 		_, producer, err = codingAction(row, unit.Commit)
 		if err != nil {
 			return request.ResolveResult{}, err
+		}
+		if !producer {
+			review, err = snapshotdoc.ReviewLock(ctx, s.executor, s.scanner, scope, row, unit.ActionID, false)
+			if err != nil {
+				return request.ResolveResult{}, s.reviewConflict(ctx, scope, row, nil, err)
+			}
+			if review != nil {
+				plan.locks = append(plan.locks, review.Lock)
+			}
 		}
 	}
 	if !producer && unit.Commit.NextExecutionState.Terminal() {
@@ -334,8 +344,12 @@ func (s *Store) Resolve(ctx context.Context, unit request.ResolveUnit) (request.
 		Events:  append([]event.Envelope(nil), unit.Events...),
 	}
 	var committed store.UnitResult
-	if producer {
-		committed, err = s.resolveProducer(ctx, row, unit, tx)
+	if producer || review != nil {
+		if producer {
+			committed, err = s.resolveProducer(ctx, row, unit, tx)
+		} else {
+			committed, err = s.resolveReview(ctx, row, unit, tx, *review)
+		}
 		if err != nil && ctx.Err() == nil {
 			// A competing resolution can win before or during observation.
 			// Only a durable answer permits falling back to receipt-only mode.

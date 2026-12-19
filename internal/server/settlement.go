@@ -330,6 +330,19 @@ func (settlement *taskSettlement) observeTask(ctx context.Context, scope tenancy
 		if !admitted.Snapshot.CompletesThreadOnSuccess() {
 			return nil
 		}
+		if row.Values["base_commit"] != nil {
+			guard := admitted.DeliveryExpectation(taskText)
+			if guard == nil {
+				return nil
+			}
+			for key, want := range guard {
+				if row.Values[key] != want {
+					return nil
+				}
+			}
+		}
+	} else if row.Values["base_commit"] != nil {
+		return nil
 	}
 	executionTask, err := settlementText(execution, "thread_id")
 	if err != nil {

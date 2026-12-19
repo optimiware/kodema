@@ -2202,6 +2202,9 @@ func (adapter *Task) Apply(ctx context.Context, unit thread.ProgressUnit) (threa
 	if columns.currentExecution != unit.ExecutionID {
 		return thread.ProgressResult{}, fault.New(fault.VersionConflict, "execution is not current")
 	}
+	if err := adapter.deliveryGuard(ctx, unit, row, lockExpect); err != nil {
+		return thread.ProgressResult{}, err
+	}
 	if err := adapter.completionBarrier(ctx, unit.Owner, unit.ThreadID, row, lockExpect); err != nil {
 		return thread.ProgressResult{}, err
 	}
