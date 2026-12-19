@@ -13,6 +13,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/engine/definition"
 	"github.com/optimiware/kodema/internal/fault"
@@ -22,8 +23,9 @@ import (
 // Store is the execution and request store adapter. It maps complete commit
 // units to exactly one store.Unit and reads only through the scoped seams.
 type Store struct {
-	executor store.Executor
-	scanner  store.Scanner
+	executor  store.Executor
+	scanner   store.Scanner
+	publisher thread.Publisher
 }
 
 var (

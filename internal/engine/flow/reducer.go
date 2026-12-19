@@ -333,26 +333,28 @@ func reduceObserve(execution engine.Execution, fact ObserveFact) (engine.Executi
 					commit.CleanupUpdate = &CleanupUpdate{State: engine.CleanupPending, WorkloadID: workload, WorkspaceID: execution.WorkspaceID}
 				}
 			} else {
-				commit.NextActionState = engine.ActionFailed
-				commit.NextExecutionState = engine.ExecutionFailed
-				commit.Output = OutputChange{Action: OutputDiscard}
-				commit.PendingCancellations = pendingCancellations(execution, action.ID)
-				commit.InvalidateCredential = true
-				commit.Failure = workloadExitFailure(code, observation.OOMKilled, observation.MemoryLimit)
-				// A failed exit settles the execution without a later
-				// Reconcile pass, so the pending cleanup intent/progress must
-				// travel in this same commit. The just-exited workload counts
-				// as an effect workload: its launch was durably issued before
-				// the command ran, and an unknown identity may have applied it.
-				workload := firstEffectWorkload(execution)
-				commit.Cleanup = &CleanupIntent{WorkloadID: workload, WorkspaceID: execution.WorkspaceID, Reason: commit.Failure.Reason}
-				commit.CleanupUpdate = &CleanupUpdate{State: engine.CleanupPending, WorkloadID: workload, WorkspaceID: execution.WorkspaceID}
+				*commit = FailExit(execution, *commit, workloadExitFailure(code, observation.OOMKilled, observation.MemoryLimit))
 			}
 		}
 	}
 
 	next := project(execution, *commit)
 	return next, commit, nil
+}
+
+// FailExit rejects a confirmed exit (nonzero status or invalid required
+// results) without changing the runtime's observation or stop evidence.
+func FailExit(execution engine.Execution, commit Commit, failure *engine.Failure) Commit {
+	commit.NextActionState = engine.ActionFailed
+	commit.NextExecutionState = engine.ExecutionFailed
+	commit.Output = OutputChange{Action: OutputDiscard}
+	commit.PendingCancellations = pendingCancellations(execution, commit.ActionID)
+	commit.InvalidateCredential = true
+	commit.Failure = failure
+	workload := firstEffectWorkload(execution)
+	commit.Cleanup = &CleanupIntent{WorkloadID: workload, WorkspaceID: execution.WorkspaceID, Reason: failure.Reason}
+	commit.CleanupUpdate = &CleanupUpdate{State: engine.CleanupPending, WorkloadID: workload, WorkspaceID: execution.WorkspaceID}
+	return commit
 }
 
 // promotedOutput promotes immutable staging after a runtime-confirmed success.

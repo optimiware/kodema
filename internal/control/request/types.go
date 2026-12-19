@@ -284,6 +284,9 @@ func (decision ApprovalDecision) Validate() error {
 // required or applied, so an identical retry returns the original result
 // instead of a second settlement.
 type ResolveUnit struct {
+	// Respondent preserves the credential version authenticated for this
+	// call. It is never reconstructed from the current service row.
+	Respondent               authorize.Principal       `json:"-"`
 	Owner                    tenancy.Scope             `json:"owner"`
 	ExecutionID              id.ExecutionID            `json:"execution_id"`
 	ActionID                 id.ActionID               `json:"action_id"`

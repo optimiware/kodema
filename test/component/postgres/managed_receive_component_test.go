@@ -29,11 +29,11 @@ import (
 
 func TestManagedReceivePostgreSQL(t *testing.T) {
 	for _, mode := range []string{"service", "sandbox", "container", "published", "rotated"} {
-		t.Run(mode, func(t *testing.T) { managedReceive(t, mode) })
+		t.Run(mode, func(t *testing.T) { managedReceive(t, mode, false) })
 	}
 }
 
-func managedReceive(t *testing.T, mode string) {
+func managedReceive(t *testing.T, mode string, publish bool) {
 	ctx, scope := t.Context(), platformScope()
 	shard, db := platformSeed(t)
 	must := func(err error) {
@@ -233,11 +233,13 @@ func managedReceive(t *testing.T, mode string) {
 	if _, found, err := evidence.ReadAppliedWorkUpdate(ctx, q); err != nil || found {
 		t.Fatalf("verification alone: %v %v", found, err)
 	}
-	sql(`UPDATE threads SET writer_execution_id=NULL`)
-	if _, err := check(actor, &a); err == nil {
-		t.Fatal("superseded parent")
+	if !publish {
+		sql(`UPDATE threads SET writer_execution_id=NULL`)
+		if _, err := check(actor, &a); err == nil {
+			t.Fatal("superseded parent")
+		}
+		sql(`UPDATE executions SET state='cancelled'`)
 	}
-	sql(`UPDATE executions SET state='cancelled'`)
 	vr, err := readers.NewVerificationReader(db)
 	must(err)
 	reports, err := platform.NewReportAdapter(db, db)
@@ -296,6 +298,10 @@ func managedReceive(t *testing.T, mode string) {
 	q.Lease.WorkAttempt.ExpectedActionVersion = 0
 	if got, ok, err := evidence.RecoverStagedWorkUpdate(ctx, q, 4); err != nil || !ok || got != proof {
 		t.Fatalf("lost original attempt: %+v %v", got, err)
+	}
+	if publish {
+		publishApplied(t, shard, db, mode, proof)
+		return
 	}
 	if mode == "service" {
 		// A deleted/replaced binding may reuse the resource ID. Only an

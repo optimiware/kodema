@@ -261,9 +261,6 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 		return nil, err
 	}
 
-	executionStore := executionstore.New(notifyingStore, environment.scanner)
-	engineState := executionstore.NewEngine(notifyingController)
-
 	factsPermission, err := bridges.NewPermissionSource(authorize.ExecOwnThreadContent, clock)
 	if err != nil {
 		return nil, err
@@ -356,6 +353,13 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	if err != nil {
 		return nil, err
 	}
+	kvStore, err := kv.NewStoreBackend(notifyingStore)
+	if err != nil {
+		return nil, err
+	}
+	executionStore, engineState := executionstore.NewPublishing(notifyingStore, environment.scanner, notifyingController, thread.Publisher{
+		Git: admissionRefHeads.Coding, Proofs: evidenceReader, ProofLock: platform.AppliedWorkLock, Objects: kvStore,
+	})
 	executionService, err := shellExecution.NewService(shellExecution.Config{
 		Clock:       clock,
 		IDs:         ids,
@@ -579,10 +583,6 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	if err != nil {
 		return nil, err
 	}
-	kvStore, err := kv.NewStoreBackend(notifyingStore)
-	if err != nil {
-		return nil, err
-	}
 	execReader, err := newControllerExecutionReader(environment.controller)
 	if err != nil {
 		return nil, err
@@ -613,11 +613,8 @@ func wireApp(ctx context.Context, builder *builder, environment *environment) (*
 	notifyingStore.onEvents = threadEmitter.ObserveEvents
 	notifyingController.onEvents = threadEmitter.ObserveEvents
 
-	// Enable only with managed receive enforcement (#181) AND atomic
-	// publication (#182). A configured read companion alone isn't sufficient.
-	const managedCodingReady = false
 	var coding *thread.CodingAdmission
-	if managedCodingReady && companion != nil {
+	if companion != nil {
 		coding = &thread.CodingAdmission{Reader: identityAdapter, Fences: taskAdapter,
 			Workspace: thread.GitWorkspace{Reader: admissionRefHeads.Coding}}
 	}

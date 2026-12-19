@@ -7,6 +7,7 @@ import (
 	"github.com/optimiware/kodema/internal/control/execution"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
+	"github.com/optimiware/kodema/internal/engine"
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
@@ -26,6 +27,17 @@ func (s *Store) Transition(ctx context.Context, unit execution.TransitionUnit) (
 	}
 	if _, err := id.ParseExecutionID(string(unit.ExecutionID)); err != nil {
 		return execution.TransitionResult{}, fault.Wrap(fault.InvalidInput, "transition execution id is invalid", err)
+	}
+	if unit.Commit.NextActionState == engine.ActionSucceeded {
+		row, err := s.executor.Read(ctx, scope, tableExecutions, string(unit.Commit.ExecutionID))
+		if err != nil {
+			return execution.TransitionResult{}, err
+		}
+		if _, producer, err := codingAction(row, unit.Commit); err != nil {
+			return execution.TransitionResult{}, err
+		} else if producer {
+			return execution.TransitionResult{}, fault.New(fault.Forbidden, "producer requires verified settlement")
+		}
 	}
 	result := execution.TransitionResult{
 		ExecutionVersion: unit.ExpectedExecutionVersion + 1,

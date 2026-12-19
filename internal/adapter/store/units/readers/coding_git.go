@@ -162,6 +162,11 @@ func (g *CodingGit) WithObservation(ctx context.Context, req observation.Request
 		return err
 	}
 	if observationErr != nil {
+		// A live refusal of strict ancestry is a bad producer result. Keep
+		// conflicts on the SQL fence or authority above retryable instead.
+		if class, _ := fault.ClassOf(observationErr); req.RequireDescendant && class == fault.VersionConflict {
+			return fault.New(fault.InvalidInput, "Git did not confirm strict descent from the admitted checkout")
+		}
 		return observationErr
 	}
 	if !result.Matches(q) {

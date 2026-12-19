@@ -735,6 +735,7 @@ func (s *Service) Resolve(ctx context.Context, command ResolveCommand) (ResolveR
 		}
 	}
 	unit := ResolveUnit{
+		Respondent:               command.Actor,
 		Owner:                    command.Scope,
 		ExecutionID:              command.ExecutionID,
 		ActionID:                 command.ActionID,
