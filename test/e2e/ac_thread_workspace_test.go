@@ -244,7 +244,7 @@ func (i *live) workspaceClient(t *testing.T, token harness.Secret) *client.HTTPT
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &client.HTTPTransport{BaseURL: i.config.APIURL, RoundTripper: rt, Source: staticCredentialSource{token: token, expiry: time.Now().Add(time.Hour)}}
+	return &client.HTTPTransport{BaseURL: i.config.APIURL, RoundTripper: rt, Retry: client.RetryPolicy{MaxAttempts: 3, BaseDelay: 100 * time.Millisecond, MaxDelay: time.Second}, Source: staticCredentialSource{token: token, expiry: time.Now().Add(time.Hour)}}
 }
 
 func (i *live) compareWorkspace(ctx context.Context, t *testing.T, token harness.Secret, rest api.ThreadReadResult) {

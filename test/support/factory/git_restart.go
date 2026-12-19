@@ -41,6 +41,13 @@ import (
 // report-recovery sweep has been started.
 func (fixture *GitFixture) Restart(t testing.TB) {
 	t.Helper()
+	fixture.RestartDuring(t, nil)
+}
+
+// RestartDuring runs the probe after the old process exits and before the
+// listener is rebound. No request can accidentally hit either Git instance.
+func (fixture *GitFixture) RestartDuring(t testing.TB, offline func()) {
+	t.Helper()
 	if fixture == nil || fixture.service == nil || fixture.service.plan == nil {
 		t.Fatalf("factory: the Git fixture has no running service to restart")
 	}
@@ -52,6 +59,9 @@ func (fixture *GitFixture) Restart(t testing.TB) {
 	address := listener.Addr().String()
 	if err := current.close(); err != nil {
 		t.Fatalf("factory: stop the Git service for restart: %v", err)
+	}
+	if offline != nil {
+		offline()
 	}
 
 	rebound, err := listenAgain(address, 15*time.Second)
