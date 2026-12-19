@@ -127,6 +127,7 @@ actions:
 	if got := read(); got.WorkRevision != 0 || got.WorkCommit != "" {
 		t.Fatal("report or restart published unconfirmed work")
 	}
+	pending = h.waitActionRunning(t, start.ExecutionID, "implement")
 	summary := decodeResult[api.KVPutResult](h.Harness, h.MustREST(token, "kv.put", api.KVPutRequest{ProjectID: factory.ProjectID, Text: new("summary")}, nil, "summary"))
 	resolve := api.ExecutionRequestResolveRequest{ExecutionID: start.ExecutionID, ActionID: action.ActionID, ExpectedActionVersion: action.Version,
 		Decision: "pass", Outputs: map[string]string{"candidate": candidate, "summary_key": "kv:sha256:" + strings.Repeat("a", 64)}}
@@ -144,9 +145,11 @@ actions:
 	}
 	review := h.waitActionRunning(t, start.ExecutionID, "review")
 	a := actionByName(t, review, "review")
+	// The controller activates this successor independently of pass. Use
+	// the request action guard, not an execution read spanning activation.
 	h.MustREST(h.ReviewerToken, "execution.request.resolve", api.ExecutionRequestResolveRequest{
 		ExecutionID: start.ExecutionID, ActionID: a.ActionID, ExpectedActionVersion: a.Version, Decision: "revise", Note: "add a test",
-	}, &review.Version, "revise")
+	}, nil, "revise")
 	h.RestartController()
 	reader := h.applyPipeline("read-revision", []byte(`writes_work_ref: false
 settles_thread: false
@@ -171,7 +174,7 @@ actions:
 	verify := actionByName(t, check, "verify")
 	h.MustREST(token, "execution.request.resolve", api.ExecutionRequestResolveRequest{
 		ExecutionID: stage.ExecutionID, ActionID: verify.ActionID, ExpectedActionVersion: verify.Version, Decision: "pass", Outputs: map[string]string{"candidate": thread.BaseCommit},
-	}, &check.Version, "check")
+	}, nil, "check")
 	h.waitExecutionSucceeded(t, stage.ExecutionID)
 	if got := read(); got.WorkRevision != 1 || got.WorkCommit != candidate || got.SummaryRef != summary.Key || got.WriterExecutionID != "" || len(got.Messages) != 1 || got.WorkExecutionID != start.ExecutionID || len(got.ExecutionHistory) != 2 {
 		t.Fatalf("after revise: %+v", got)
@@ -207,7 +210,7 @@ actions:
 		}
 		h.MustREST(token, "execution.request.resolve", api.ExecutionRequestResolveRequest{
 			ExecutionID: next.ExecutionID, ActionID: step.ActionID, ExpectedActionVersion: step.Version, Decision: decision, Outputs: map[string]string{"candidate": sha},
-		}, &run.Version, "answer-"+mode)
+		}, nil, "answer-"+mode)
 		got := read()
 		if got.WriterExecutionID != "" || got.WorkCommit != sha {
 			t.Fatalf("terminal %s: %+v", mode, got)
