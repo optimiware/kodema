@@ -397,7 +397,11 @@ async function readErrorBody(response: Response): Promise<unknown> {
 }
 
 function trimTrailingSlash(url: string): string {
-  return url.replace(/\/+$/, "");
+  let end = url.length;
+  while (end > 0 && url[end - 1] === "/") {
+    end--;
+  }
+  return url.slice(0, end);
 }
 
 const KODEMA_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;

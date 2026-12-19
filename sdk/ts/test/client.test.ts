@@ -48,6 +48,13 @@ describe("KodemaClient", () => {
     assert.equal(headers.get("X-Custom-App"), "kodema-web");
   });
 
+  it("trims only trailing slashes from the base URL", () => {
+    const prefix = "https://example.com/api//v1";
+    const client = new KodemaClient({ baseUrl: `${prefix}///` });
+    assert.equal(client.baseUrl, prefix);
+    assert.equal(new KodemaClient({ baseUrl: "///" }).baseUrl, "");
+  });
+
   it("exposes full envelope via invokeEnvelope and handles non-enveloped endpoints", async () => {
     const client = new KodemaClient({
       baseUrl: "https://127.0.0.1:8443/",
