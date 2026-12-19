@@ -915,6 +915,12 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 	if err != nil {
 		return fmt.Errorf("load harness action checkpoint: %w", err)
 	}
+	if found && existing.Stage == ActionStageFailureReady {
+		if existing.ThreadID != threadID {
+			return servicekit.ErrStaleVersion
+		}
+		return a.finishFailure(callCtx, scanned, current, action, existing)
+	}
 	if found && (existing.Resolved || existing.Stage == ActionStageResolved) {
 		a.clearFailedAttempts(key)
 		return nil
@@ -941,7 +947,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			"thread_id", threadID,
 			"error", err,
 		)
-		return a.failTurnTerminally(callCtx, scanned, current, action, "", threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "invalid_subject: ", err, err.Error())
+		return a.failTurnTerminally(callCtx, scanned, current, action, "", threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "invalid_subject: ", err.Error())
 	}
 
 	writesAllowed := writesWorkRefAllowed(current)
@@ -955,11 +961,11 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 			"mode", string(subject.Mode),
 			"error", refusedErr,
 		)
-		return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "writes_work_ref_forbidden: ", refusedErr, refusedErr.Error())
+		return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "writes_work_ref_forbidden: ", refusedErr.Error())
 	}
 
 	failCoding := func(cause error) error {
-		return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "coding_context: ", cause, cause.Error())
+		return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "coding_context: ", cause.Error())
 	}
 	lease := producerLease(current, action)
 	if found && lease != nil && (existing.Stage != "" || existing.Pushed) && (existing.Lease == nil || *existing.Lease != *lease || existing.Branch != current.WorkOrder.WorkRef || !isValidCommitSHA(existing.Candidate)) {
@@ -1132,7 +1138,7 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 		if a.needsSandbox(subject) {
 			sandboxReq, reqErr := a.buildSandboxRequest(scanned, subject, threadID, remaining)
 			if reqErr != nil {
-				return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "sandbox_config_error: ", reqErr, reqErr.Error())
+				return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "sandbox_config_error: ", reqErr.Error())
 			}
 			if coding {
 				checkout.Branch = current.WorkOrder.WorkRef
@@ -1201,7 +1207,7 @@ git rev-parse HEAD`)
 	} else if subject.Repository != "" {
 		if a.worktrees == nil {
 			wtErr := fmt.Errorf("harness request names repository %q but no worktree manager is configured", subject.Repository)
-			return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "worktree_config_error: ", wtErr, wtErr.Error())
+			return a.failTurnTerminally(callCtx, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, "worktree_config_error: ", wtErr.Error())
 		}
 		a.logger.Info("harness preparing task worktree",
 			"driver", a.driver.Name(),
@@ -1222,23 +1228,7 @@ git rev-parse HEAD`)
 				a.publishProgress(context.WithoutCancel(callCtx), scanned.ExecutionID, scanned.ActionID, threadID, "", string(subject.Mode), "worktree_failed", redactedErr, 0)
 				recordFailedTurn("", "", "", nil, err.Error())
 				note := truncateString("worktree_base_ref_unborn: "+redactedErr, maxResolveNoteBytes)
-				if resolveErr := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionFail, nil, note); resolveErr == nil {
-					a.clearFailedAttempts(key)
-					if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), ActionRecord{
-						TenantID:    a.tenant,
-						ProjectID:   a.project,
-						ExecutionID: scanned.ExecutionID,
-						ActionID:    scanned.ActionID,
-						ThreadID:    threadID,
-						Stage:       ActionStageResolved,
-						Resolved:    true,
-						UpdatedAt:   a.clock.Now(),
-					}); saveErr != nil {
-						return fmt.Errorf("persist harness worktree-failed checkpoint: %w", saveErr)
-					}
-					return nil
-				}
-				return fmt.Errorf("prepare task worktree: %w", err)
+				return a.claimFailure(callCtx, scanned, current, action, ActionRecord{ThreadID: threadID}, note)
 			}
 			wrapped := fmt.Errorf("prepare task worktree: %w", err)
 			return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, "", "", "", nil, turnMetricsSnapshot{}, wrapped, "")
@@ -1610,24 +1600,7 @@ git rev-parse HEAD`)
 				a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentThreadID, false, agentReq)
 			}
 			note := truncateString("budget_exceeded: "+redactedErr, maxResolveNoteBytes)
-			if resolveErr := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionFail, nil, note); resolveErr == nil {
-				a.clearFailedAttempts(key)
-				if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), ActionRecord{
-					TenantID:    a.tenant,
-					ProjectID:   a.project,
-					ExecutionID: scanned.ExecutionID,
-					ActionID:    scanned.ActionID,
-					ThreadID:    threadID,
-					SessionID:   sessionID,
-					Stage:       ActionStageResolved,
-					Resolved:    true,
-					UpdatedAt:   a.clock.Now(),
-				}); saveErr != nil {
-					return fmt.Errorf("persist harness budget-exceeded checkpoint: %w", saveErr)
-				}
-				return nil
-			}
-			return err
+			return a.claimFailure(callCtx, scanned, current, action, ActionRecord{ThreadID: threadID, SessionID: sessionID, TranscriptKey: transcriptKey}, note)
 		}
 		proxyNonTransient, _ := proxyBinding.LastNonTransientError()
 		return a.handleTurnFailure(callCtx, existing, scanned, current, action, subject.Mode, threadID, commentThreadID, sessionID, prompt, resp.Text, resp.ToolSummary, telemetry.snapshot(), err, proxyNonTransient)
@@ -2017,24 +1990,7 @@ func (a *Adapter) handleSandboxFailure(
 		a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentThreadID, false, agentReq)
 	}
 	note := truncateString("sandbox_terminated: "+redactedErr, maxResolveNoteBytes)
-	if resolveErr := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionFail, nil, note); resolveErr == nil {
-		a.clearFailedAttempts(turnKey(scanned.ExecutionID, scanned.ActionID))
-		if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), ActionRecord{
-			TenantID:    a.tenant,
-			ProjectID:   a.project,
-			ExecutionID: scanned.ExecutionID,
-			ActionID:    scanned.ActionID,
-			ThreadID:    threadID,
-			SessionID:   sessionID,
-			Stage:       ActionStageResolved,
-			Resolved:    true,
-			UpdatedAt:   a.clock.Now(),
-		}); saveErr != nil {
-			return fmt.Errorf("persist harness sandbox-terminated checkpoint: %w", saveErr)
-		}
-		return nil
-	}
-	return deathErr
+	return a.claimFailure(callCtx, scanned, current, action, ActionRecord{ThreadID: threadID, SessionID: sessionID, TranscriptKey: transcriptKey}, note)
 }
 
 func (a *Adapter) handleTurnFailure(
@@ -2067,7 +2023,7 @@ func (a *Adapter) handleTurnFailure(
 		return a.failTurnTerminally(
 			callCtx, scanned, current, action, mode,
 			threadID, commentThreadID, sessionID, prompt, responseText, toolSummary, metrics,
-			"turn_failed: ", turnErr, detail,
+			"turn_failed: ", detail,
 		)
 	}
 
@@ -2091,7 +2047,7 @@ func (a *Adapter) handleTurnFailure(
 		return a.failTurnTerminally(
 			callCtx, scanned, current, action, mode,
 			threadID, commentThreadID, sessionID, prompt, responseText, toolSummary, metrics,
-			"turn_failed: ", turnErr, exhaustedDetail,
+			"turn_failed: ", exhaustedDetail,
 		)
 	}
 
@@ -2120,7 +2076,6 @@ func (a *Adapter) failTurnTerminally(
 	toolSummary []string,
 	metrics turnMetricsSnapshot,
 	notePrefix string,
-	rawErr error,
 	detailText string,
 ) error {
 	redactedDetail := RedactSecrets(detailText)
@@ -2154,25 +2109,37 @@ func (a *Adapter) failTurnTerminally(
 		a.publishThreadFrameBestEffort(context.WithoutCancel(callCtx), commentThreadID, false, agentReq)
 	}
 	note := truncateString(notePrefix+redactedDetail, maxResolveNoteBytes)
-	if resolveErr := a.resolveRequest(callCtx, scanned, current, action, servicekit.DecisionFail, nil, note); resolveErr == nil {
-		a.clearFailedAttempts(turnKey(scanned.ExecutionID, scanned.ActionID))
-		if saveErr := a.store.SaveAction(context.WithoutCancel(callCtx), ActionRecord{
-			TenantID:      a.tenant,
-			ProjectID:     a.project,
-			ExecutionID:   scanned.ExecutionID,
-			ActionID:      scanned.ActionID,
-			ThreadID:      threadID,
-			SessionID:     sessionID,
-			Stage:         ActionStageResolved,
-			TranscriptKey: transcriptKey,
-			Resolved:      true,
-			UpdatedAt:     a.clock.Now(),
-		}); saveErr != nil {
-			return fmt.Errorf("persist harness failed-turn checkpoint: %w", saveErr)
-		}
-		return nil
+	return a.claimFailure(callCtx, scanned, current, action, ActionRecord{ThreadID: threadID, SessionID: sessionID, TranscriptKey: transcriptKey}, note)
+}
+
+// Claim failure under the same lock as push intent and prepared outputs.
+// A stale provider must lose before it can send a competing remote decision.
+func (a *Adapter) claimFailure(ctx context.Context, item api.InboxItem, exec api.ExecutionInspectResult, action api.ExecutionAction, record ActionRecord, note string) error {
+	record.TenantID, record.ProjectID = a.tenant, a.project
+	record.ExecutionID, record.ActionID = exec.ExecutionID, action.ActionID
+	record.Stage = ActionStageFailureReady
+	record.Failure = &failureClaim{Assignment: action.Assignment, ActionVersion: action.Version, Note: truncateUTF8(RedactSecrets(note), maxResolveNoteBytes)}
+	record.UpdatedAt = a.clock.Now()
+	if err := a.store.SaveAction(ctx, record); err != nil {
+		return fmt.Errorf("claim harness failure: %w", err)
 	}
-	return rawErr
+	return a.finishFailure(ctx, item, exec, action, record)
+}
+
+// A lost response replays only the frozen failure for the same assignment.
+func (a *Adapter) finishFailure(ctx context.Context, item api.InboxItem, exec api.ExecutionInspectResult, action api.ExecutionAction, record ActionRecord) error {
+	claim := record.Failure
+	if claim.Assignment != action.Assignment || claim.ActionVersion != action.Version {
+		return servicekit.ErrStaleVersion
+	}
+	if err := a.resolveRequest(ctx, item, exec, action, servicekit.DecisionFail, nil, claim.Note); err != nil {
+		return err
+	}
+	a.clearFailedAttempts(turnKey(item.ExecutionID, item.ActionID))
+	record.Stage = ActionStageResolved
+	record.Resolved = true
+	record.UpdatedAt = a.clock.Now()
+	return a.store.SaveAction(context.WithoutCancel(ctx), record)
 }
 
 func (a *Adapter) recordTransientFailureAttempt(
@@ -2553,6 +2520,9 @@ func (a *Adapter) resolveRequest(
 	}
 	if refreshedAction.Assignment != "service/"+string(a.serviceID) {
 		return nil
+	}
+	if decision == servicekit.DecisionFail && refreshedAction.Version != action.Version {
+		return servicekit.ErrStaleVersion
 	}
 	if current.WorkOrder != nil && current.WorkOrder.Version == 2 && !sameCodingRequest(current, refreshed, action) {
 		return servicekit.ErrStaleVersion

@@ -390,11 +390,19 @@ const (
 	ActionStagePushIntent   = "push_intent"
 	ActionStagePushed       = "pushed"
 	ActionStageOutputsReady = "outputs_ready"
+	ActionStageFailureReady = "failure_ready"
 	ActionStageResolved     = "resolved"
 )
 
+type failureClaim struct {
+	Assignment    string `json:"assignment"`
+	ActionVersion uint64 `json:"action_version"`
+	Note          string `json:"note"`
+}
+
 // ActionRecord persists per-action completion and idempotency facts.
 type ActionRecord struct {
+	Failure        *failureClaim         `json:"failure,omitempty"`
 	Lease          *api.VerifiedWorkPush `json:"lease,omitempty"`
 	ChildID        string                `json:"child_id,omitempty"`
 	TenantID       id.TenantID           `json:"tenant_id"`
@@ -442,6 +450,12 @@ func (record ActionRecord) Validate() error {
 		}
 	}
 	switch record.Stage {
+	case ActionStageFailureReady:
+		if record.Failure == nil || record.Failure.Assignment == "" || record.Failure.ActionVersion == 0 ||
+			record.Failure.Note == "" || len(record.Failure.Note) > maxResolveNoteBytes ||
+			record.Pushed || record.Resolved || len(record.Outputs) != 0 {
+			return fmt.Errorf("invalid harness failure claim")
+		}
 	case ActionStagePushIntent:
 		if record.Lease == nil || record.Candidate == record.Lease.CheckoutCommit || record.Pushed || record.Resolved {
 			return fmt.Errorf("incomplete managed push intent")

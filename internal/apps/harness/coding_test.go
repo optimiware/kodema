@@ -172,8 +172,20 @@ func (c *pushCounter) Run(ctx context.Context, cmd servicekit.GitCommand) (servi
 }
 
 func TestManagedCheckpointInterleavedAdapters(t *testing.T) {
-	for _, crashAt := range []string{ActionStagePushed, ActionStageOutputsReady, ActionStageResolved} {
-		t.Run(crashAt, func(t *testing.T) {
+	for _, tc := range []struct {
+		crashAt     string
+		losingError error
+	}{
+		{ActionStagePushed, errors.New("temporary transport failure")},
+		{ActionStageOutputsReady, errors.New("temporary transport failure")},
+		{ActionStageResolved, errors.New("temporary transport failure")},
+		{ActionStagePushed, ErrNonTransientTurn},
+		{ActionStageOutputsReady, ErrNonTransientTurn},
+		{ActionStageResolved, ErrNonTransientTurn},
+		{ActionStageOutputsReady, ErrBudgetExceeded},
+	} {
+		crashAt := tc.crashAt
+		t.Run(crashAt+"/"+tc.losingError.Error(), func(t *testing.T) {
 			f := newCodingFixture(t)
 			counter := &pushCounter{GitCommandExecutor: f.manager.executor}
 			f.manager.executor = counter
@@ -195,11 +207,16 @@ func TestManagedCheckpointInterleavedAdapters(t *testing.T) {
 				if err := a.RunOnce(ctx); err == nil || !strings.Contains(err.Error(), "crash") {
 					t.Fatalf("expected crash: %v", err)
 				}
-				return TurnResult{}, errors.New("temporary transport failure")
+				return TurnResult{}, tc.losingError
 			}})
 			loser.maxTurnAttempts = 1
 			if err := loser.RunOnce(t.Context()); !errors.Is(err, servicekit.ErrStaleVersion) {
-				t.Fatalf("stale counter write: %v", err)
+				t.Fatalf("stale failure write: %v", err)
+			}
+			for _, r := range f.resolves {
+				if r.Decision != servicekit.DecisionPass {
+					t.Fatalf("loser submitted remote failure: %+v", r)
+				}
 			}
 			s := reopen()
 			current, found, err := s.LoadAction(t.Context(), "tenant", "project", "e1", "a1")
@@ -245,6 +262,62 @@ func TestManagedCheckpointInterleavedAdapters(t *testing.T) {
 				t.Fatal("wrong resumed candidate")
 			}
 		})
+	}
+}
+
+type crashAfterFailureClaim struct{ StateStore }
+
+func (s crashAfterFailureClaim) SaveAction(ctx context.Context, record ActionRecord) error {
+	if err := s.StateStore.SaveAction(ctx, record); err != nil {
+		return err
+	}
+	if record.Stage == ActionStageFailureReady {
+		return errors.New("crash after claim")
+	}
+	return nil
+}
+
+func TestFailureClaimWinsBeforeRemoteResolution(t *testing.T) {
+	f := newCodingFixture(t)
+	counter := &pushCounter{GitCommandExecutor: f.manager.executor}
+	f.manager.executor = counter
+	failing := &fakeDriver{name: "claude", fn: func(context.Context, TurnRequest, func(TurnEvent)) (TurnResult, error) {
+		return TurnResult{}, fmt.Errorf("%w: permanent rejection", ErrNonTransientTurn)
+	}}
+	// The successful provider started first, but cannot push after another
+	// worker persisted a failure and died just before request resolution.
+	late := f.adapter(t, &fakeDriver{name: "codex", fn: func(ctx context.Context, r TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+		a := f.adapter(t, failing)
+		a.store = crashAfterFailureClaim{f.store}
+		if err := a.RunOnce(ctx); err == nil || !strings.Contains(err.Error(), "crash after claim") {
+			t.Fatalf("expected crash: %v", err)
+		}
+		return TurnResult{Text: "late success"}, os.WriteFile(filepath.Join(r.Workdir, "fix"), []byte("ok"), 0600)
+	}})
+	if err := late.RunOnce(t.Context()); !errors.Is(err, servicekit.ErrStaleVersion) {
+		t.Fatalf("late success: %v", err)
+	}
+	if len(f.resolves) != 0 || counter.count != 0 {
+		t.Fatal("remote effect before restart")
+	}
+	store, err := NewFileStateStore(filepath.Dir(f.store.actionsDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, _, err := store.LoadAction(t.Context(), "tenant", "project", "e1", "a1")
+	if err != nil || record.Stage != ActionStageFailureReady || !strings.Contains(record.Failure.Note, "permanent rejection") {
+		t.Fatalf("lost claim: %v", err)
+	}
+	restarted := f.adapter(t, failing)
+	restarted.store = store
+	if err = restarted.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err = restarted.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(failing.reqs) != 1 || counter.count != 0 || len(f.resolves) != 1 || f.resolves[0].Decision != servicekit.DecisionFail || f.resolves[0].Note != record.Failure.Note {
+		t.Fatalf("wrong failure replay: %+v", f.resolves)
 	}
 }
 

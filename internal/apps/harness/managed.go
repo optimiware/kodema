@@ -9,20 +9,13 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/apps/kit/sandbox"
-	"github.com/optimiware/kodema/internal/apps/kit/servicekit"
 )
 
 // A branch read cannot distinguish our push from another actor's. Preserve
 // the intent and surface drift, even if the live tip equals our proposal.
 func (a *Adapter) reportUncertainPush(ctx context.Context, item api.InboxItem, exec api.ExecutionInspectResult, action api.ExecutionAction, record ActionRecord) error {
 	note := "revision_drift: managed push unconfirmed; reconcile candidate " + record.Candidate + " before retrying"
-	if err := a.resolveRequest(ctx, item, exec, action, servicekit.DecisionFail, nil, note); err != nil {
-		return err
-	}
-	record.Stage = ActionStageResolved
-	record.Resolved = true
-	record.UpdatedAt = a.clock.Now()
-	return a.store.SaveAction(context.WithoutCancel(ctx), record)
+	return a.claimFailure(ctx, item, exec, action, record, note)
 }
 
 func producerLease(exec api.ExecutionInspectResult, action api.ExecutionAction) *api.VerifiedWorkPush {

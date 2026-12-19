@@ -200,7 +200,14 @@ func canAdvanceAction(current, next ActionRecord) bool {
 	if current.Resolved || current.Stage == ActionStageResolved {
 		return false
 	}
+	if current.Stage == ActionStageFailureReady {
+		return next.Stage == ActionStageResolved && next.Resolved && !next.Pushed && len(next.Outputs) == 0 &&
+			next.Failure != nil && *current.Failure == *next.Failure && sameActionEffect(current, next)
+	}
 	if current.Lease == nil {
+		if next.Stage == ActionStageFailureReady {
+			return current.Stage == "" && !current.Pushed && next.Lease == nil
+		}
 		if next.Lease == nil {
 			return next.Stage != "" || (current.Stage == "" && !current.Pushed && next.FailedAttempts >= current.FailedAttempts)
 		}
@@ -211,16 +218,14 @@ func canAdvanceAction(current, next ActionRecord) bool {
 		return next.Stage == ActionStagePushIntent ||
 			next.Stage == ActionStagePushed && next.Candidate == next.Lease.OldTip && next.Candidate != ""
 	}
-	if next.Lease == nil || *current.Lease != *next.Lease || current.ThreadID != next.ThreadID ||
-		current.ChildID != next.ChildID || current.Branch != next.Branch || current.Candidate != next.Candidate ||
-		next.Resolved != (next.Stage == ActionStageResolved) {
+	if !sameActionEffect(current, next) || next.Resolved != (next.Stage == ActionStageResolved) {
 		return false
 	}
 	switch current.Stage {
 	case ActionStagePushIntent:
 		// An unconfirmed effect can only settle as an explicit failure.
 		return next.Stage == ActionStagePushed && next.Pushed ||
-			next.Stage == ActionStageResolved && !next.Pushed && len(next.Outputs) == 0
+			next.Stage == ActionStageFailureReady
 	case ActionStagePushed:
 		return next.Stage == ActionStageOutputsReady && current.Pushed == next.Pushed
 	case ActionStageOutputsReady:
@@ -228,6 +233,12 @@ func canAdvanceAction(current, next ActionRecord) bool {
 	default:
 		return false
 	}
+}
+
+func sameActionEffect(current, next ActionRecord) bool {
+	return current.ThreadID == next.ThreadID && current.ChildID == next.ChildID && current.Branch == next.Branch &&
+		current.Candidate == next.Candidate && (current.Lease == next.Lease ||
+		current.Lease != nil && next.Lease != nil && *current.Lease == *next.Lease)
 }
 
 func (store *FileStateStore) taskPath(tenant id.TenantID, project id.ProjectID, threadID string) string {
