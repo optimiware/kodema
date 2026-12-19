@@ -196,7 +196,7 @@ func (adapter *Task) ReadCodingFence(ctx context.Context, scope tenancy.Scope, i
 	return readers.ReadCodingFence(ctx, adapter.executor, scope, identity)
 }
 
-func (adapter *Task) ReadThreadReceipt(ctx context.Context, key receipt.Key, content receipt.Content) ([]byte, error) {
+func (adapter *Task) ReadThreadReceipt(ctx context.Context, key receipt.Key, content receipt.Content, kind identity.PrincipalKind) ([]byte, error) {
 	lookup, err := readers.NewReceiptLookup(adapter.scanner)
 	if err != nil {
 		return nil, err
@@ -209,7 +209,7 @@ func (adapter *Task) ReadThreadReceipt(ctx context.Context, key receipt.Key, con
 	if !ok {
 		return nil, fault.New(fault.InternalFailure, "unknown thread receipt operation")
 	}
-	read := authorize.AuthorityRead{Operation: op.Name, Required: op.Requires, Check: authorize.CheckMembership,
+	read := authorize.AuthorityRead{Operation: op.Name, Required: thread.ReplayGrant(op.Requires, kind), Check: authorize.CheckMembership,
 		PrincipalID: key.PrincipalID, Scope: tenancy.Scope{TenantID: key.TenantID, ProjectID: key.ProjectID}}
 	if _, err := authorityLocks(ctx, adapter.executor, adapter.scanner, []authorize.AuthorityRead{read}, authorityContext{}); err != nil {
 		return nil, err

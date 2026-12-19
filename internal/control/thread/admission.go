@@ -11,6 +11,7 @@ import (
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
 	"github.com/optimiware/kodema/internal/control/store"
@@ -64,17 +65,17 @@ func validHandoffText(text string) bool {
 // changed execution, pipeline, default or workspace. The store reader checks
 // result visibility, not first-use conditions like the failed-current gate.
 type commandReceipts interface {
-	ReadThreadReceipt(context.Context, receipt.Key, receipt.Content) ([]byte, error)
+	ReadThreadReceipt(context.Context, receipt.Key, receipt.Content, identity.PrincipalKind) ([]byte, error)
 }
 
-func recoverCommand[R any](ctx context.Context, s *Service, scope tenancy.Scope, actor id.PrincipalID, operation authorize.OperationName, key string, content receipt.Content) (R, bool, error) {
+func recoverCommand[R any](ctx context.Context, s *Service, scope tenancy.Scope, actor authorize.Principal, operation authorize.OperationName, key string, content receipt.Content) (R, bool, error) {
 	var result R
 	reader, ok := s.reader.(commandReceipts)
 	if !ok {
 		return result, false, nil
 	}
 	data, err := reader.ReadThreadReceipt(ctx, receipt.Key{Operation: string(operation), TenantID: scope.TenantID,
-		ProjectID: scope.ProjectID, PrincipalID: actor, CallerKey: key}, content)
+		ProjectID: scope.ProjectID, PrincipalID: actor.ID, CallerKey: key}, content, actor.Kind)
 	if err != nil || data == nil {
 		return result, false, err
 	}

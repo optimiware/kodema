@@ -330,6 +330,9 @@ func recordedCommand[C, R any](ctx context.Context, deps Dependencies, call ops.
 		}
 		authority := call
 		authority.Operation.Authority = nil
+		if call.Operation.Family == authorize.FamilyThread {
+			authority.Operation.Requires = thread.ReplayGrant(authority.Operation.Requires, call.Principal.Kind)
+		}
 		if start, ok := any(cmd).(thread.StartCommand); ok && !start.AllowsOperatorRetry() {
 			// Only a guards-only command could have been an operator retry.
 			// A demotion cannot recover a prior unconditional Build grant.

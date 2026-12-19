@@ -560,8 +560,9 @@ func (s *holdThreadCommit) Execute(ctx context.Context, scope tenancy.Scope, u s
 }
 
 func TestBuildTransactionWinnerRechecksVisibility(t *testing.T) {
-	for _, revoke := range []bool{false, true} {
-		t.Run(map[bool]string{false: "allowed", true: "revoked"}[revoke], func(t *testing.T) {
+	for _, change := range []string{"allowed", "revoked", "replaced-by-service"} {
+		t.Run(change, func(t *testing.T) {
+			revoke := change != "allowed"
 			hold := &holdThreadCommit{ready: make(chan struct{}), resume: make(chan struct{})}
 			ws := &storetest.SeededWorkspace{Target: strings.Repeat("a", 40)}
 			h := newHarnessWithTaskStore(t, imageResolver{}, &thread.CodingAdmission{Workspace: ws}, func(inner store.Executor) store.Executor {
@@ -601,6 +602,11 @@ func TestBuildTransactionWinnerRechecksVisibility(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if change == "replaced-by-service" {
+				if _, err := h.invokeKey(t, testToken, "service.create", `{"service_id":"bob","roles":["engineer"]}`, "replacement", map[string]string{"project": testProject}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			close(hold.resume)
 			loser := <-done
 			if revoke {
@@ -615,6 +621,29 @@ func TestBuildTransactionWinnerRechecksVisibility(t *testing.T) {
 				t.Fatalf("receipt race repeated work or lost decision: %v", ws.Outcomes)
 			}
 		})
+	}
+}
+
+func TestAdminWithOperatorGrantCanStartBuild(t *testing.T) {
+	ws := &storetest.SeededWorkspace{Target: strings.Repeat("a", 40)}
+	h := newHarnessWithWorkspace(t, imageResolver{}, &thread.CodingAdmission{Workspace: ws})
+	seedBuild(t, h)
+	bob := h.principals.principals["bob"]
+	bob.Roles = []tenancy.Role{tenancy.RoleAdmin, tenancy.RoleOperator}
+	h.principals.principals["bob"] = bob
+	if _, err := h.store.Execute(t.Context(), bob.Scope, store.Unit{Writes: []store.Write{{
+		Table: "memberships", ID: "member-bob", ExpectVersion: 1, Values: map[string]any{"roles": []byte(`["admin","operator"]`)},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := h.invoke(t, "bob", "thread.create", `{"title":"Cart"}`, map[string]string{"project": testProject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created api.ThreadCreateResult
+	decodeResult(t, raw, &created)
+	if _, err := h.invokeVersion(t, "bob", "thread.start", `{"intent":"build","instruction":"Fix."}`, created.LifecycleVersion, map[string]string{"thread": created.ThreadID}); err != nil {
+		t.Fatal(err)
 	}
 }
 

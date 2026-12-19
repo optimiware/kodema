@@ -135,7 +135,7 @@ func (service *Service) Create(ctx context.Context, command CreateCommand) (Crea
 	if command.Start && command.PipelineID == "" && command.Run.Intent != api.IntentBuild {
 		return CreateResult{}, fault.New(fault.InvalidInput, "create_and_start requires a selected pipeline")
 	}
-	if result, hit, err := recoverCommand[CreateResult](ctx, service, command.Scope, actor.ID, operation, command.CallerKey, command.Content); hit || err != nil {
+	if result, hit, err := recoverCommand[CreateResult](ctx, service, command.Scope, actor, operation, command.CallerKey, command.Content); hit || err != nil {
 		result.Replayed = hit
 		return result, err
 	}
@@ -414,7 +414,7 @@ func (service *Service) Start(ctx context.Context, command StartCommand) (StartR
 	if operator && !command.AllowsOperatorRetry() {
 		return StartResult{}, fault.New(fault.Forbidden, "operator retries cannot override the failed execution")
 	}
-	if result, hit, err := recoverCommand[StartResult](ctx, service, command.Scope, actor.ID, operation, command.CallerKey, command.Content); hit || err != nil {
+	if result, hit, err := recoverCommand[StartResult](ctx, service, command.Scope, actor, operation, command.CallerKey, command.Content); hit || err != nil {
 		result.Replayed = hit
 		return result, err
 	}
@@ -614,7 +614,7 @@ func (service *Service) Restart(ctx context.Context, command RestartCommand) (Re
 	if err != nil {
 		return RestartResult{}, err
 	}
-	if result, hit, err := recoverCommand[RestartResult](ctx, service, command.Scope, actor.ID, operation, command.CallerKey, command.Content); hit || err != nil {
+	if result, hit, err := recoverCommand[RestartResult](ctx, service, command.Scope, actor, operation, command.CallerKey, command.Content); hit || err != nil {
 		result.Replayed = hit
 		return result, err
 	}
@@ -822,7 +822,7 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 	if err != nil {
 		return AskResult{}, err
 	}
-	if result, hit, err := recoverCommand[AskResult](ctx, service, command.Scope, actor.ID, operation, command.CallerKey, command.Content); hit || err != nil {
+	if result, hit, err := recoverCommand[AskResult](ctx, service, command.Scope, actor, operation, command.CallerKey, command.Content); hit || err != nil {
 		result.Replayed = hit
 		return result, err
 	}
@@ -1009,7 +1009,7 @@ func (service *Service) Reply(ctx context.Context, command ReplyCommand) (ReplyR
 	if actor.Kind == identity.KindService && (command.Actor.Version == 0 || command.Actor.Version != actor.Version) {
 		return ReplyResult{}, fault.New(fault.Forbidden, "respondent credential changed")
 	}
-	if result, hit, err := recoverCommand[ReplyResult](ctx, service, command.Scope, actor.ID, operation, command.CallerKey, command.Content); hit || err != nil {
+	if result, hit, err := recoverCommand[ReplyResult](ctx, service, command.Scope, actor, operation, command.CallerKey, command.Content); hit || err != nil {
 		result.Replayed = hit
 		return result, err
 	}
@@ -1938,6 +1938,9 @@ func (service *Service) initiatorStartRead(ctx context.Context, scope tenancy.Sc
 // A start membership check must not re-evaluate the same ID through the
 // other principal kind if a grant disappears during admission.
 func starterGrant(requires authorize.Requires, kind identity.PrincipalKind) authorize.Requires {
+	if kind != identity.KindExecution {
+		requires.Execution = authorize.ExecNone
+	}
 	if kind != identity.KindService {
 		requires.ServiceRoles = nil
 		requires.AnyEnabledService = false
@@ -1946,6 +1949,12 @@ func starterGrant(requires authorize.Requires, kind identity.PrincipalKind) auth
 		requires.HumanRoles = nil
 	}
 	return requires
+}
+
+// ReplayGrant limits result visibility to the original authenticated kind
+// even if a different principal now occupies the same ID.
+func ReplayGrant(requires authorize.Requires, kind identity.PrincipalKind) authorize.Requires {
+	return starterGrant(requires, kind)
 }
 
 // UnconditionalStartRequires returns the thread.start grant set without the
