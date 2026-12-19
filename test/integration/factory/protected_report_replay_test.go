@@ -417,7 +417,14 @@ func reportReplayGoldenSubject(t *testing.T, evidence protectedGoldenEvidence) a
 // reportReplayRequest renders one public report request from the actual run.
 func reportReplayRequest(t *testing.T, evidence protectedGoldenEvidence, verificationID string, subject api.Subject) api.ReportRequest {
 	t.Helper()
+	// A different genuine verification cannot carry the first approval's
+	// linkage. Only exact replays include the original journal proof.
+	var proof *api.GitUpdateEvidence
+	if verificationID == evidence.protectedJournal.VerificationID {
+		proof = evidence.protectedJournal.Evidence
+	}
 	return api.ReportRequest{
+		GitEvidence:    proof,
 		ResourceID:     evidence.verification.ResourceID,
 		SourceEventID:  evidence.protectedJournal.SourceEventID,
 		EventType:      "git.ref.updated",
@@ -859,6 +866,7 @@ func (effect reportEffect) reportRequest(t *testing.T) api.ReportRequest {
 		t.Fatalf("report effect carries no reportable subject")
 	}
 	return api.ReportRequest{
+		GitEvidence:    effect.journal.Evidence,
 		ResourceID:     effect.verification.ResourceID,
 		SourceEventID:  effect.journal.SourceEventID,
 		EventType:      "git.ref.updated",

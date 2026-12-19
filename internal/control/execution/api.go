@@ -90,6 +90,7 @@ type View struct {
 // activation and the exact role/<role> or service/<id> assignee. They are empty
 // for a container action and for a request action that is not answerable yet.
 type ActionView struct {
+	ReviewStaleness *string
 	pipeline.RevisionDeclarations
 	ID               id.ActionID
 	Index            int

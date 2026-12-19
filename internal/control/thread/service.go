@@ -1652,6 +1652,17 @@ func (service *Service) Read(ctx context.Context, command ReadCommand) (Thread, 
 	if current.Scope != command.Scope {
 		return Thread{}, fault.New(fault.NotFound, "task is not present in this scope")
 	}
+	if current.BaseCommit != "" {
+		reader, ok := service.reader.(EvidenceReader)
+		if !ok {
+			return Thread{}, fault.New(fault.DependencyUnavailable, "coding evidence unavailable")
+		}
+		evidence, err := reader.Evidence(ctx, current, false)
+		if err != nil {
+			return Thread{}, err
+		}
+		current.evidence = evidence
+	}
 	return current, nil
 }
 

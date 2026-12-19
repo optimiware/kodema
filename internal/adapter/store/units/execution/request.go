@@ -309,6 +309,7 @@ func (s *Store) Resolve(ctx context.Context, unit request.ResolveUnit) (request.
 	}
 
 	var producer bool
+	var review *store.Lock
 	var row store.Row
 	if unit.Decision == request.DecisionPass {
 		row, err = s.executor.Read(ctx, scope, tableExecutions, string(unit.ExecutionID))
@@ -318,6 +319,15 @@ func (s *Store) Resolve(ctx context.Context, unit request.ResolveUnit) (request.
 		_, producer, err = codingAction(row, unit.Commit)
 		if err != nil {
 			return request.ResolveResult{}, err
+		}
+		if !producer {
+			review, err = snapshotdoc.ReviewLock(ctx, s.executor, s.scanner, scope, row, unit.ActionID, false)
+			if err != nil {
+				return request.ResolveResult{}, s.reviewConflict(ctx, scope, row, nil, err)
+			}
+			if review != nil {
+				plan.locks = append(plan.locks, *review)
+			}
 		}
 	}
 	if !producer && unit.Commit.NextExecutionState.Terminal() {
@@ -348,6 +358,9 @@ func (s *Store) Resolve(ctx context.Context, unit request.ResolveUnit) (request.
 		}
 	} else {
 		committed, err = s.executor.Execute(ctx, scope, tx)
+		if err != nil && review != nil {
+			err = s.reviewConflict(ctx, scope, row, review, err)
+		}
 	}
 	if err != nil {
 		return request.ResolveResult{}, err

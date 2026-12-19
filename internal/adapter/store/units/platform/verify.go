@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/optimiware/kodema/api"
+	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/adapter/store/units/workpush"
 	"github.com/optimiware/kodema/internal/control/coding"
 	"github.com/optimiware/kodema/internal/control/event"
@@ -66,6 +67,40 @@ func (adapter *RecordAdapter) Record(ctx context.Context, unit verify.RecordUnit
 	workLocks, err := adapter.guardWork(ctx, &unit)
 	if err != nil {
 		return verify.RecordResult{}, err
+	}
+	if r := unit.Record; r.Approved && r.Operation == "git.ref.update" && (r.DecisionID != "" || r.MatchedRequestID != "") {
+		exec, action := r.ExecutionID, r.MatchedRequestID
+		if r.DecisionID != "" {
+			row, err := adapter.executor.Read(ctx, unit.Owner, approvalDecisionsTable, string(r.DecisionID))
+			if err != nil {
+				return verify.RecordResult{}, err
+			}
+			decision, err := decodeApprovalDecisionRow(row, unit.Owner)
+			if err != nil {
+				return verify.RecordResult{}, err
+			}
+			exec, action = decision.ExecutionID, decision.ActionID
+		}
+		source, err := adapter.executor.Read(ctx, unit.Owner, executionsTable, string(exec))
+		if err != nil {
+			return verify.RecordResult{}, err
+		}
+		lock, err := snapshotdoc.ReviewLock(ctx, adapter.executor, adapter.scanner, unit.Owner, source, action, true)
+		if err != nil {
+			return verify.RecordResult{}, err
+		}
+		if lock != nil {
+			// A partial subject may be useful to other services but can never
+			// describe the Git effect authorized by a coding review.
+			for _, name := range []string{"ref", "expected_base", "candidate"} {
+				field, ok := r.Subject.Field(name)
+				if !ok || field.Kind != verify.KindString || field.Value == "" {
+					return verify.RecordResult{}, fault.New(fault.Forbidden, "incomplete coding approval subject")
+				}
+			}
+			lock.Expect["repository_binding_id"] = string(r.BindingID)
+			workLocks = append(workLocks, *lock)
+		}
 	}
 	values, err := verificationRowValues(unit.Record)
 	if err != nil {

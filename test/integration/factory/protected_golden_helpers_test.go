@@ -854,6 +854,7 @@ func replayProtectedGoldenReport(t *testing.T, fixture *gitHarness, evidence pro
 	}
 	var response api.ReportResponse
 	fixture.Decode(fixture.MustREST(serviceToken, "resource.report", api.ReportRequest{
+		GitEvidence:    evidence.protectedJournal.Evidence,
 		ResourceID:     evidence.verification.ResourceID,
 		SourceEventID:  evidence.protectedJournal.SourceEventID,
 		EventType:      "git.ref.updated",

@@ -653,6 +653,8 @@ func taskReadResult(current thread.Thread) api.ThreadReadResult {
 		SummaryRef:           current.SummaryRef,
 	}
 	if pin := current.CodingPin(); pin != nil {
+		evidence := current.ReadEvidence()
+		result.Checks, result.Revisions = evidence.Checks, evidence.Revisions
 		result.CodingRevision = &pin.CodingRevision
 		result.Repository, result.WorkCommit = pin.Repository, pin.WorkCommit
 	}

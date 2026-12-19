@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 
+	executionstore "github.com/optimiware/kodema/internal/adapter/store/units/execution"
 	"github.com/optimiware/kodema/internal/adapter/store/units/execution/snapshotdoc"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/inbox"
@@ -228,6 +229,7 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 		return nil, err
 	}
 	type cachedExecution struct {
+		row      store.Row
 		snapshot snapshotdoc.Admitted
 		threadID id.ThreadID
 	}
@@ -236,6 +238,7 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 		ref      string
 	}
 	type pendingTarget struct {
+		coding     bool
 		entryIndex int
 		target     request.GitRefUpdateSubject
 	}
@@ -272,6 +275,7 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 				return nil, err
 			}
 			exec = cachedExecution{
+				row:      executionRow,
 				snapshot: snapshot,
 				threadID: id.ThreadID(textValue(executionRow, "thread_id")),
 			}
@@ -301,11 +305,24 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 			// timestamp and is set at activation.
 			At: timeValue(row, "deadline"),
 		}
+		order := exec.snapshot.Snapshot.WorkOrder
+		coding := order != nil && order.Version == 2
+		if coding && subject.Fields()["operation"].Literal == "git.ref.update" {
+			reasons, err := executionstore.New(adapter.executor, adapter.scanner).ReviewStaleness(ctx, scope, exec.row)
+			if err != nil {
+				return nil, err
+			}
+			reason, present := reasons[item.ActionID]
+			if !present {
+				reason = "unavailable"
+			}
+			item.Stale, item.StaleReason = reason != "", reason
+		}
 		entryIndex := len(entries)
 		entries = append(entries, inboxEntry{item: item, identity: string(item.ActionID)})
-		if adapter.refHeads != nil {
+		if adapter.refHeads != nil && !item.Stale {
 			if target, ok := request.ExtractGitRefUpdateSubject(subject); ok {
-				pending = append(pending, pendingTarget{entryIndex: entryIndex, target: target})
+				pending = append(pending, pendingTarget{entryIndex: entryIndex, target: target, coding: coding})
 				refSet, seenResource := refsByResource[target.Resource]
 				if !seenResource {
 					refSet = make(map[string]struct{})
@@ -347,6 +364,9 @@ func (adapter *Inbox) requestItems(ctx context.Context, scope tenancy.Scope, pri
 		for _, p := range pending {
 			head := refHeads[refHeadKey{resource: p.target.Resource, ref: p.target.Ref}]
 			if stale, currentCommit, reason := request.EvaluateGitRefStaleness(p.target, head); stale {
+				if p.coding {
+					reason = "target_moved"
+				}
 				entries[p.entryIndex].item.Stale = true
 				entries[p.entryIndex].item.CurrentRefCommit = currentCommit
 				entries[p.entryIndex].item.StaleReason = reason
