@@ -202,8 +202,17 @@ func TestContractApprovalRequiresExecutionEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Verify: %v", err)
 		}
-		if !response.Approval || response.Principal.Kind != "execution" {
+		if !response.Approval || response.Principal.Kind != "execution" || response.MatchedRequestID == "" {
 			t.Fatalf("response = %+v; want execution approval", response)
+		}
+		repeated, err := verification.Verify(t.Context(), request)
+		if err != nil || repeated.MatchedRequestID != response.MatchedRequestID || repeated.VerificationID == response.VerificationID {
+			t.Fatalf("same approval must have a stable request and fresh verification: %+v %v", repeated, err)
+		}
+		request.Approval = ""
+		unapproved, err := verification.Verify(t.Context(), request)
+		if err != nil || unapproved.Approval || unapproved.MatchedRequestID != "" {
+			t.Fatalf("unapproved verification carried evidence: %+v %v", unapproved, err)
 		}
 	})
 

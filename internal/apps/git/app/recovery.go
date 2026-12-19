@@ -246,10 +246,8 @@ func (server *Server) RecoverPending(ctx context.Context) error {
 // only while its repository has no git-receive-pack exchange in flight: an age
 // bound must never override that, because a slow push can run for longer than
 // any fixed bound, and settling its intent first would mark a push refused that
-// receive-pack then applies. The active count is in-process state that a
-// deferred call releases when the exchange returns, so it cannot outlive the
-// exchange, and a restart begins from zero: the first sweep after a crash
-// reconciles every intended entry. Uncertain entries stay untouched on a timer.
+// receive-pack then applies. A durable receive marker outlives the worker
+// when native termination is unknown. Uncertain entries stay untouched.
 func (server *Server) recoveryPending(entry git.JournalEntry) bool {
 	switch entry.State {
 	case git.JournalAccepted:
@@ -270,25 +268,42 @@ func (server *Server) currentTime() time.Time {
 
 // beginReceivePack marks one repository's git-receive-pack exchange as active
 // and returns the callback that releases the active repository count.
-func (server *Server) beginReceivePack(repository string) func() {
+func (server *Server) beginReceivePack(repository string) func(bool) {
 	server.receiveMutex.Lock()
-	if server.activeReceives == nil {
-		server.activeReceives = make(map[string]int)
+	defer server.receiveMutex.Unlock()
+	if fenced, err := server.hasGuard(repository, true); err != nil || fenced {
+		return nil
 	}
-	if repository != "" {
-		server.activeReceives[repository]++
+	dir := server.guardDir(repository)
+	if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+		return nil
 	}
-	server.receiveMutex.Unlock()
-
+	if syncGuardDir(server.journalDirectory) != nil {
+		return nil
+	}
+	marker, err := os.MkdirTemp(dir, "receive-")
+	if err != nil || syncGuardDir(dir) != nil {
+		return nil
+	}
+	delete(server.scans, repository)
+	if server.activeReceives[repository] == nil {
+		server.activeReceives[repository] = make(map[string]bool)
+	}
+	server.activeReceives[repository][filepath.Base(marker)] = true
 	var once sync.Once
-	return func() {
+	return func(stopped bool) {
 		once.Do(func() {
 			if repository == "" {
 				return
 			}
 			server.receiveMutex.Lock()
-			server.activeReceives[repository]--
-			if server.activeReceives[repository] <= 0 {
+			if stopped {
+				if err := os.Remove(marker); err != nil || syncGuardDir(dir) != nil {
+					server.logger.Warn("receive guard requires reconciliation")
+				}
+			}
+			delete(server.activeReceives[repository], filepath.Base(marker))
+			if len(server.activeReceives[repository]) == 0 {
 				delete(server.activeReceives, repository)
 			}
 			server.receiveMutex.Unlock()
@@ -299,7 +314,8 @@ func (server *Server) beginReceivePack(repository string) func() {
 func (server *Server) hasActiveReceivePack(repository string) bool {
 	server.receiveMutex.Lock()
 	defer server.receiveMutex.Unlock()
-	return server.activeReceives[repository] > 0
+	busy, err := server.hasGuard(repository, true)
+	return err != nil || busy || len(server.activeReceives[repository]) > 0
 }
 
 // journalKeys lists the durable source-event keys by scanning the journal

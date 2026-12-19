@@ -12,7 +12,9 @@ import (
 
 	storepg "github.com/optimiware/kodema/internal/adapter/store/postgres"
 	identityunits "github.com/optimiware/kodema/internal/adapter/store/units/identity"
+	"github.com/optimiware/kodema/internal/adapter/store/units/readers"
 	"github.com/optimiware/kodema/internal/control/authorize"
+	"github.com/optimiware/kodema/internal/control/coding/observation"
 	"github.com/optimiware/kodema/internal/control/coding/selection"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/receipt"
@@ -134,6 +136,11 @@ func newResourceEnv(t *testing.T) *resourceEnv {
 // project, before its binding takes KEY SHARE on the existing Git service.
 // Selection must let registration finish, then refuse its stale sole binding.
 func TestCodingDefaultsSharedEnforcerRacePostgreSQL(t *testing.T) {
+	t.Run("selection", func(t *testing.T) { testSharedEnforcerRace(t, false) })
+	t.Run("selection-with-git", func(t *testing.T) { testSharedEnforcerRace(t, true) })
+}
+
+func testSharedEnforcerRace(t *testing.T, withGit bool) {
 	env := newResourceEnv(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -201,6 +208,25 @@ func TestCodingDefaultsSharedEnforcerRacePostgreSQL(t *testing.T) {
 	wait("INSERT INTO resource_bindings %", registered)
 	selected := make(chan error, 1)
 	go func() {
+		if withGit {
+			// Exercise the combined lock set. Taking a stronger worker lock
+			// here would deadlock the same registration as a stale selection.
+			live := &observedGit{db: db, scope: scope, serviceID: serviceForScope(scope)}
+			reader := readers.CodingGit{DB: db, Scanner: db, Principals: adapter, Live: live, Now: live.Now}
+			selected <- reader.WithObservation(ctx, observation.Request{
+				Scope: scope, ThreadID: "new-thread", Actor: humanAdmin(scope, "principal-1"),
+				First: &observation.FirstBinding{Binding: result.Binding, TargetRef: result.TargetRef},
+			}, func(o observation.GitObservation) (observation.Outcome, error) {
+				if err := o.GuardAuthority(&unit); err != nil {
+					return observation.RolledBack, err
+				}
+				if _, err := db.Execute(ctx, scope, unit); err != nil {
+					return observation.RolledBack, err
+				}
+				return observation.Committed, nil
+			})
+			return
+		}
 		_, err := db.Execute(ctx, scope, unit)
 		selected <- err
 	}()

@@ -426,11 +426,13 @@ func (server *ContractServer) serveVerify(writer http.ResponseWriter, request *h
 	}
 
 	approved := false
+	var matchedRequestID string
 	if verifyRequest.Approval != "" {
 		if actor.Kind != "execution" {
 			return writePublicError(writer, api.CodeForbidden, "approval evidence requires an execution actor")
 		}
-		approved = server.approvalMatches(actor.ID, verifyRequest)
+		matchedRequestID = server.matchingRequestID(actor.ID, verifyRequest)
+		approved = matchedRequestID != ""
 		if !approved {
 			return writePublicError(writer, api.CodeForbidden, "no matching approval evidence")
 		}
@@ -463,6 +465,9 @@ func (server *ContractServer) serveVerify(writer http.ResponseWriter, request *h
 		Roles:          append([]string(nil), actor.Roles...),
 		Approval:       approved,
 		VerificationID: verificationID,
+	}
+	if approved && verifyRequest.DecisionID == "" {
+		response.MatchedRequestID = matchedRequestID
 	}
 	if failure.Mode == FailureDropAfterCommit {
 		dropConnection(writer)
@@ -673,20 +678,22 @@ func (server *ContractServer) bindingFor(callerPrincipal caller, resourceID, ope
 	return Binding{}, false
 }
 
-func (server *ContractServer) approvalMatches(executionID string, request api.VerifyRequest) bool {
+func (server *ContractServer) matchingRequestID(executionID string, request api.VerifyRequest) string {
 	server.mu.Lock()
 	defer server.mu.Unlock()
-	for _, fact := range server.approvals {
+	for index, fact := range server.approvals {
 		if fact.ExecutionID != executionID || fact.Assignment != request.Approval ||
 			fact.ResourceID != request.ResourceID || fact.Operation != request.Operation ||
 			fact.Decision != "pass" {
 			continue
 		}
 		if subjectSatisfiesForOperation(request.Operation, request.Subject, fact.Subject) {
-			return true
+			// The fixture's approval log is append-only. Its ordinal names
+			// the same passed request across repeated verifications.
+			return fmt.Sprintf("fixture-request-%d", index+1)
 		}
 	}
-	return false
+	return ""
 }
 
 func scopeContains(actor, target caller) bool {

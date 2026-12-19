@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/client"
 	"github.com/optimiware/kodema/internal/apps/git"
 	"github.com/optimiware/kodema/internal/apps/git/app/native"
@@ -94,16 +94,17 @@ type Config struct {
 // Server is one constructed smart-HTTP Git service. It owns no goroutine until
 // Serve, StartHooks or StartRecovery is called.
 type Server struct {
-	handler     http.Handler
-	hook        *git.Hook
-	service     *git.Service
-	logger      *slog.Logger
-	storage     git.Storage
-	storageRoot string
-	executor    git.CommandExecutor
-	tenant      id.TenantID
-	journal     *git.FileJournal
-	clock       git.Clock
+	handler      http.Handler
+	hook         *git.Hook
+	service      *git.Service
+	logger       *slog.Logger
+	storage      git.Storage
+	localStorage *git.LocalStorage
+	storageRoot  string
+	executor     git.CommandExecutor
+	tenant       id.TenantID
+	journal      *git.FileJournal
+	clock        git.Clock
 	// journalDirectory is the canonical receive-journal directory the recovery
 	// sweep scans. It is outside every served repository path by construction.
 	journalDirectory  string
@@ -124,7 +125,12 @@ type Server struct {
 	// per repository, so the recovery sweep never settles a fresh intent while
 	// receive-pack may still apply it.
 	receiveMutex   sync.Mutex
-	activeReceives map[string]int
+	activeReceives map[string]map[string]bool
+	// A scan ticket is valid only on this worker and until the next pin or
+	// receive. Durable guards live alongside the journal, not in this map.
+	scans          map[string]api.GitKeepResult
+	transport      client.Transport
+	credentialFile string
 	// recovery* own the startup and periodic report-recovery sweep. The
 	// interval, accepted-entry batch and cheap-skip scan limit are fixed
 	// defaults; a zero value selects the documented production bound, and this
@@ -268,17 +274,19 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 		clock = SystemClock{}
 	}
 
+	var server *Server
 	service, err := git.NewService(git.ServiceConfig{
-		TenantID:    config.TenantID,
-		Storage:     storage,
-		Policies:    policies,
-		Executor:    executor,
-		Observer:    observer,
-		Journal:     journal,
-		Verify:      verify,
-		Retention:   retention,
-		Clock:       clock,
-		ResourceIDs: config.ResourceIDs,
+		ReceivePending: func(repo string) bool { return server == nil || server.hasActiveReceivePack(repo) },
+		TenantID:       config.TenantID,
+		Storage:        storage,
+		Policies:       policies,
+		Executor:       executor,
+		Observer:       observer,
+		Journal:        journal,
+		Verify:         verify,
+		Retention:      retention,
+		Clock:          clock,
+		ResourceIDs:    config.ResourceIDs,
 	})
 	if err != nil {
 		return nil, err
@@ -340,10 +348,11 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 	}
 	sort.Strings(repositories)
 
-	server := &Server{
+	server = &Server{
 		service:            service,
 		logger:             logger,
 		storage:            storage,
+		localStorage:       localStorage,
 		storageRoot:        storageRoot,
 		executor:           executor,
 		tenant:             config.TenantID,
@@ -356,7 +365,10 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 		staticResourceIDs:  staticResourceIDs,
 		provisionLocks:     make(map[string]*sync.Mutex),
 		dynamicReady:       make(map[string]bool),
-		activeReceives:     make(map[string]int),
+		activeReceives:     make(map[string]map[string]bool),
+		scans:              make(map[string]api.GitKeepResult),
+		transport:          config.Transport,
+		credentialFile:     config.CredentialFile,
 		readHeaderTimeout:  defaultReadHeaderTimeout,
 		recoveryInterval:   defaultRecoveryInterval,
 		recoveryBatch:      defaultRecoveryBatch,
@@ -392,7 +404,6 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 			return nil, err
 		}
 	}
-	backend = trackingBackend{inner: backend, server: server}
 
 	sourceEvent := config.SourceEvent
 	if sourceEvent == nil {
@@ -429,6 +440,8 @@ func newServer(ctx context.Context, config Config) (*Server, error) {
 		ScriptExporter:    server.exportScriptsHTTP,
 		TemplateExporter:  server.exportTemplateHTTP,
 		RefHead:           server.resolveRefHeadHTTP,
+		Continuity:        server,
+		BeginReceive:      server.beginReceivePack,
 		ProvisionToken:    provisionToken,
 		MaxBodyBytes:      config.MaxBodyBytes,
 		Timeout:           config.Timeout,
@@ -735,22 +748,6 @@ func managedBareRepositoryPresent(repositoryPath string) bool {
 		}
 	}
 	return true
-}
-
-// trackingBackend counts active in-flight git-receive-pack exchanges per
-// repository. The recovery sweep reads the count so a fresh intent is never
-// settled while receive-pack may still apply it.
-type trackingBackend struct {
-	inner  git.GitBackend
-	server *Server
-}
-
-func (backend trackingBackend) Serve(ctx context.Context, request git.GitBackendRequest, body io.Reader, response git.GitResponseWriter) error {
-	if request.Service != "git-receive-pack" {
-		return backend.inner.Serve(ctx, request, body, response)
-	}
-	defer backend.server.beginReceivePack(request.Repository)()
-	return backend.inner.Serve(ctx, request, body, response)
 }
 
 // KeepRefHideEnvironment pins the managed retained-commit namespace out of

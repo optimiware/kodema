@@ -245,13 +245,14 @@ probes:
 #
 # When enabled, the control plane also mounts every tenant's served repository
 # directory (repos/<tenant>, never the journal) read-write and sets
-# KODEMA_GIT_STORAGE_ROOT. The retention loop then keeps one ref per commit
-# named by a retained execution under refs/kodema/keep/<sha>, which smart HTTP
-# hides from every advertisement. The control plane enumerates the tenant's
-# repositories from storage on every sweep, so a newly provisioned repository
-# needs no restart. On a single worker the RWO claim is shared directly; a
+# KODEMA_GIT_STORAGE_ROOT. With provisionToken configured, the companion owns
+# refs/kodema/keep/<sha> and synchronous coding pins; the mounted-root driver
+# runs only for tenants outside KODEMA_GIT_COMPANION_TENANTS (derived from
+# provisionToken entries). Smart HTTP hides these refs and verifies R
+# before exact-tip fetch. The daily sweep discovers scoped repository bindings.
+# On a single worker the RWO claim is shared directly; a
 # multi-node cluster needs an RWX class or both pods on one node. Keep refs are
-# written on the next retention sweep (once at startup, then daily), so do not
+# written for legacy evidence on the next sweep (startup, then daily), so do not
 # run `git gc` on the repository PVC before that sweep after a rewinding push.
 #
 # The binary speaks smart HTTP; the pinned Caddy sidecar terminates TLS for the

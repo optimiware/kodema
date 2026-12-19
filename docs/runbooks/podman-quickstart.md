@@ -791,9 +791,8 @@ installation bugs:
 - The bundle starts no services container, so there is no merge coordinator,
   and it sets none of `KODEMA_MODELS_FILE`, `KODEMA_TOOL_PROXY_FILE` and
   `KODEMA_GIT_STORAGE_ROOT`: the model gateway, the MCP tool proxy and the
-  retained-commit keep refs stay off. The binary supports them
-  (`kodema services --kind merge_coordinator`, `kodema agent`, and the three
-  settings on `kodema serve`).
+  mounted-root keeper stay off. A configured [Git companion](production-deployment.md)
+  owns keep refs directly and needs no shared storage mount.
 - The server runs the retention sweeper and serves operations metrics at
   `/metrics`; neither has been exercised on an installed bundle.
 - A new repository needs a `git serve` restart with its `--resource` mapping.

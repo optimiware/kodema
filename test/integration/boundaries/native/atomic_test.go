@@ -4,10 +4,13 @@ package native_test
 
 import (
 	"context"
+	"net/http"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/optimiware/kodema/internal/apps/git"
+	gitapp "github.com/optimiware/kodema/internal/apps/git/app"
 	nativefix "github.com/optimiware/kodema/test/support/boundaries/native"
 )
 
@@ -49,6 +52,54 @@ func TestNonFastForwardPushIsRefusedAndDoesNotMoveTheRef(t *testing.T) {
 	}
 	if rejected.State != git.JournalRefused {
 		t.Fatalf("rejected journal state = %q; want refused", rejected.State)
+	}
+	// The verifier saw the rejected commit, but receive-pack discarded
+	// quarantine. This attempt must not strand the successful commit's pin.
+	if rejected.VerificationID == "" || catFile(t, harness, harness.RepositoryPath(nativefix.Repository), loserCommit) == 0 {
+		t.Fatal("expected a verified, discarded quarantine object")
+	}
+	storage, err := git.NewLocalStorage(harness.StorageRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor, err := gitapp.NewExecutor(gitapp.ExecutorConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keeper, err := git.NewKeepRefStore(storage, executor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keeper.KeepEvidence(t.Context(), harness.Tenant, nativefix.Repository, []string{winnerCommit}, []string{loserCommit}); err != nil {
+		t.Fatal(err)
+	}
+	if got := harness.RemoteRef(t, nativefix.Repository, git.KeepRefPrefix+winnerCommit); got != winnerCommit {
+		t.Fatalf("winner lost protection: %s", got)
+	}
+}
+
+func TestMalformedReceiveDoesNotStrandLaterPush(t *testing.T) {
+	h := newHarness(t, nativefix.Options{})
+	dir, _ := seedMain(t, h)
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.BaseURL+"/"+nativefix.Repository+".git/git-receive-pack", strings.NewReader("zzzz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+	r.SetBasicAuth("kodema", nativefix.ExecutionToken)
+	response, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusBadGateway {
+		t.Fatalf("malformed CGI exit: %d", response.StatusCode)
+	}
+	next := h.Commit(t, dir, "after-malformed-receive")
+	stderr, code := h.Push(t, dir, nativefix.ExecutionToken, "origin", "HEAD:refs/heads/main")
+	requireSuccess(t, stderr, code)
+	if h.RemoteRef(t, nativefix.Repository, "refs/heads/main") != next {
+		t.Fatal("subsequent push lost")
 	}
 }
 
