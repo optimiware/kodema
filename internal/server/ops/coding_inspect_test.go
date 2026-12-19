@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/optimiware/kodema/api"
-	"github.com/optimiware/kodema/internal/control/execution"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/receipt"
+	"github.com/optimiware/kodema/internal/control/thread"
 	"github.com/optimiware/kodema/internal/control/workspace"
 	"github.com/optimiware/kodema/internal/id"
 )
@@ -75,10 +75,13 @@ func TestCodingInspectMatchesMountedAdmissionAfterEdit(t *testing.T) {
 				t.Fatal(err)
 			}
 			const executionID = "seed-execution"
-			_, err = h.execs.Start(t.Context(), execution.StartUnit{
-				Owner: scope, PipelineID: admitted.PipelineID, ExpectedPipelineVersion: admitted.PipelineVersion,
-				NewExecutionID: executionID, ExecutionPrincipal: "seed-executor", Initiator: testEngineer,
-				At: fixedNow, Snapshot: admitted.Snapshot, Actions: admitted.Actions,
+			_, err = h.tasks.Create(t.Context(), thread.CreateUnit{
+				Owner: scope, ThreadID: admitted.Snapshot.ThreadID, Title: want.Title, Initiator: testEngineer, At: fixedNow,
+				Start: &thread.StartUnit{
+					Owner: scope, ThreadID: admitted.Snapshot.ThreadID, PipelineID: admitted.PipelineID, ExpectedPipelineVersion: admitted.PipelineVersion,
+					NewExecutionID: executionID, ExecutionPrincipal: "seed-executor", Initiator: testEngineer, InitiatorKind: identity.KindHuman,
+					At: fixedNow, Snapshot: admitted.Snapshot, Actions: admitted.Actions,
+				},
 				Receipt: receipt.Record{
 					ID: "seed", ContentHash: "sha256:" + strings.Repeat("a", 64), At: fixedNow,
 					Key: receipt.Key{TenantID: scope.TenantID, ProjectID: scope.ProjectID, PrincipalID: testEngineer,

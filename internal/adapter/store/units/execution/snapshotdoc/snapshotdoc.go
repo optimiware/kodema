@@ -8,6 +8,7 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 
+	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/pipeline"
 	"github.com/optimiware/kodema/internal/control/request"
 	"github.com/optimiware/kodema/internal/engine"
@@ -42,6 +43,7 @@ type document struct {
 	PipelineID      pipeline.PipelineID       `json:"pipeline_id,omitempty"`
 	PipelineVersion uint64                    `json:"pipeline_version,omitempty"`
 	StartedBy       id.PrincipalID            `json:"started_by,omitempty"`
+	StartedByKind   identity.PrincipalKind    `json:"started_by_kind,omitempty"`
 	Trigger         *TriggerMetadata          `json:"trigger,omitempty"`
 }
 
@@ -56,6 +58,7 @@ type Admitted struct {
 	Snapshot        pipeline.Snapshot
 	Actions         []pipeline.AdmittedAction
 	StartedBy       id.PrincipalID
+	StartedByKind   identity.PrincipalKind
 	Trigger         *TriggerMetadata
 }
 
@@ -63,8 +66,15 @@ func (admitted Admitted) validateDefinition() error {
 	if err := validateActions(admitted.Actions); err != nil {
 		return err
 	}
-	if w := admitted.Snapshot.WorkOrder; w != nil && w.Version == 2 && (admitted.PipelineID == "" || admitted.Trigger != nil) {
+	coding := admitted.Snapshot.WorkOrder != nil && admitted.Snapshot.WorkOrder.Version == 2
+	if coding && (admitted.PipelineID == "" || admitted.Trigger != nil) {
 		return fault.New(fault.InvalidInput, "coding snapshot requires a stored non-trigger pipeline")
+	}
+	if coding || admitted.StartedByKind != "" {
+		if _, err := id.ParsePrincipalID(string(admitted.StartedBy)); err != nil ||
+			(admitted.StartedByKind != identity.KindHuman && admitted.StartedByKind != identity.KindService) {
+			return fault.New(fault.InvalidInput, "invalid starter identity in execution snapshot")
+		}
 	}
 	return admitted.Snapshot.ValidateRevisions(admitted.Actions)
 }
@@ -92,6 +102,7 @@ func Encode(admitted Admitted) ([]byte, error) {
 		PipelineID:      admitted.PipelineID,
 		PipelineVersion: admitted.PipelineVersion,
 		StartedBy:       admitted.StartedBy,
+		StartedByKind:   admitted.StartedByKind,
 		Trigger:         trigger,
 	}
 	if w := admitted.Snapshot.WorkOrder; w != nil && w.Version == 2 {
@@ -168,6 +179,7 @@ func Decode(data []byte) (Admitted, error) {
 		Snapshot:        snapshot,
 		Actions:         append([]pipeline.AdmittedAction(nil), document.Actions...),
 		StartedBy:       document.StartedBy,
+		StartedByKind:   document.StartedByKind,
 		Trigger:         trigger,
 	}
 	if err := admitted.validateDefinition(); err != nil {

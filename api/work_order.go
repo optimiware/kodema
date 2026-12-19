@@ -109,13 +109,8 @@ func (w ExecutionWorkOrder) validateV2() error {
 	if raw, err := compactJSON(w.Metadata); err != nil || w.Metadata == nil || len(raw) > MaxThreadMetadataBytes {
 		return invalid("work order metadata missing or too large")
 	}
-	if err := validateThreadRefs(w.References); err != nil {
+	if err := validateWorkReferences(w.References, w.HandoffAnswer != ""); err != nil {
 		return err
-	}
-	for _, ref := range w.References {
-		if !ValidKVKey(ref) && (w.HandoffAnswer == "" || !validHandoffRef(ref)) {
-			return invalid("invalid work order reference")
-		}
 	}
 	if len(w.Feedback) > 8 {
 		return invalid("too many feedback entries")
@@ -132,6 +127,24 @@ func (w ExecutionWorkOrder) validateV2() error {
 			if feedback.ExecutionID == previous.ExecutionID && feedback.ActionName == previous.ActionName {
 				return invalid("duplicate feedback action")
 			}
+		}
+	}
+	return nil
+}
+
+// ValidateHandoffReferences checks the combined, KV-normalized run and
+// question pointers before an ask can interrupt a coding execution.
+func ValidateHandoffReferences(refs []string) error {
+	return validateWorkReferences(refs, true)
+}
+
+func validateWorkReferences(refs []string, handoff bool) error {
+	if err := validateThreadRefs(refs); err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		if !ValidKVKey(ref) && (!handoff || !validHandoffRef(ref)) {
+			return invalid("invalid work order reference")
 		}
 	}
 	return nil

@@ -161,7 +161,8 @@ func seededAdmission(t *testing.T, name string) snapshotdoc.Admitted {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return snapshotdoc.Admitted{PipelineID: got.PipelineID, PipelineVersion: got.PipelineVersion, Snapshot: got.Snapshot, Actions: got.Actions}
+	return snapshotdoc.Admitted{PipelineID: got.PipelineID, PipelineVersion: got.PipelineVersion, Snapshot: got.Snapshot, Actions: got.Actions,
+		StartedBy: "alice", StartedByKind: "human"}
 }
 
 func TestCodingImmutableInventory(t *testing.T) {
@@ -197,6 +198,10 @@ func TestCodingImmutableInventory(t *testing.T) {
 				mutate              func(*snapshotdoc.Admitted)
 			}
 			cases := []mutation{
+				{"missing-starter", `"started_by":"alice",`, ``, func(a *snapshotdoc.Admitted) { a.StartedBy = "" }},
+				{"missing-kind", `,"started_by_kind":"human"`, ``, func(a *snapshotdoc.Admitted) { a.StartedByKind = "" }},
+				{"invalid-kind", `"started_by_kind":"human"`, `"started_by_kind":"execution"`, func(a *snapshotdoc.Admitted) { a.StartedByKind = "execution" }},
+				{"null-kind", `"started_by_kind":"human"`, `"started_by_kind":null`, nil},
 				{"change-input", `"repo":"shop/cart"`, `"repo":"elsewhere"`, func(a *snapshotdoc.Admitted) { a.Snapshot.Inputs["repo"] = "elsewhere" }},
 				{"missing-completion", `"completes_thread":false,`, ``, func(a *snapshotdoc.Admitted) { a.Snapshot.CompletesThread = nil }},
 				{"null-completion", `"completes_thread":false`, `"completes_thread":null`, nil},
@@ -278,9 +283,25 @@ func TestCodingServiceAdmissionMustMatchRows(t *testing.T) {
 			adapter, backend := newStore(t)
 			scope := projectScope()
 			seedPipeline(t, backend, scope, 3)
-			start := startUnit(scope, "service-run", "service-run", admission.Actions...)
-			start.Snapshot = admission.Snapshot
-			if _, err := adapter.Start(t.Context(), start); err != nil {
+			// Seed the full coding envelope rather than routing a thread
+			// snapshot through the standalone start adapter.
+			doc, err := snapshotdoc.Encode(admission)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, err := snapshotdoc.ActionRows("service-run", admission.Actions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writes := []store.Write{{Table: "executions", ID: "service-run", Insert: true, Values: map[string]any{
+				"pipeline_id": string(admission.PipelineID), "thread_id": "t1", "principal_id": "exec-principal-1",
+				"state": "queued", "version": int64(1), "yaml_sha256": admission.Snapshot.YAMLSHA256[:],
+				"snapshot": doc, "workspace_id": string(snapshotdoc.DeriveWorkspaceID("service-run")), "created_at": testNow,
+			}}}
+			for _, row := range rows {
+				writes = append(writes, store.Write{Table: "actions", ID: row.ID, Insert: true, Values: row.Values})
+			}
+			if _, err := backend.Execute(t.Context(), scope, store.Unit{Writes: writes}); err != nil {
 				t.Fatal(err)
 			}
 			view, err := adapter.Inspect(t.Context(), scope, "service-run")

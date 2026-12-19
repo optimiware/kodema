@@ -266,7 +266,7 @@ func RunDefaults(t *testing.T, db backend) {
 		replace(svc("agent-a"))
 	}
 	serviceActor := identity.Principal{ID: "starter", Kind: identity.KindService, Scope: scope,
-		Roles: []tenancy.Role{tenancy.RoleEngineer}, Enabled: true}
+		Roles: []tenancy.Role{tenancy.RoleEngineer}, Enabled: true, Version: 1}
 	starter := svc("starter")
 	starter.Values["roles"] = []byte(`["engineer"]`)
 	apply(scope, starter)

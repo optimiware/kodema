@@ -21,7 +21,7 @@ func TestContinuityRolloutRejectsBeforeAdmission(t *testing.T) {
 	var task api.ThreadCreateResult
 	decodeResult(t, created, &task)
 	thread := map[string]string{"thread": task.ThreadID}
-	for _, input := range []string{`{"intent":"build"}`, `{"instruction":"one"}`, `{"references":[]}`, `{"expected_work_commit":""}`, `{"expected_work_revision":0}`} {
+	for _, input := range []string{`{"intent":"build","instruction":"one"}`, `{"intent":"build","references":[],"instruction":"one"}`, `{"intent":"build","instruction":"one","expected_work_commit":""}`, `{"intent":"build","instruction":"one","expected_work_revision":0}`} {
 		_, err = h.invokeVersion(t, testToken, "thread.start", input, task.LifecycleVersion, thread)
 		requireRolloutRefusal(t, err)
 	}
@@ -34,7 +34,9 @@ func TestContinuityRolloutRejectsBeforeAdmission(t *testing.T) {
 	var start api.ThreadStartResult
 	decodeResult(t, run, &start)
 	_, err = h.invokeVersion(t, testToken, "thread.restart", `{"expected_work_commit":"","reason":"audit"}`, start.LifecycleVersion, thread)
-	requireRolloutRefusal(t, err)
+	if class, _ := fault.ClassOf(err); class != fault.InvalidInput {
+		t.Fatalf("generic restart accepted a coding guard: %v", err)
+	}
 	read, err := h.invoke(t, testToken, "thread.read", `{}`, thread)
 	if err != nil {
 		t.Fatal(err)

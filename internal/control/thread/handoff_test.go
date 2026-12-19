@@ -58,6 +58,28 @@ func cancelCommand(actor authorize.Principal, expectedLifecycle uint64) thread.C
 	}
 }
 
+func TestGenericAskPreservesOperatorStarterWithoutRequiringFreshStart(t *testing.T) {
+	env := newTestEnv(t)
+	actor := humanActor(engineerPrincipal, tenancy.RoleEngineer)
+	value := baseTask()
+	value.Initiator = operatorPrincipal
+	env.reader.put(value)
+	run := openExecution(2)
+	run.Selection = &thread.Continuation{PipelineID: pipelineID, Initiator: operatorPrincipal, InitiatorKind: identity.KindHuman}
+	env.executions.put(run)
+	_, err := env.service.Ask(t.Context(), askCommand(actor, 4, "Which candidate?", roleAssignment(t, tenancy.RoleReviewer)))
+	requireNoError(t, err, "interrupt generic retry")
+	unit := env.ports.lastAsk(t)
+	if unit.Selection == nil || unit.Selection.Initiator != operatorPrincipal || unit.Selection.InitiatorKind != identity.KindHuman {
+		t.Fatalf("interruption changed the starter: %+v", unit.Selection)
+	}
+	for _, read := range unit.Authority {
+		if read.Operation == "thread.start" {
+			t.Fatal("generic interruption required a new start grant")
+		}
+	}
+}
+
 // TestAskCommitsWaitingHandoff proves ask is one indivisible command: question,
 // waiting state, cancellation of the nonterminal execution at its version,
 // credential revocation, event and publish, with no request action.
@@ -337,8 +359,8 @@ func TestReplyQueuesOneFreshExecutionWithUpdatedConversation(t *testing.T) {
 	if !reflect.DeepEqual(startAuthority.Required.HumanRoles, []tenancy.Role{tenancy.RoleAdmin, tenancy.RoleEngineer}) {
 		t.Fatalf("reply initiator start read human roles = %v; want [admin engineer]", startAuthority.Required.HumanRoles)
 	}
-	if !reflect.DeepEqual(startAuthority.Required.ServiceRoles, []tenancy.Role{tenancy.RoleEngineer}) {
-		t.Fatalf("reply initiator start read service roles = %v; want the registry engineer grant unchanged", startAuthority.Required.ServiceRoles)
+	if len(startAuthority.Required.ServiceRoles) != 0 {
+		t.Fatalf("reply could reauthorize a human starter as a service: %+v", startAuthority.Required)
 	}
 	if result.ExecutionID != unit.NewExecutionID || result.LifecycleVersion != 5 || result.QuestionVersion != 2 || result.Replayed {
 		t.Fatalf("reply result = %+v", result)
@@ -470,6 +492,9 @@ func TestReplyRollsBackOnAdmissionFailure(t *testing.T) {
 // authority is re-read before admission; a revoked initiator commits nothing.
 func TestReplyRollsBackOnRevokedInitiator(t *testing.T) {
 	cases := map[string]func(*testEnv){
+		"initiator membership removed": func(env *testEnv) {
+			delete(env.principals.principals, engineerPrincipal)
+		},
 		"disabled initiator": func(env *testEnv) {
 			env.principals.put(identity.Principal{
 				ID: engineerPrincipal, Kind: identity.KindHuman, Scope: projectScope(),
