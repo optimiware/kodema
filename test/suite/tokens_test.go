@@ -136,11 +136,13 @@ func TestOpenStageTokensOwnsTheSecondTenantToken(t *testing.T) {
 	stubTokenScript(t)
 	installation := writeDescriptor(t, nil)
 	adminFile := filepath.Join(t.TempDir(), "admin-token")
+	bobFile := filepath.Join(t.TempDir(), "bob-token")
 	if err := WriteTokenFile(adminFile, "runner-acquired"); err != nil {
 		t.Fatalf("seed the admin token: %v", err)
 	}
 	values := map[string]string{
 		"Q01_ADMIN_TOKEN_FILE":     adminFile,
+		"Q01_BOB_TOKEN_FILE":       bobFile,
 		"Q02_SECOND_ADMIN_PERSONA": "tenant-b-admin",
 	}
 	tokens, err := OpenStageTokens(context.Background(), installation, environment(values))
@@ -159,14 +161,17 @@ func TestOpenStageTokensOwnsTheSecondTenantToken(t *testing.T) {
 	}
 
 	refresher, ok := tokens.Refresher()
-	if !ok || len(refresher.Files) != 2 {
-		t.Fatalf("refresher = %v files, usable %v; want the admin and second tenant files", len(refresher.Files), ok)
+	if !ok || len(refresher.Files) != 3 {
+		t.Fatalf("refresher = %v files, usable %v; want the admin, Bob and second tenant files", len(refresher.Files), ok)
 	}
 	if err := refresher.Refresh(context.Background()); err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
 	if got := readToken(t, adminFile); got != "token:admin"+settings {
 		t.Fatalf("refreshed admin token = %q", got)
+	}
+	if got := readToken(t, bobFile); got != "token:bob"+settings {
+		t.Fatal("the second engineer's token was not refreshed independently")
 	}
 
 	tokens.Close()

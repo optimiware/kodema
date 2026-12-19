@@ -180,7 +180,13 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 			t.Fatalf("wrong approval evidence for %s", decision)
 		}
 		if decision == "pass" {
-			return wait(bob, execution)
+			final := wait(bob, execution)
+			pass := actionByName(t, final, "review")
+			if pass.ActionID != action.ActionID || pass.DecisionID != resolved.DecisionID ||
+				smoke.CheckDecisionActor(pass, "pass", smokePersonaPrincipal(t, i, harness.PersonaReviewer)) != nil {
+				t.Fatal("settled approval does not match the fresh reviewer response")
+			}
+			return final
 		}
 		return i.smokeWaitComplete(ctx, t, bob, execution, time.Minute)
 	}
@@ -189,18 +195,12 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	if before.WorkCommit != c1.WorkCommit || before.WorkRevision != 1 || before.PlanRef != plan || actionByName(t, revised, "review").Decision != "revise" {
 		t.Fatal("revise lost C1 or plan")
 	}
-	found := false
 	for _, e := range before.Checks {
 		if e.ExecutionID == unrelated {
 			t.Fatal("unrelated success became a check")
 		}
-		if e.ExecutionID == check && e.Current && e.WorkCommit == c1.WorkCommit && e.WorkRevision == 1 && e.Status == "passed" {
-			found = true
-		}
 	}
-	if !found {
-		t.Fatalf("missing C1 check: %+v", before.Checks)
-	}
+	requireWorkspaceEvidence(t, before, c1, "check", check, true)
 	denied := api.ThreadStartRequest{ThreadID: id, PipelineID: second, ThreadRunOptions: api.ThreadRunOptions{Intent: "build", Instruction: followUp}}
 	_, err := i.invoke(ctx, i.smokeToken(t, harness.PersonaOperator), api.MethodPost, "thread.start", denied, i.key("operator"), &before.LifecycleVersion)
 	workspaceRefusal(t, err, 403, "")
@@ -230,6 +230,7 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 			t.Fatal("C1 evidence current on C2")
 		}
 	}
+	requireWorkspaceEvidence(t, c2, c1, "check", check, false)
 	fresh.compareWorkspace(ctx, t, bob, c2)
 	_, err = i.invoke(ctx, reviewer, api.MethodPost, "execution.request.resolve", api.ExecutionRequestResolveRequest{
 		ExecutionID: oldReader, ActionID: oldReview.ActionID, ExpectedActionVersion: oldReview.Version, Decision: "pass", AllowStale: true,
@@ -251,6 +252,31 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 		t.Fatal("protected main did not advance to C2")
 	}
 	report := i.smokeWaitReport(ctx, t, bob, smoke.ReportWant{Resource: repo.ResourceID, Ref: protectedTargetRef, ExpectedBase: base, Candidate: c2.WorkCommit, ServiceID: i.config.GitServiceID(), CorrelationID: final.ExecutionID}, time.Minute)
+	pass := actionByName(t, final, "review")
+	var applied struct {
+		Effect string                `json:"effect_verification_id"`
+		Result string                `json:"observed_result"`
+		Proof  api.GitUpdateEvidence `json:"git_evidence"`
+	}
+	if err := json.Unmarshal(report.Data, &applied); err != nil {
+		t.Fatal(err)
+	}
+	proof := applied.Proof
+	if applied.Result != "applied" || applied.Effect != report.CausationID || proof.Validate() != nil ||
+		proof.Mode != "exact" || proof.ReviewedBase != base || proof.ReviewedCandidate != c2.WorkCommit ||
+		proof.ApprovalVerificationID != report.CausationID || proof.ApprovalRole != "reviewer" ||
+		(proof.DecisionID != pass.DecisionID && proof.MatchedRequestID != pass.ActionID) {
+		t.Fatalf("Git did not use the fresh C2 approval: %+v", applied)
+	}
+	requireWorkspaceEvidence(t, done, c1, "check", check, false)
+	requireWorkspaceEvidence(t, done, c2, "check", verifyC2.ExecutionID, true)
+	for _, kind := range []string{"review", "delivery"} {
+		e := requireWorkspaceEvidence(t, done, c2, kind, final.ExecutionID, true)
+		if e.ActionName != pass.Name || e.DecisionID != pass.DecisionID || e.ExpectedBase != base ||
+			e.ReviewedCandidate != c2.WorkCommit || kind == "delivery" && e.AppliedCandidate != c2.WorkCommit {
+			t.Fatalf("wrong C2 %s projection: %+v", kind, e)
+		}
+	}
 	fresh.compareWorkspace(ctx, t, bob, done)
 	reopened := start("reopen", "build", servicePipeline, "Continue after delivery")
 	i.smokeWaitActionRunning(ctx, t, bob, reopened, "implement", time.Minute)
@@ -269,10 +295,33 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 			"actor": pin.WorkActor.ID, "action_id": actionByName(t, run, "implement").ActionID,
 		})
 	}
-	i.recordScenario(t, name, probe, &final, started, time.Now().UTC(), map[string]any{
+	evidence := map[string]any{
 		"thread_id": id, "expected_base": base, "candidate": c2.WorkCommit, "target_ref": protectedTargetRef,
 		"verification_id": report.CausationID, "report_id": report.ID,
-	})
+		"action_id": pass.ActionID, "decision_id": pass.DecisionID, "decision": pass.Decision, "actor": pass.Actor,
+		"c1_check_execution_id": check, "c2_check_execution_id": verifyC2.ExecutionID,
+	}
+	if proof.MatchedRequestID != "" {
+		evidence["request_id"] = proof.MatchedRequestID
+	}
+	i.recordScenario(t, name, probe, &final, started, time.Now().UTC(), evidence)
+}
+
+func requireWorkspaceEvidence(t *testing.T, view, pin api.ThreadReadResult, kind, execution string, current bool) api.CandidateCheck {
+	t.Helper()
+	for _, e := range view.Checks {
+		if e.ExecutionID != execution || e.Kind != kind {
+			continue
+		}
+		if e.Current != current || e.Status != "passed" || e.RepositoryResourceID != pin.RepositoryResourceID ||
+			e.WorkCommit != pin.WorkCommit || e.WorkRevision != pin.WorkRevision || e.TargetRef != pin.TargetRef ||
+			(!current && e.StaleReason != "stale_candidate") {
+			t.Fatalf("incorrect %s evidence: %+v", kind, e)
+		}
+		return e
+	}
+	t.Fatalf("missing %s for %s at revision %d", kind, execution, pin.WorkRevision)
+	return api.CandidateCheck{}
 }
 
 // The disposable wrapper owns the processes. External installations only
@@ -334,8 +383,8 @@ func (i *live) compareWorkspace(ctx context.Context, t *testing.T, token harness
 	if err := harness.ScanCredentials(out.String(), i.writer.Secrets...); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(ctx, "node", "testdata/smoke/read-thread.mjs", i.config.APIURL, rest.ThreadID)
-	cmd.Env = []string{"NODE_EXTRA_CA_CERTS=" + i.config.CAPEM}
+	cmd := exec.CommandContext(ctx, "node", "testdata/smoke/read-thread.mjs", i.config.APIURL, rest.ThreadID, i.config.CAPEM, i.config.TLSServerName)
+	cmd.Env = []string{}
 	cmd.Stdin = bytes.NewReader([]byte(token))
 	data, err := cmd.Output()
 	var desktop api.ThreadReadResult
