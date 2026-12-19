@@ -266,6 +266,39 @@ func smokeEnv(t *testing.T, run string) map[string]string {
 	}
 }
 
+func TestContinuityCompanionUsesPrivateStableFile(t *testing.T) {
+	env := shellEnv(t, "live")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "provision")
+	script := `set -eu
+source "$1"
+git_credential_dir=$2
+GIT_PORT=27081 SERVICE=live-worker
+GIT_PUBLIC_URL=https://localhost:27445 GIT_WORKLOAD_URL=https://host.containers.internal:27445
+server_common=() companion_args=()
+configure_companion
+printf '%s\n' "${server_common[@]}" "${companion_args[@]}"`
+	var previous string
+	for range 2 {
+		out, stderr, code := runBash(t, env, script, filepath.Join(bundleRoot(t), "continuity.sh"), dir)
+		value, err := os.ReadFile(path)
+		info, statErr := os.Stat(path)
+		if code != 0 || err != nil || statErr != nil || info.Mode().Perm() != 0600 || len(strings.TrimSpace(string(value))) != 64 {
+			t.Fatal("expected a private 256-bit provision credential")
+		}
+		if strings.Contains(out+stderr, strings.TrimSpace(string(value))) || previous != "" && previous != string(value) {
+			t.Fatal("provision credential exposed or changed on reinstall")
+		}
+		previous = string(value)
+		for _, item := range []string{"KODEMA_GIT_ADMIN_URL=http://127.0.0.1:27081", "KODEMA_GIT_SERVICE_ID=live-worker",
+			"KODEMA_GIT_PROVISION_TOKEN_FILE=" + path, "--provision-token-file\n" + path} {
+			if !strings.Contains(out, item+"\n") {
+				t.Fatalf("missing companion configuration %q", item)
+			}
+		}
+	}
+}
+
 func TestSmokeRequiresAnEmptyStateDirectory(t *testing.T) {
 	lib := filepath.Join(bundleRoot(t), "lib.sh")
 	env := shellEnv(t, "fresh-state")
@@ -717,6 +750,30 @@ func TestRunbookProtectedTaskUsesKodemaCLI(t *testing.T) {
 }
 
 // ---- the preflight uses the verifying wrapper -------------------------------
+
+func TestContinuitySelectionIgnoresInheritedInstallation(t *testing.T) {
+	env := smokeEnv(t, "isolate")
+	env["KODEMA_SMOKE_CONTINUITY"] = "1"
+	for _, key := range []string{"API_URL", "CA_PEM", "PROJECT_ID", "TOKEN", "BOB_TOKEN_FILE", "TOKEN_SCRIPT", "ACQUIRE_PERSONAS", "INSTALLATION_FILE"} {
+		env["Q01_"+key] = "foreign"
+	}
+	runner := filepath.Join(t.TempDir(), "runner.sh")
+	env["KODEMA_SMOKE_RUNNER"] = runner
+	if err := os.WriteFile(runner, []byte(`set -eu
+[[ -z "${!Q01_@}" ]]
+[[ "$*" == *"Q01_REQUIRE_INSTALLATION=1"* && "$*" == *"Q01_INSTALLATION_FILE="* && "$*" == *"Q01_EVIDENCE_DIR="* ]]
+[[ "$*" == *"TestE2E_InstallationAccess"* && "$*" != *foreign* ]]
+echo isolated
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, code := runBash(t, env, `args=()
+while IFS= read -r arg; do args+=("$arg"); done < <(bash "$1" --print-selection --preflight | tail -n +2)
+"${args[@]}"`, filepath.Join(bundleRoot(t), "smoke.sh"))
+	if code != 0 || strings.TrimSpace(out) != "isolated" {
+		t.Fatalf("continuity runner isolation: %d %s %s", code, out, stderr)
+	}
+}
 
 func TestSmokePreflightSelectionGoesThroughTheVerifier(t *testing.T) {
 	smoke := filepath.Join(bundleRoot(t), "smoke.sh")

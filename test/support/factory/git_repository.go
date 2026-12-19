@@ -299,6 +299,31 @@ func (fixture *GitFixture) Clone(t testing.TB, token, repository, directory stri
 	return stderr, code
 }
 
+// ColdCheckout reconstructs a detached working tree using only an authenticated
+// fetch by full object name. A missing object never falls back to origin/HEAD.
+func (fixture *GitFixture) ColdCheckout(t testing.TB, token, repository, commit string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), gitCommandTimeout)
+	defer cancel()
+	dir := t.TempDir()
+	if (len(commit) != 40 && len(commit) != 64) || strings.Trim(commit, "0123456789abcdef") != "" {
+		t.Fatal("expected a full commit ID")
+	}
+	if err := runGitOK(ctx, fixture.client, dir, "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGitOK(ctx, fixture.client, dir, "remote", "add", "origin", fixture.client.repositoryURL(repository)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, code, err := fixture.client.run(ctx, token, dir, "fetch", "--no-tags", "origin", commit); err != nil || code != 0 {
+		t.Fatalf("cold fetch failed (exit %d): %v", code, err)
+	}
+	if err := runGitOK(ctx, fixture.client, dir, "checkout", "-q", "--detach", "FETCH_HEAD"); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // Push pushes one or more refspecs with the supplied actor credential and
 // returns the stderr and exit code so a refusal can be asserted.
 func (fixture *GitFixture) Push(ctx context.Context, directory, token string, refspecs ...string) (string, int) {

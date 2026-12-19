@@ -164,6 +164,7 @@ ambiguous and refused.
 | `Q01_REQUIRE_INSTALLATION` | `1`: a live invocation fails instead of skipping; the installation preflight also fails on any missing persona credential, image pin, Git endpoint or repository |
 | `Q01_KUBE_CONTEXT` | stage adapter only; never a prerequisite of the generic runner |
 | `KODEMA_SMOKE_TEST_RUN`, `KODEMA_SMOKE_EXPECT` | `deploy/podman/smoke.sh` diagnostics only: a narrowed `-run` selection and its matching space-separated expected-name list; both must be narrowed together |
+| `KODEMA_SMOKE_CONTINUITY` | `1` adds the disposable [live companion fixture](continuity-fixtures.md) and a second engineer before the selected tests |
 
 `Q01_KUBE_CONTEXT` and the port-forward/Secret logic belong to
 `test/e2e/internal/harness/run-stage.sh` (the Scaleway adapter). The generic

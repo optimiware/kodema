@@ -69,6 +69,9 @@ Optional: KODEMA_SMOKE_RUN, KODEMA_SMOKE_PREFIX, KODEMA_SMOKE_STATE_DIR,
 Q01_EVIDENCE_DIR, KODEMA_SMOKE_RUNNER, KODEMA_SMOKE_TEST_RUN,
 KODEMA_SMOKE_EXPECT, KODEMA_SMOKE_SHARD_REPOS.
 
+KODEMA_SMOKE_CONTINUITY=1 adds a second engineer and runs live companion,
+retained checkout and outage probes before the selected installed tests.
+
 KODEMA_SMOKE_SHARD_REPOS (0..8, default 0) provisions that many extra
 repositories, so a run that selects several protected-Git proofs gives each
 its own repository instead of making them take turns on one.
@@ -186,6 +189,14 @@ fi
 
 selection_arguments() {
 	local expect_args=() name
+	if [ "${KODEMA_SMOKE_CONTINUITY:-0}" = 1 ]; then
+		# Start the runner itself with no inherited installation or persona
+		# overrides. The assignments below supply the smoke-owned descriptor.
+		printf '%s\n' env
+		for name in "${!Q01_@}"; do
+			printf '%s\n' -u "$name"
+		done
+	fi
 	if [ "$selection" = preflight ]; then
 		printf '%s\n' bash "$runner" -- env \
 			KODEMA_REQUIRE_INFRA=1 Q01_REQUIRE_INSTALLATION=1 \
@@ -273,7 +284,7 @@ trap 'exit 143' TERM
 KODEMA_IMAGE="${KODEMA_LOCAL_KODEMA_IMAGE:-localhost/${PREFIX}/kodema:${KODEMA_IMAGE_TAG:-local}}"
 
 run_install() {
-	"${bundle_dir}/install.sh"
+	KODEMA_SMOKE_RUN="$run" "${bundle_dir}/install.sh"
 }
 
 validate_descriptor() {
@@ -328,7 +339,8 @@ request_status() {
 }
 
 acquire_token() {
-	local persona=$1 file="${token_dir}/${persona}-token"
+	local persona=$1
+	local file="${token_dir}/${persona}-token"
 	(
 		umask 077
 		OAUTHSONAS_URL="$OIDC_ISSUER" \
@@ -375,8 +387,8 @@ persona_access_checks() {
 	# side-effect free even if a defect admitted it.
 	expect_status reviewer POST "/api/v1/projects/${PROJECT}/pipelines/smoke-denied-${run}/start" \
 		"$(jq -cn --arg project "$PROJECT" '{project_id: $project, pipeline_id: "smoke-denied-'"${run}"'"}')" 403
-	# An engineer cannot create services or projects.
-	expect_status engineer POST "/api/v1/projects/${PROJECT}/services" \
+	# Project Engineers can create project services; Reviewers cannot.
+	expect_status reviewer POST "/api/v1/projects/${PROJECT}/services" \
 		"$(jq -cn --arg project "$PROJECT" --arg service "smoke-denied-${run}" '{project_id: $project, service_id: $service, roles: ["viewer"]}')" 403
 	expect_status engineer POST "/api/v1/tenants/${TENANT}/projects" \
 		"$(jq -cn --arg tenant "$TENANT" '{tenant_id: $tenant, project_id: "smoke-denied-'"${run}"'", name: "smoke denied"}')" 403
@@ -506,7 +518,8 @@ provision_repository() {
 	log "registering the Shell binding ${id}"
 	binding="$(jq -cn --arg project "$PROJECT" --arg binding "$id" --arg resource "$id" \
 		--arg service "$SERVICE" --arg host "$GIT_PUBLIC_URL" --arg workload "$GIT_WORKLOAD_URL" \
-		'{project_id: $project, binding_id: $binding, resource_id: $resource, enforcing_service: $service, trusted_origins: [$host, $workload], operations: ["git.read", "git.ref.update"], reportable_events: ["git.ref.updated"]}')"
+		--arg repository "$name" \
+		'{project_id: $project, binding_id: $binding, resource_id: $resource, enforcing_service: $service, metadata: {kind:"git", repository:$repository, default_branch:"main"}, trusted_origins: [$host, $workload], operations: ["git.read", "git.ref.update"], reportable_events: ["git.ref.updated"]}')"
 	api_call POST "/api/v1/projects/${PROJECT}/bindings" "$binding" \
 		"smoke-${run}-binding-${id}-$(date +%s)" "${token_dir}/binding${suffix}.json" ||
 		die "resource.binding.register failed: $(api_code "${token_dir}/binding${suffix}.json"): $(api_message "${token_dir}/binding${suffix}.json")"
@@ -539,6 +552,12 @@ persona_access_checks
 host_git_read
 workload_probe
 unrelated_ca_refusal
+if [ "${KODEMA_SMOKE_CONTINUITY:-0}" = 1 ]; then
+	acquire_token bob
+	# shellcheck source=continuity.sh
+	. "${bundle_dir}/continuity.sh"
+	continuity_probe
+fi
 
 {
 	printf 'run=%s\n' "$run"
