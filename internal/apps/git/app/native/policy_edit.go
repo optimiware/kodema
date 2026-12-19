@@ -111,7 +111,7 @@ func GrantRepositoryPolicy(ctx context.Context, config PolicyGrantConfig) (Polic
 	if err := validateRepositoryProvisionAdmin(ctx, adminRepositoryPath, config.Executor); err != nil {
 		return PolicyGrantResult{}, err
 	}
-	release, err := acquireProvisionLock(ctx, tenantDirectory)
+	release, err := acquirePolicyMutationLock(ctx, tenantDirectory)
 	if err != nil {
 		return PolicyGrantResult{}, fmt.Errorf("lock tenant policy mutation: %w", err)
 	}
@@ -220,7 +220,7 @@ func ProtectRepositoryPolicy(ctx context.Context, config PolicyProtectConfig) (P
 	if err := validateRepositoryProvisionAdmin(ctx, adminRepositoryPath, config.Executor); err != nil {
 		return PolicyProtectResult{}, err
 	}
-	release, err := acquireProvisionLock(ctx, tenantDirectory)
+	release, err := acquirePolicyMutationLock(ctx, tenantDirectory)
 	if err != nil {
 		return PolicyProtectResult{}, fmt.Errorf("lock tenant policy mutation: %w", err)
 	}

@@ -44,6 +44,14 @@ type RepairUnit struct {
 	Result      api.RevisionRepairResult
 }
 
+// RepairReceipt keeps the original binding incarnation private. Public
+// resource IDs and versions alone can be reused after delete/recreate.
+type RepairReceipt struct {
+	Result        api.RevisionRepairResult `json:"result"`
+	BindingID     string                   `json:"binding_id"`
+	BindingSHA256 [32]byte                 `json:"binding_sha256"`
+}
+
 // Repair consults a receipt before applying any first-use predicates. A SQL
 // replay (including a concurrent winner) never substitutes for Git authority.
 func (s *Service) Repair(ctx context.Context, c RepairCommand) (api.RevisionRepairResult, error) {
@@ -70,33 +78,26 @@ func (s *Service) Repair(ctx context.Context, c RepairCommand) (api.RevisionRepa
 		return zero, fault.New(fault.UnsupportedCapability, "coding repair is not enabled")
 	}
 	lookup := func() (api.RevisionRepairResult, bool, error) {
-		result, hit, err := recoverCommand[api.RevisionRepairResult](ctx, s, c.Scope, c.Actor, c.Operation, c.CallerKey, c.Content)
+		record, hit, err := recoverCommand[RepairReceipt](ctx, s, c.Scope, c.Actor, c.Operation, c.CallerKey, c.Content)
 		if err != nil || !hit {
 			return zero, false, err
 		}
-		if result.Validate() != nil || result.ThreadID != c.Request.ThreadID {
+		result := record.Result
+		if result.Validate() != nil || result.ThreadID != c.Request.ThreadID || !id.Valid(record.BindingID) ||
+			result.RepositoryResourceID != c.Request.RepositoryResourceID || result.RepositoryBindingVersion != c.Request.RepositoryBindingVersion {
 			return zero, false, fault.New(fault.InternalFailure, "invalid repair receipt")
 		}
 		q := c.observation()
-		q.FenceReceives, q.ReplayRef = false, c.Request.WorkRef
+		q.FenceReceives = false
 		if c.Operation == api.OperationResetRevision {
 			q.RecoveryRef = result.WorkRef
 		}
-		authorized := false
-		err = s.coding.RepairGit.WithObservation(ctx, q, func(o observation.GitObservation) (observation.Outcome, error) {
-			p := o.Fence.Pin
-			if len(o.Authority) == 0 || o.Fence.ThreadID != q.ThreadID || o.Fence.ValidateBinding() != nil ||
-				p.RepositoryResourceID != result.RepositoryResourceID || p.RepositoryBindingVersion != result.RepositoryBindingVersion || p.Repository != result.Repository {
-				return observation.RolledBack, fault.New(fault.Forbidden, "repair result unavailable")
-			}
-			authorized = true
-			return observation.Committed, nil
+		err = s.coding.RepairGit.AuthorizeRepairReplay(ctx, q, observation.RepairAccess{
+			BindingID: record.BindingID, BindingSHA256: record.BindingSHA256, ResourceID: result.RepositoryResourceID,
+			Repository: result.Repository, Version: result.RepositoryBindingVersion, Ref: c.Request.WorkRef,
 		})
 		if err != nil {
 			return zero, false, err
-		}
-		if !authorized {
-			return zero, false, fault.New(fault.Forbidden, "repair result unavailable")
 		}
 		return result, true, nil
 	}

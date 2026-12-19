@@ -37,7 +37,20 @@ type Request struct {
 	FenceReceives     bool   // hold through the decision; implicit for First
 	Repair            bool   // require live human write access
 	RecoveryRef       string // fresh on mutation; original result on replay
-	ReplayRef         string // previous ref from an authenticated repair receipt
+}
+
+// RepairAccess identifies only the immutable binding and policy targets
+// recorded by a repair. Replaying a receipt has no checkout or live lease.
+type RepairAccess struct {
+	BindingID                   string
+	BindingSHA256               [32]byte
+	ResourceID, Repository, Ref string
+	Version                     uint64
+}
+
+type RepairReader interface {
+	Reader
+	AuthorizeRepairReplay(context.Context, Request, RepairAccess) error
 }
 
 type GitObservation struct {

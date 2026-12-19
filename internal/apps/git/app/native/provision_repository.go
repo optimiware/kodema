@@ -357,7 +357,7 @@ func ProvisionRepository(ctx context.Context, config RepositoryProvisionConfig) 
 	if !info.IsDir() {
 		return RepositoryProvisionResult{}, fmt.Errorf("%w: tenant directory %q is not a directory", ErrRepositoryProvisionContainment, tenantDirectory)
 	}
-	release, err := acquireProvisionLock(ctx, tenantDirectory)
+	release, err := acquirePolicyMutationLock(ctx, tenantDirectory)
 	if err != nil {
 		return RepositoryProvisionResult{}, fmt.Errorf("lock tenant repository provisioning: %w", err)
 	}

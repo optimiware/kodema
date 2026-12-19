@@ -25,7 +25,7 @@ import (
 // CodingAdmission is optional during rollout. Never substitute legacy
 // admission when the workspace observer or an established binding is missing.
 type CodingAdmission struct {
-	RepairGit observation.Reader
+	RepairGit observation.RepairReader
 	Repairs   RepairStore
 	Reader    selection.Reader
 	Fences    CodingFenceReader

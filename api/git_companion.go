@@ -44,6 +44,8 @@ type GitObservationRequest struct {
 	// the worker must also confirm RecoveryRef is absent and creatable.
 	Repair      bool   `json:"repair,omitempty"`
 	RecoveryRef string `json:"recovery_ref,omitempty"`
+	// AuthorizeOnly uses GuardID as a response nonce, never a durable hold.
+	AuthorizeOnly bool `json:"authorize_only,omitempty"`
 }
 
 func validGuardID(s string) bool {
@@ -52,7 +54,7 @@ func validGuardID(s string) bool {
 }
 
 func (r GitObservationRequest) Valid() bool {
-	if r.Repair && (r.Actor.Kind != "human" || r.BaseCommit == "" || r.RequireDescendant || r.TargetRef != "") ||
+	if r.Repair && (r.Actor.Kind != "human" || r.RequireDescendant || r.TargetRef != "" || r.FenceReceives == r.AuthorizeOnly) ||
 		r.RecoveryRef != "" && (!r.Repair || r.RecoveryRef == r.Ref ||
 			!validGuardID(strings.TrimPrefix(r.RecoveryRef, "refs/heads/work/recovery.")) || !validWorkRef(r.RecoveryRef)) {
 		return false
@@ -69,10 +71,19 @@ func (r GitObservationRequest) Valid() bool {
 			return false
 		}
 	}
+	if r.AuthorizeOnly {
+		return r.Repair && r.BaseCommit == "" && r.CheckoutCommit == ""
+	}
 	if r.BaseCommit == "" {
 		return r.TargetRef != "" && r.CheckoutCommit == "" && !r.RequireDescendant
 	}
 	return validOID(r.BaseCommit) && validOID(r.CheckoutCommit) && len(r.BaseCommit) == len(r.CheckoutCommit)
+}
+
+// GitRepairAccessResult deliberately has no observation or retention fields.
+type GitRepairAccessResult struct {
+	GitObservationRequest
+	Authorized bool `json:"authorized"`
 }
 
 func DecodeGitObservationRequest(raw []byte) (GitObservationRequest, error) {
@@ -102,7 +113,7 @@ type GitObservationResult struct {
 }
 
 func (r GitObservationResult) Matches(q GitObservationRequest) bool {
-	if !q.Valid() || r.GitRepository != q.GitRepository || r.GuardID != q.GuardID ||
+	if !q.Valid() || q.AuthorizeOnly || r.AuthorizeOnly || r.GitRepository != q.GitRepository || r.GuardID != q.GuardID ||
 		r.Actor != q.Actor || r.Roles == nil || !slices.Equal(r.Roles, q.Roles) ||
 		r.Ref != q.Ref || r.TargetRef != q.TargetRef || r.CheckoutCommit != q.CheckoutCommit ||
 		r.BaseCommit != q.BaseCommit || r.FenceReceives != q.FenceReceives ||

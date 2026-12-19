@@ -180,7 +180,10 @@ use `client.ThreadAdoptRevision` or `client.ThreadResetRevision`.
   repair to another resource.
 - Lost response or `502 uncertain_external_effect`: retry the **identical**
   request and key. A committed receipt returns the original result after
-  current project and Git grants are checked, even after another Build.
+  current project and Git grants are checked against the original binding
+  incarnation and both applicable refs. This is a policy-only check: no
+  live work tip lookup, new keep, guard, plan or revision comparison. A
+  concurrent publication or plan change does not replace the result.
   `422 changed_idempotency_content` means the key was reused with different
   content. `503 dependency_unavailable` may require restoring the companion
   or reconciling a receive. Upgrade the worker before enabling repairs.
@@ -190,6 +193,18 @@ use `client.ThreadAdoptRevision` or `client.ThreadResetRevision`.
   revision event and binding have been reconciled. Never expire guards by
   age or infer success from Git. A subsequent complete retention scan can
   reclaim unused provisional protections after guard release.
+
+During the decision Git also fences the tenant's committed policy. An
+in-flight admin receive blocks repair; after acquiring the fences Git
+checks policy again. While the repair is outstanding, admin pushes and
+policy-changing provisioning, grants and protection must retry later. This
+includes the local provisioner: upgrade it with the worker. The tenant
+storage directory `.repair-@policy/` holds one durable marker per repair;
+its name is the lowercase SHA-256 of the journal `decision-` marker's
+suffix (no newline). A worker restart preserves both. Reconcile the exact
+binding and guard ID before retrying the authenticated `finish` operation,
+which releases the work and policy guards together. Replaying the human
+command does not release a guard for an uncertain SQL attempt.
 
 ## Settlement adapter
 

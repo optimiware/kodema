@@ -15,6 +15,7 @@ import (
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/client"
 	"github.com/optimiware/kodema/internal/apps/git"
+	"github.com/optimiware/kodema/internal/apps/git/app/native"
 	"github.com/optimiware/kodema/internal/fault"
 )
 
@@ -168,11 +169,45 @@ func (s *Server) finish(repo api.GitRepository, guardID string) error {
 	for _, prefix := range []string{"pin-", "decision-"} {
 		err := os.Remove(filepath.Join(dir, prefix+guardName(repo, guardID)))
 		if err == nil {
-			return syncGuardDir(dir)
+			if err := syncGuardDir(dir); err != nil {
+				return err
+			}
+			break
 		}
 		if !os.IsNotExist(err) {
 			return err
 		}
+	}
+	return native.EndPolicyFence(s.policyTenantDir(), guardName(repo, guardID))
+}
+
+func (s *Server) policyTenantDir() string {
+	return filepath.Join(s.storageRoot, string(s.tenant))
+}
+
+// Lock order: repository provisioning mutex, tenant flock (released before
+// taking receiveMutex), receiveMutex. Install policy exclusion first, then
+// drain-check earlier admin receives. A new admin receive sees the marker
+// under receiveMutex. Never hold a process lock over the Control callback.
+func (s *Server) holdObservation(ctx context.Context, q api.GitObservationRequest) error {
+	lock := s.repositoryProvisionLock(q.Repository)
+	if !lock.TryLock() {
+		return fault.New(fault.DependencyUnavailable, "repository busy")
+	}
+	defer lock.Unlock()
+	if !q.Repair {
+		return s.hold(q.GitRepository, q.GuardID, q.FenceReceives)
+	}
+	key := guardName(q.GitRepository, q.GuardID)
+	dir := s.policyTenantDir()
+	if err := native.BeginPolicyFence(ctx, dir, key); err != nil {
+		return err
+	}
+	if s.hasActiveReceivePack(native.AdminRepository) {
+		return errors.Join(fault.New(fault.DependencyUnavailable, "policy receive in progress"), native.EndPolicyFence(dir, key))
+	}
+	if err := s.hold(q.GitRepository, q.GuardID, true); err != nil {
+		return errors.Join(err, native.EndPolicyFence(dir, key))
 	}
 	return nil
 }
@@ -211,8 +246,18 @@ func (s *Server) settled(ctx context.Context, repository, ref string) error {
 	}
 }
 
+func (s *Server) AuthorizeGitRepair(ctx context.Context, q api.GitObservationRequest) error {
+	if !q.Valid() || !q.AuthorizeOnly || q.TenantID != string(s.tenant) {
+		return fault.New(fault.Forbidden, "Git access refused")
+	}
+	if err := s.checkBinding(ctx, q.GitRepository); err != nil {
+		return err
+	}
+	return s.service.AuthorizeCoding(ctx, q)
+}
+
 func (s *Server) ObserveGit(ctx context.Context, q api.GitObservationRequest) (result api.GitObservationResult, err error) {
-	if !q.Valid() || q.TenantID != string(s.tenant) {
+	if !q.Valid() || q.AuthorizeOnly || q.TenantID != string(s.tenant) {
 		return result, fault.New(fault.Forbidden, "observation refused")
 	}
 	if err := ctx.Err(); err != nil {
@@ -226,13 +271,7 @@ func (s *Server) ObserveGit(ctx context.Context, q api.GitObservationRequest) (r
 	}
 	// Serialize installation of a hold with a destructive sweep, not with
 	// Control's HTTP callback or SQL. Busy callers retry before deciding.
-	lock := s.repositoryProvisionLock(q.Repository)
-	if !lock.TryLock() {
-		return result, fault.New(fault.DependencyUnavailable, "repository busy")
-	}
-	err = s.hold(q.GitRepository, q.GuardID, q.FenceReceives)
-	lock.Unlock()
-	if err != nil {
+	if err = s.holdObservation(ctx, q); err != nil {
 		return result, err
 	}
 	defer func() {

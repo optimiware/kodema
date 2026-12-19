@@ -141,11 +141,20 @@ type CodingFence struct {
 // sorts metadata keys. Keep this v1 representation stable across releases.
 func (f CodingFence) observedBinding() (Lock, [32]byte, error) {
 	p := f.Pin
-	lock, err := CodingBindingLock(f.Binding)
+	if !p.ValidFor(string(f.ThreadID)) {
+		return Lock{}, [32]byte{}, fault.New(fault.VersionConflict, "invalid coding pin")
+	}
+	return ObserveCodingBinding(f.Binding, p.RepositoryResourceID, p.Repository, p.RepositoryBindingVersion)
+}
+
+// ObserveCodingBinding validates an immutable repository identity independently
+// of the mutable revision, lease and plan (also used for receipt visibility).
+func ObserveCodingBinding(row Row, resourceID, repository string, version uint64) (Lock, [32]byte, error) {
+	lock, err := CodingBindingLock(row)
 	if err != nil {
 		return Lock{}, [32]byte{}, err
 	}
-	v := f.Binding.Values
+	v := row.Values
 	identity, _ := v["id"].(string)
 	tenant, _ := v["tenant_id"].(string)
 	project, _ := v["project_id"].(string)
@@ -157,14 +166,13 @@ func (f CodingFence) observedBinding() (Lock, [32]byte, error) {
 	events, _ := v["reportable_events"].([]byte)
 	var m map[string]string
 	var routes, ops, reports []string
-	if !p.ValidFor(string(f.ThreadID)) ||
-		v["resource_id"] != p.RepositoryResourceID || v["version"] != int64(p.RepositoryBindingVersion) ||
+	if v["resource_id"] != resourceID || v["version"] != int64(version) ||
 		json.Unmarshal(origins, &routes) != nil || json.Unmarshal(operations, &ops) != nil || json.Unmarshal(events, &reports) != nil ||
-		json.Unmarshal(metadata, &m) != nil || m["repository"] != p.Repository {
+		json.Unmarshal(metadata, &m) != nil || m["repository"] != repository {
 		return Lock{}, [32]byte{}, fault.New(fault.VersionConflict, "coding binding does not match the pin")
 	}
-	data, err := json.Marshal([]any{"kodema-coding-binding-v1", tenant, project, identity, p.RepositoryResourceID,
-		p.RepositoryBindingVersion, service, created.UTC(), routes, ops, reports, m})
+	data, err := json.Marshal([]any{"kodema-coding-binding-v1", tenant, project, identity, resourceID,
+		version, service, created.UTC(), routes, ops, reports, m})
 	if err != nil {
 		return Lock{}, [32]byte{}, fault.Wrap(fault.InternalFailure, "cannot fingerprint repository binding", err)
 	}

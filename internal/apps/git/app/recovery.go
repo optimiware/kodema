@@ -271,6 +271,9 @@ func (server *Server) currentTime() time.Time {
 func (server *Server) beginReceivePack(repository string) func(bool) {
 	server.receiveMutex.Lock()
 	defer server.receiveMutex.Unlock()
+	if repository == native.AdminRepository && native.PolicyFenced(server.policyTenantDir()) {
+		return nil
+	}
 	if fenced, err := server.hasGuard(repository, true); err != nil || fenced {
 		return nil
 	}

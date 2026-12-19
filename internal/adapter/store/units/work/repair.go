@@ -46,7 +46,8 @@ func (a *Task) RepairWriters(ctx context.Context, scope tenancy.Scope, task id.T
 }
 
 func (a *Task) CommitRepair(ctx context.Context, r thread.RepairUnit) (bool, error) {
-	record, err := withResult(r.Receipt, r.Result)
+	f := r.Observation.Fence
+	record, err := withResult(r.Receipt, thread.RepairReceipt{Result: r.Result, BindingID: f.Pin.RepositoryBindingID, BindingSHA256: f.Pin.RepositoryBindingSHA256})
 	if err != nil {
 		return false, err
 	}
@@ -54,7 +55,6 @@ func (a *Task) CommitRepair(ctx context.Context, r thread.RepairUnit) (bool, err
 	if err := r.Observation.GuardAuthority(&u); err != nil {
 		return false, err
 	}
-	f := r.Observation.Fence
 	u.Locks = append(u.Locks, store.Lock{Table: "threads", IDs: []string{string(f.ThreadID)}, Expect: map[string]any{"plan_revision": int64(f.Pin.PlanRevision)}})
 	version := r.Result.LifecycleVersion - 1
 	switch record.Key.Operation {

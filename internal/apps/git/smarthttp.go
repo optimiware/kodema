@@ -77,6 +77,7 @@ const KeepRefsHTTPPath = "/_kodema/keep-refs"
 
 // Continuity is the optional live-only, authenticated worker boundary.
 type Continuity interface {
+	AuthorizeGitRepair(context.Context, api.GitObservationRequest) error
 	ObserveGit(context.Context, api.GitObservationRequest) (api.GitObservationResult, error)
 	KeepGit(context.Context, api.GitKeepRequest) error
 }
@@ -1713,7 +1714,12 @@ func (handler *SmartHTTP) serveContinuity(ctx context.Context, w http.ResponseWr
 			writeJSONError(w, http.StatusBadRequest, api.CodeInvalidInput, "invalid live observation")
 			return
 		}
-		result, err = handler.continuity.ObserveGit(ctx, q)
+		if q.AuthorizeOnly {
+			err = handler.continuity.AuthorizeGitRepair(ctx, q)
+			result = api.GitRepairAccessResult{GitObservationRequest: q, Authorized: err == nil}
+		} else {
+			result, err = handler.continuity.ObserveGit(ctx, q)
+		}
 	}
 	if err != nil {
 		switch class, _ := fault.ClassOf(err); class {

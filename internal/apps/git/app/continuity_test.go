@@ -19,9 +19,25 @@ import (
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/apps/git"
 	"github.com/optimiware/kodema/internal/apps/git/app/actors"
+	"github.com/optimiware/kodema/internal/apps/git/app/native"
+	"github.com/optimiware/kodema/internal/fault"
 )
 
 type projectBindings struct{ repo api.GitRepository }
+
+type policyReadRace struct {
+	git.CommandExecutor
+	afterRead func()
+}
+
+func (e *policyReadRace) Run(ctx context.Context, c git.Command) (git.CommandResult, error) {
+	result, err := e.CommandExecutor.Run(ctx, c)
+	if f := e.afterRead; f != nil && strings.HasSuffix(strings.Join(c.Args, " "), ":"+native.CommittedPolicyFile) {
+		e.afterRead = nil
+		f()
+	}
+	return result, err
+}
 
 type probeExecutor struct {
 	git.CommandExecutor
@@ -184,7 +200,12 @@ func testCodingGit(t *testing.T, format string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{TenantID: provisionTenantID, StorageRoot: layout.storageRoot, JournalDirectory: layout.journalDirectory,
+	executor, err := NewExecutor(ExecutorConfig{Env: provisionGitEnvironment(nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	race := &policyReadRace{CommandExecutor: executor}
+	cfg := Config{TenantID: provisionTenantID, StorageRoot: layout.storageRoot, JournalDirectory: layout.journalDirectory, Executor: race,
 		Verify: verify, Actors: actor, HookActors: registry, ActorHandles: registry, CredentialFile: workerCred,
 		ProvisionToken: func() (string, error) { return "provision", nil }, Transport: projectBindings{repo}}
 	s, err := New(cfg)
@@ -306,6 +327,27 @@ func testCodingGit(t *testing.T, format string) {
 	updatePolicy("@execution @engineer @service\n    RW refs/heads/work/t1 = @engineer")
 	post(git.RefHeadHTTPPath, q, 403) // the fresh ref needs its own grant
 	updatePolicy("@execution @engineer @service\n    RW refs/heads/work/ = @engineer")
+	// The first read returns an allow, but a revoking admin receive commits
+	// before fence acquisition. The mandatory second policy read must deny.
+	race.afterRead = func() {
+		end := s.beginReceivePack(native.AdminRepository)
+		if end == nil {
+			t.Fatal("admin receive refused before repair")
+		}
+		updatePolicy("@execution @engineer @service")
+		end(true)
+	}
+	post(git.RefHeadHTTPPath, q, 403)
+	if race.afterRead != nil || native.PolicyFenced(layout.tenantDirectory()) {
+		t.Fatal("revocation race did not run or leaked policy fence")
+	}
+	updatePolicy("@execution @engineer @service\n    RW refs/heads/work/ = @engineer")
+	endPolicy := s.beginReceivePack(native.AdminRepository)
+	if endPolicy == nil {
+		t.Fatal("policy gate remained blocked")
+	}
+	post(git.RefHeadHTTPPath, q, 503)
+	endPolicy(true)
 	for _, bad := range []string{q.Ref, "refs/heads/work/t2", q.RecoveryRef + "f", "refs/heads/work/recovery." + strings.Repeat("A", 32)} {
 		wrong := q
 		wrong.RecoveryRef = bad
@@ -319,11 +361,57 @@ func testCodingGit(t *testing.T, format string) {
 	if r := observe(); r.Commit != divergent || !r.Repair || r.RecoveryRef != q.RecoveryRef || s.beginReceivePack(repo.Repository) != nil {
 		t.Fatal("repair did not fence both refs")
 	}
+	// A successful observation is not a completed SQL decision. Neither
+	// admin pushes nor local policy edits may slip through, even on restart.
+	checkFenced := func() {
+		t.Helper()
+		if s.beginReceivePack(native.AdminRepository) != nil {
+			t.Fatal("admin receive bypassed repair")
+		}
+		_, err := s.grantRepositoryHTTP(t.Context(), git.GrantHTTPRequest{Repository: repo.Repository, ResourceID: repo.ResourceID, Principal: "@viewer", Permission: "R"})
+		if class, _ := fault.ClassOf(err); class != fault.DependencyUnavailable {
+			t.Fatalf("policy grant not fenced: %v", err)
+		}
+		_, err = s.protectRepositoryHTTP(t.Context(), git.ProtectHTTPRequest{Repository: repo.Repository, ResourceID: repo.ResourceID, Reviewer: "reviewer", Branch: "main"})
+		if class, _ := fault.ClassOf(err); class != fault.DependencyUnavailable {
+			t.Fatalf("policy protection not fenced: %v", err)
+		}
+		_, err = ProvisionRepository(t.Context(), RepositoryProvisionConfig{TenantID: provisionTenantID, StorageRoot: layout.storageRoot, Repository: "shop/new", ResourceID: "git-new"})
+		if class, _ := fault.ClassOf(err); class != fault.DependencyUnavailable {
+			t.Fatalf("local provision not fenced: %v", err)
+		}
+	}
+	checkFenced()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkFenced()
 	finish()
+	if native.PolicyFenced(layout.tenantDirectory()) {
+		t.Fatal("finish left policy fenced")
+	}
 	local("update-ref", q.RecoveryRef, c1)
-	q.FenceReceives = false
-	observe() // receipt replay remains possible after the new ref is populated
-	finish()
+	q.FenceReceives, q.AuthorizeOnly, q.BaseCommit, q.CheckoutCommit = false, true, "", ""
+	// A symbolic work ref would fail observation. Authorization still
+	// succeeds and never installs a guard or keeps its unrelated target.
+	local("symbolic-ref", q.Ref, ordinary.TargetRef)
+	keeps := local("for-each-ref", "--format=%(refname)", git.KeepRefPrefix)
+	var access api.GitRepairAccessResult
+	if err := json.Unmarshal(post(git.RefHeadHTTPPath, q, 200), &access); err != nil || !access.Authorized {
+		t.Fatalf("policy-only replay: %v", err)
+	}
+	if busy, err := s.hasGuard(repo.Repository, false); busy || err != nil || native.PolicyFenced(layout.tenantDirectory()) {
+		t.Fatal("replay installed a guard")
+	}
+	if local("for-each-ref", "--format=%(refname)", git.KeepRefPrefix) != keeps {
+		t.Fatal("replay changed retained objects")
+	}
+	local("symbolic-ref", "--delete", q.Ref)
+	local("update-ref", q.Ref, divergent)
 	local("update-ref", "-d", q.RecoveryRef)
 	updatePolicy("@execution @engineer @service")
 	post(git.RefHeadHTTPPath, q, 403) // revoked write blocks replay
