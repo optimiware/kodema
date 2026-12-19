@@ -2,9 +2,11 @@ package opsapp_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/identity"
 	"github.com/optimiware/kodema/internal/control/store"
 	"github.com/optimiware/kodema/internal/control/tenancy"
@@ -12,6 +14,47 @@ import (
 	"github.com/optimiware/kodema/internal/fault"
 	"github.com/optimiware/kodema/internal/id"
 )
+
+func TestOrdinaryWorkPathIsServiceContextOnly(t *testing.T) {
+	h := newHarness(t)
+	setUpVerifyBinding(t, h)
+	v := &capturingVerifier{}
+	h.verifierSeam = v
+	h.buildRouter(t)
+	fields := []api.SubjectField{
+		{Name: "operation", Kind: "string", Value: "git.ref.update"}, {Name: "resource", Kind: "string", Value: "resource-1"},
+		{Name: "ref", Kind: "string", Value: "refs/heads/work/t1"}, {Name: "expected_base", Kind: "string"},
+		{Name: "candidate", Kind: "string", Value: strings.Repeat("a", 40)},
+	}
+	invoke := func(fields []api.SubjectField) error {
+		_, err := h.invoke(t, "token-service", "actor.verify", jsonBody(t, api.VerifyRequest{ResourceID: "resource-1", Operation: "git.ref.update",
+			ActorCredential: "actor-service", Subject: api.Subject{Fields: fields}}), nil)
+		return err
+	}
+	path := api.SubjectField{Name: "work_repository", Kind: "string", Value: "shop/cart"}
+	if err := invoke(append(fields, path)); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.attempts) != 1 || v.attempts[0].WorkRepository != "shop/cart" || len(v.attempts[0].Subject.Fields) != 5 {
+		t.Fatal("path entered effect subject or lost during routing")
+	}
+	admin := path
+	admin.Value = "admin"
+	if err := invoke(append(fields, admin)); err != nil || len(v.attempts) != 2 || v.attempts[1].WorkRepository != "admin" || v.attempts[1].WorkAttempt != nil {
+		t.Fatalf("ordinary admin branch did not reach normal verification: %v", err)
+	}
+	for _, extra := range [][]api.SubjectField{
+		{path, path}, {{Name: path.Name, Kind: "number", Value: "1"}}, {{Name: path.Name, Kind: "string", Value: "../outside"}},
+	} {
+		if err := invoke(append(fields, extra...)); err == nil {
+			t.Fatal("invalid path reached verifier")
+		}
+	}
+	fields[2].Value = "refs/heads/main"
+	if err := invoke(append(fields, path)); err == nil || len(v.attempts) != 2 {
+		t.Fatal("path accepted on protected target")
+	}
+}
 
 // recordingActorActions is the consumer-owned actor-action seam. It records
 // every credential the handler forwarded and returns the configured action (or

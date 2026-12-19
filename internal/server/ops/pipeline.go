@@ -212,6 +212,7 @@ func pipelineHandlers(deps Dependencies) map[authorizeOperation]ops.Handler {
 				return api.Result{}, err
 			}
 			committed, err := deps.Executions.Start(ctx, execution.StartCommand{
+				WorkAttempt:             request.WorkAttempt,
 				Actor:                   call.Principal,
 				Scope:                   call.Scope,
 				Admission:               admitted,

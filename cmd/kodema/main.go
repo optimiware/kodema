@@ -54,6 +54,7 @@ type deps struct {
 	gitHook                runner
 	gitProvision           runner
 	gitProvisionRepository runner
+	gitReconcileManaged    runner
 	authServe              runner
 	authPrincipalID        runner
 	agent                  runner
@@ -84,6 +85,7 @@ func defaultDeps() deps {
 		gitHook:                runGitHookEntry,
 		gitProvision:           runGitProvisionEntry,
 		gitProvisionRepository: runGitProvisionRepositoryEntry,
+		gitReconcileManaged:    runGitReconcileManaged,
 		authServe:              runAuthServeEntry,
 		authPrincipalID:        runAuthPrincipalIDEntry,
 		agent:                  runAgentEntry,
@@ -137,6 +139,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, deps deps
 				return deps.gitProvision(ctx, args[2:], stdout, stderr)
 			case "provision-repository":
 				return deps.gitProvisionRepository(ctx, args[2:], stdout, stderr)
+			case "reconcile-managed-receive":
+				return deps.gitReconcileManaged(ctx, args[2:], stdout, stderr)
 			}
 		}
 		// `git credential` is the client's.

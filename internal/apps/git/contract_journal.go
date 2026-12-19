@@ -25,6 +25,9 @@ const (
 	JournalRefused JournalState = "refused"
 	// JournalUncertain records an effect whose outcome is not yet known.
 	JournalUncertain JournalState = "uncertain"
+	// JournalUnproven closes a stopped managed receive without attributing
+	// its effect. It proves neither application nor refusal.
+	JournalUnproven JournalState = "unproven"
 )
 
 // journalStates is the declaration order.
@@ -34,6 +37,7 @@ var journalStates = []JournalState{
 	JournalReported,
 	JournalRefused,
 	JournalUncertain,
+	JournalUnproven,
 }
 
 // Valid reports whether the state is one of the declared states.
@@ -61,6 +65,8 @@ const (
 // JournalEntry is one durable receive-journal row. It never carries a
 // credential, token or forwarded actor material.
 type JournalEntry struct {
+	Managed        bool                   `json:"managed,omitempty"`
+	ManagedTenant  string                 `json:"managed_tenant,omitempty"`
 	ActorID        string                 `json:"actor_id,omitempty"`
 	Evidence       *api.GitUpdateEvidence `json:"git_evidence,omitempty"`
 	Version        int                    `json:"version"`
@@ -77,6 +83,9 @@ type JournalEntry struct {
 
 // Validate checks the versioned format, identity, ref, state and time.
 func (entry JournalEntry) Validate() error {
+	if entry.State == JournalUnproven && !entry.Managed {
+		return fmt.Errorf("only managed receives can be closed without proof")
+	}
 	if entry.Evidence != nil {
 		if entry.ActorID == "" {
 			return fmt.Errorf("protected Git intent lacks actor")
@@ -152,6 +161,10 @@ func (entry JournalEntry) Reconcile(observed RefState) (RecoveryOutcome, error) 
 	}
 	switch observed.Commit {
 	case entry.Candidate:
+		if entry.Managed {
+			// Matching OIDs do not identify the winning receive transaction.
+			return RecoveryUnknown, nil
+		}
 		return RecoveryApplied, nil
 	case entry.ExpectedBase:
 		return RecoveryNotApplied, nil

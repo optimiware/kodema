@@ -39,6 +39,7 @@ func TestRequestResolveWholeRowsOnPostgreSQL(t *testing.T) {
 		"yaml_sha256": seededRequestYAMLSHA(), "snapshot": pgtest.GoldenJSONOf(rawJSON(runningRequestDocument(t))),
 		"token_nonce": pgtest.NullValue, "token_expires_at": pgtest.NullValue,
 		"workspace_id": "workspace-request", "failure": pgtest.NullValue, "created_at": seeded.created,
+		"work_child_id": pgtest.NullValue,
 	})
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "actions", map[string]any{"id": string(actionID)}, map[string]any{
 		"id": string(actionID), "execution_id": string(executionID), "tenant_id": "tenant-1", "project_id": "project-1",

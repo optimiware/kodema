@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/authorize"
 	"github.com/optimiware/kodema/internal/control/event"
 	"github.com/optimiware/kodema/internal/control/identity"
@@ -161,22 +162,23 @@ func (result Result) Valid() bool {
 // Record is the durable verification record. It never carries the forwarded
 // actor credential or a token.
 type Record struct {
-	MatchedRequestID  id.ActionID         `json:"matched_request_id,omitempty"`
-	ID                VerificationID      `json:"id"`
-	Scope             tenancy.Scope       `json:"scope"`
-	CallingService    service.ServiceID   `json:"calling_service"`
-	BindingID         resource.BindingID  `json:"binding_id"`
-	Actor             identity.Principal  `json:"actor"`
-	ExecutionID       id.ExecutionID      `json:"execution_id,omitempty"`
-	ActionID          id.ActionID         `json:"action_id,omitempty"`
-	ResourceID        resource.ResourceID `json:"resource_id"`
-	Operation         string              `json:"operation"`
-	Subject           Subject             `json:"subject"`
-	RequestedApproval request.Assignment  `json:"requested_approval,omitempty"`
-	DecisionID        id.DecisionID       `json:"decision_id,omitempty"`
-	Result            Result              `json:"result"`
-	Approved          bool                `json:"approved"`
-	At                time.Time           `json:"at"`
+	WorkPush          *api.VerifiedWorkPush `json:"work_push,omitempty"`
+	MatchedRequestID  id.ActionID           `json:"matched_request_id,omitempty"`
+	ID                VerificationID        `json:"id"`
+	Scope             tenancy.Scope         `json:"scope"`
+	CallingService    service.ServiceID     `json:"calling_service"`
+	BindingID         resource.BindingID    `json:"binding_id"`
+	Actor             identity.Principal    `json:"actor"`
+	ExecutionID       id.ExecutionID        `json:"execution_id,omitempty"`
+	ActionID          id.ActionID           `json:"action_id,omitempty"`
+	ResourceID        resource.ResourceID   `json:"resource_id"`
+	Operation         string                `json:"operation"`
+	Subject           Subject               `json:"subject"`
+	RequestedApproval request.Assignment    `json:"requested_approval,omitempty"`
+	DecisionID        id.DecisionID         `json:"decision_id,omitempty"`
+	Result            Result                `json:"result"`
+	Approved          bool                  `json:"approved"`
+	At                time.Time             `json:"at"`
 }
 
 // ReportUnit is the complete atomic verified-report commit unit.
@@ -188,6 +190,7 @@ type Record struct {
 // lifecycle type resource.verified. (ReportingService, SourceEventID) is the
 // deduplication identity; a changed replay is refused.
 type ReportUnit struct {
+	WorkParentID           string                    `json:"work_parent_id,omitempty"`
 	ApprovalVerificationID VerificationID            `json:"approval_verification_id,omitempty"`
 	Owner                  tenancy.Scope             `json:"owner"`
 	ReportingService       service.ServiceID         `json:"reporting_service"`
@@ -368,6 +371,8 @@ type DecisionContext struct {
 // The verifier creates a durable verification fact through this unit instead of
 // a private substitute. The forwarded actor credential is never part of it.
 type RecordUnit struct {
+	WorkRepository  string                    `json:"work_repository,omitempty"`
+	WorkAttempt     *api.WorkAttempt          `json:"work_attempt,omitempty"`
 	Owner           tenancy.Scope             `json:"owner"`
 	Record          Record                    `json:"record"`
 	DecisionVersion uint64                    `json:"decision_version,omitempty"`
@@ -380,6 +385,7 @@ type RecordUnit struct {
 
 // RecordResult is the committed verification-record result.
 type RecordResult struct {
-	ID       VerificationID `json:"id"`
-	Replayed bool           `json:"replayed"`
+	WorkPush *api.VerifiedWorkPush `json:"work_push,omitempty"`
+	ID       VerificationID        `json:"id"`
+	Replayed bool                  `json:"replayed"`
 }
