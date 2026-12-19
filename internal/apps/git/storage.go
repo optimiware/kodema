@@ -71,16 +71,17 @@ func (storage *LocalStorage) RepositoryPath(tenant id.TenantID, repository strin
 // sweep treats it as a no-op. Hidden provisioning leftovers and anything that
 // is not a bare repository are skipped.
 func (storage *LocalStorage) Repositories(tenant id.TenantID) ([]string, error) {
-	return storage.repositories(context.Background(), tenant, 0)
+	return storage.repositories(context.Background(), tenant, false)
 }
 
-// RetentionRepositories is a bounded inventory of an individual worker's
-// tenant volume. Never return a partial inventory as a successful scan.
+// RetentionRepositories is the bounded inventory for additive protection.
+// Include legal dot names even if they resemble pre-upgrade temporary names.
+// This inventory never authorizes deletion or serving a repository.
 func (storage *LocalStorage) RetentionRepositories(ctx context.Context, tenant id.TenantID) ([]string, error) {
-	return storage.repositories(ctx, tenant, 65536)
+	return storage.repositories(ctx, tenant, true)
 }
 
-func (storage *LocalStorage) repositories(ctx context.Context, tenant id.TenantID, entryLimit int) ([]string, error) {
+func (storage *LocalStorage) repositories(ctx context.Context, tenant id.TenantID, additive bool) ([]string, error) {
 	if _, err := id.ParseTenantID(string(tenant)); err != nil {
 		return nil, fmt.Errorf("%w: tenant %q", ErrInvalidRepository, tenant)
 	}
@@ -101,7 +102,7 @@ func (storage *LocalStorage) repositories(ctx context.Context, tenant id.TenantI
 			return err
 		}
 		entries++
-		if entryLimit > 0 && entries > entryLimit {
+		if additive && entries > 65536 {
 			return fmt.Errorf("Git repository inventory exceeds limit")
 		}
 		if walkErr != nil {
@@ -110,10 +111,9 @@ func (storage *LocalStorage) repositories(ctx context.Context, tenant id.TenantI
 		if !entry.IsDir() || path == base {
 			return nil
 		}
-		// Provisioning stages are private siblings under the tenant root.
-		// Other dot-prefixed segments (e.g. shop/.archive) are legal names.
-		if filepath.Dir(path) == base && (strings.HasPrefix(entry.Name(), ".provision-admin-") ||
-			strings.HasPrefix(entry.Name(), ".provision-repository-") || strings.HasPrefix(entry.Name(), ".seed-initial-")) {
+		// Native staging names contain '@' and cannot be served. No
+		// grammatical name prefix (including a leading dot) is reserved.
+		if !validRepositoryName(entry.Name()) || !additive && strings.HasPrefix(entry.Name(), ".") {
 			return filepath.SkipDir
 		}
 		if !bareRepositoryDirectory(path) {

@@ -30,7 +30,9 @@ var (
 // provisioningRepositoryStagingPrefix bounds every private repository staging
 // directory this command may create. A later attempt never reads or removes one
 // it did not create, so a crash leftover stays private and inert.
-const provisioningRepositoryStagingPrefix = ".provision-repository-"
+// Keep private names outside the repository grammar, even for a bare stage
+// whose layout is otherwise indistinguishable from a published repository.
+const provisioningRepositoryStagingPrefix = ".provision-repository-@"
 
 // RepositoryProvisionConfig is the native repository-provisioning input.
 type RepositoryProvisionConfig struct {
@@ -748,7 +750,7 @@ func publishProvisionedRepositoryWithBranch(ctx context.Context, tenantDirectory
 // push. It uses compare-and-swap creation (empty old value) so it can never
 // overwrite an existing ref.
 func seedInitialEmptyCommit(ctx context.Context, repositoryPath, defaultBranch string, executor git.CommandExecutor) (string, error) {
-	workDir, err := os.MkdirTemp(filepath.Dir(repositoryPath), ".seed-initial-")
+	workDir, err := os.MkdirTemp(filepath.Dir(repositoryPath), ".seed-initial-@")
 	if err != nil {
 		return "", fmt.Errorf("create initial commit staging directory: %w", err)
 	}
@@ -948,7 +950,7 @@ func (policy *CommittedPolicy) installCommittedPolicyWithMessage(ctx context.Con
 		return "", fmt.Errorf("candidate repository policy is not accepted: %w", err)
 	}
 	repositoryPath := policy.repositoryPath
-	workDirectory, err := os.MkdirTemp(filepath.Dir(repositoryPath), ".provision-repository-")
+	workDirectory, err := os.MkdirTemp(filepath.Dir(repositoryPath), provisioningRepositoryStagingPrefix)
 	if err != nil {
 		return "", fmt.Errorf("create private repository-provisioning directory: %w", err)
 	}

@@ -126,9 +126,12 @@ func TestLocalStorageEnumeratesTenantRepositories(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A hidden provisioning leftover must never be enumerated.
-	seedBare(".provision-repository-leftover")
-	seedBare(".provision-admin-leftover")
-	seedBare(".seed-initial-leftover/.git")
+	seedBare(".provision-repository-@123")
+	seedBare(".provision-admin-@123")
+	seedBare(".seed-initial-@123/.git")
+	seedBare(".provision-repository-123")
+	seedBare(".provision-admin-archive/repo")
+	seedBare(".seed-initial-archive/shop")
 	other := id.TenantID("tenant-b")
 	seedOther := filepath.Join(root, string(other), "shop", "web")
 	for _, name := range []string{"objects", "refs"} {
@@ -144,8 +147,15 @@ func TestLocalStorageEnumeratesTenantRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Repositories: %v", err)
 	}
-	if got, want := strings.Join(repositories, ","), "admin,shop/.archive,shop/web"; got != want {
+	if got, want := strings.Join(repositories, ","), "admin,shop/web"; got != want {
 		t.Fatalf("Repositories = %q; want %q", got, want)
+	}
+	additive, err := storage.RetentionRepositories(t.Context(), tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(additive, ","), ".provision-admin-archive/repo,.provision-repository-123,.seed-initial-archive/shop,admin,shop/.archive,shop/web"; got != want {
+		t.Fatalf("RetentionRepositories = %q; want %q", got, want)
 	}
 
 	missing, err := storage.Repositories(id.TenantID("tenant-missing"))

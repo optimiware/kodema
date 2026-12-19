@@ -71,8 +71,21 @@ func TestKeepGitTargetsOnlyNamedRepositoryAndRejectsIncompleteSet(t *testing.T) 
 	// inside this tenant's volume; a missing quarantine proposal is normal.
 	foreign := filepath.Join(root, "foreign", "cart")
 	run(root, "clone", "--bare", path, foreign)
+	archives := []string{".seed-initial-archive/shop", ".provision-admin-archive/repo", ".provision-repository-archive", ".provision-repository-123"}
+	for _, name := range archives {
+		bare := filepath.Join(root, testTenant, name)
+		run(root, "clone", "--bare", "--no-local", path, bare)
+		run(bare, "update-ref", "-d", "refs/heads/main", commit)
+	}
 	if err := keeper.ProtectLegacy(t.Context(), testTenant, []string{commit, strings.Repeat("f", 40)}); err != nil {
 		t.Fatal(err)
+	}
+	for _, name := range archives {
+		bare := filepath.Join(root, testTenant, name)
+		run(bare, "gc", "--prune=now")
+		if run(bare, "rev-parse", "--verify", git.KeepRefPrefix+commit+"^{commit}") != commit {
+			t.Fatalf("unmapped retained object lost in %s", name)
+		}
 	}
 	if run(other, "rev-parse", git.KeepRefPrefix+commit) != commit || run(path, "rev-parse", git.KeepRefPrefix+newPin) != newPin ||
 		run(foreign, "for-each-ref", git.KeepRefPrefix) != "" {

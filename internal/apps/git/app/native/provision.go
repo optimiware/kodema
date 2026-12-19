@@ -97,7 +97,8 @@ const (
 	// provisioningStagingPrefix bounds every private staging directory this
 	// invocation may create. A later attempt never reads or removes one it did
 	// not create, so a crash leftover stays private and inert.
-	provisioningStagingPrefix = ".provision-admin-"
+	// '@' can never be part of a published repository name.
+	provisioningStagingPrefix = ".provision-admin-@"
 	// provisioningPolicyFile, provisioningIndexFile and
 	// provisioningTemplateDirectory are private names inside the staging
 	// directory. All three are removed before publication.

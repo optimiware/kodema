@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/apps/git"
@@ -73,13 +74,16 @@ func (keeper *Keeper) ProtectLegacy(ctx context.Context, tenant string, oids []s
 	}
 	names := keeper.repositories
 	if len(names) == 0 {
-		names, err = keeper.storage.Repositories(typed)
+		names, err = keeper.storage.RetentionRepositories(ctx, typed)
 		if err != nil {
 			return err
 		}
 	}
 	var failures []error
 	for _, name := range names {
+		if name == "admin" || strings.HasPrefix(name, "admin/") {
+			continue
+		}
 		if err := keeper.store.ProtectEvidence(ctx, typed, name, []string{}, oids); err != nil {
 			failures = append(failures, err)
 		}
