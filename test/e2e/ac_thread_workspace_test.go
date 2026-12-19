@@ -200,7 +200,7 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 			t.Fatal("unrelated success became a check")
 		}
 	}
-	requireWorkspaceEvidence(t, before, c1, "check", check, true)
+	requireWorkspaceEvidence(t, before, c1, "check", check, "")
 	denied := api.ThreadStartRequest{ThreadID: id, PipelineID: second, ThreadRunOptions: api.ThreadRunOptions{Intent: "build", Instruction: followUp}}
 	_, err := i.invoke(ctx, i.smokeToken(t, harness.PersonaOperator), api.MethodPost, "thread.start", denied, i.key("operator"), &before.LifecycleVersion)
 	workspaceRefusal(t, err, 403, "")
@@ -230,7 +230,7 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 			t.Fatal("C1 evidence current on C2")
 		}
 	}
-	requireWorkspaceEvidence(t, c2, c1, "check", check, false)
+	requireWorkspaceEvidence(t, c2, c1, "check", check, "stale_candidate")
 	fresh.compareWorkspace(ctx, t, bob, c2)
 	_, err = i.invoke(ctx, reviewer, api.MethodPost, "execution.request.resolve", api.ExecutionRequestResolveRequest{
 		ExecutionID: oldReader, ActionID: oldReview.ActionID, ExpectedActionVersion: oldReview.Version, Decision: "pass", AllowStale: true,
@@ -262,16 +262,20 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 		t.Fatal(err)
 	}
 	proof := applied.Proof
+	if err := smoke.CheckApprovalLink(proof, pass); err != nil {
+		t.Fatal(err)
+	}
 	if applied.Result != "applied" || applied.Effect != report.CausationID || proof.Validate() != nil ||
 		proof.Mode != "exact" || proof.ReviewedBase != base || proof.ReviewedCandidate != c2.WorkCommit ||
-		proof.ApprovalVerificationID != report.CausationID || proof.ApprovalRole != "reviewer" ||
-		(proof.DecisionID != pass.DecisionID && proof.MatchedRequestID != pass.ActionID) {
+		proof.ApprovalVerificationID != report.CausationID || proof.ApprovalRole != "reviewer" {
 		t.Fatalf("Git did not use the fresh C2 approval: %+v", applied)
 	}
-	requireWorkspaceEvidence(t, done, c1, "check", check, false)
-	requireWorkspaceEvidence(t, done, c2, "check", verifyC2.ExecutionID, true)
-	for _, kind := range []string{"review", "delivery"} {
-		e := requireWorkspaceEvidence(t, done, c2, kind, final.ExecutionID, true)
+	requireWorkspaceEvidence(t, done, c1, "check", check, "stale_candidate")
+	requireWorkspaceEvidence(t, done, c2, "check", verifyC2.ExecutionID, "")
+	// The exact update just moved main from B to C2. Its approval of B→C2
+	// remains a passed historical decision, not authority to push again.
+	for kind, reason := range map[string]string{"review": "target_moved", "delivery": ""} {
+		e := requireWorkspaceEvidence(t, done, c2, kind, final.ExecutionID, reason)
 		if e.ActionName != pass.Name || e.DecisionID != pass.DecisionID || e.ExpectedBase != base ||
 			e.ReviewedCandidate != c2.WorkCommit || kind == "delivery" && e.AppliedCandidate != c2.WorkCommit {
 			t.Fatalf("wrong C2 %s projection: %+v", kind, e)
@@ -307,15 +311,15 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	i.recordScenario(t, name, probe, &final, started, time.Now().UTC(), evidence)
 }
 
-func requireWorkspaceEvidence(t *testing.T, view, pin api.ThreadReadResult, kind, execution string, current bool) api.CandidateCheck {
+func requireWorkspaceEvidence(t *testing.T, view, pin api.ThreadReadResult, kind, execution, staleReason string) api.CandidateCheck {
 	t.Helper()
 	for _, e := range view.Checks {
 		if e.ExecutionID != execution || e.Kind != kind {
 			continue
 		}
-		if e.Current != current || e.Status != "passed" || e.RepositoryResourceID != pin.RepositoryResourceID ||
-			e.WorkCommit != pin.WorkCommit || e.WorkRevision != pin.WorkRevision || e.TargetRef != pin.TargetRef ||
-			(!current && e.StaleReason != "stale_candidate") {
+		if e.Current != (staleReason == "") || e.StaleReason != staleReason || e.Status != "passed" ||
+			e.RepositoryResourceID != pin.RepositoryResourceID || e.WorkCommit != pin.WorkCommit ||
+			e.WorkRevision != pin.WorkRevision || e.TargetRef != pin.TargetRef {
 			t.Fatalf("incorrect %s evidence: %+v", kind, e)
 		}
 		return e

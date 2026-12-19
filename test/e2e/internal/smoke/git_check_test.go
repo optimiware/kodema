@@ -12,6 +12,25 @@ import (
 	"github.com/optimiware/kodema/test/e2e/internal/smoke"
 )
 
+func TestSmokeApprovalLink(t *testing.T) {
+	pass := api.ExecutionAction{ActionID: "review-2", DecisionID: "decision-2"}
+	for _, tc := range []struct {
+		request, decision string
+		valid             bool
+	}{
+		{"review-2", "", true},
+		{"", "decision-2", true},
+		{"review-1", "decision-2", false},
+		{"review-2", "decision-1", false},
+		{"", "", false},
+	} {
+		proof := api.GitUpdateEvidence{MatchedRequestID: tc.request, DecisionID: tc.decision}
+		if err := smoke.CheckApprovalLink(proof, pass); (err == nil) != tc.valid {
+			t.Errorf("request %q, decision %q: valid=%v, err=%v", tc.request, tc.decision, tc.valid, err)
+		}
+	}
+}
+
 // TestSmokeGitChecks proves the protected-Git and push-trigger checks refuse
 // wrong candidate, wrong base, wrong actor, a second execution, a wrong push
 // identity, a missing accepted report and a missing or duplicated push input.
