@@ -751,6 +751,30 @@ func TestRunbookProtectedTaskUsesKodemaCLI(t *testing.T) {
 
 // ---- the preflight uses the verifying wrapper -------------------------------
 
+func TestContinuitySelectionIgnoresInheritedInstallation(t *testing.T) {
+	env := smokeEnv(t, "isolate")
+	env["KODEMA_SMOKE_CONTINUITY"] = "1"
+	for _, key := range []string{"API_URL", "CA_PEM", "PROJECT_ID", "TOKEN", "BOB_TOKEN_FILE", "TOKEN_SCRIPT", "ACQUIRE_PERSONAS", "INSTALLATION_FILE"} {
+		env["Q01_"+key] = "foreign"
+	}
+	runner := filepath.Join(t.TempDir(), "runner.sh")
+	env["KODEMA_SMOKE_RUNNER"] = runner
+	if err := os.WriteFile(runner, []byte(`set -eu
+[[ -z "${!Q01_@}" ]]
+[[ "$*" == *"Q01_REQUIRE_INSTALLATION=1"* && "$*" == *"Q01_INSTALLATION_FILE="* && "$*" == *"Q01_EVIDENCE_DIR="* ]]
+[[ "$*" == *"TestE2E_InstallationAccess"* && "$*" != *foreign* ]]
+echo isolated
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, code := runBash(t, env, `args=()
+while IFS= read -r arg; do args+=("$arg"); done < <(bash "$1" --print-selection --preflight | tail -n +2)
+"${args[@]}"`, filepath.Join(bundleRoot(t), "smoke.sh"))
+	if code != 0 || strings.TrimSpace(out) != "isolated" {
+		t.Fatalf("continuity runner isolation: %d %s %s", code, out, stderr)
+	}
+}
+
 func TestSmokePreflightSelectionGoesThroughTheVerifier(t *testing.T) {
 	smoke := filepath.Join(bundleRoot(t), "smoke.sh")
 	env := smokeEnv(t, "select")

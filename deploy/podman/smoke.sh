@@ -189,6 +189,14 @@ fi
 
 selection_arguments() {
 	local expect_args=() name
+	if [ "${KODEMA_SMOKE_CONTINUITY:-0}" = 1 ]; then
+		# Start the runner itself with no inherited installation or persona
+		# overrides. The assignments below supply the smoke-owned descriptor.
+		printf '%s\n' env
+		for name in "${!Q01_@}"; do
+			printf '%s\n' -u "$name"
+		done
+	fi
 	if [ "$selection" = preflight ]; then
 		printf '%s\n' bash "$runner" -- env \
 			KODEMA_REQUIRE_INFRA=1 Q01_REQUIRE_INSTALLATION=1 \
@@ -546,8 +554,6 @@ workload_probe
 unrelated_ca_refusal
 if [ "${KODEMA_SMOKE_CONTINUITY:-0}" = 1 ]; then
 	acquire_token bob
-	# The runner acquires its own fresh credential from the descriptor.
-	unset Q01_BOB_TOKEN_FILE
 	# shellcheck source=continuity.sh
 	. "${bundle_dir}/continuity.sh"
 	continuity_probe
