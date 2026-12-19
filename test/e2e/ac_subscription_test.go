@@ -135,9 +135,10 @@ func installedServiceToken(ctx context.Context, t *testing.T, instance *live, la
 	t.Helper()
 	admin := instance.smokeToken(t, harness.PersonaAdmin)
 	createdResult := instance.smokeCall(ctx, t, admin, api.MethodPost, "service.create", api.ServiceCreateRequest{
-		ProjectID: instance.projectID,
-		ServiceID: serviceID,
-		Roles:     []string{"engineer"}, Capabilities: capabilities,
+		ProjectID:    instance.projectID,
+		ServiceID:    serviceID,
+		Roles:        []string{"engineer"},
+		Capabilities: capabilities,
 	}, instance.key("ac14-service-"+label), nil)
 	created := decodeResult[api.ServiceCreateResult](t, createdResult)
 	issuedResult := instance.smokeCall(ctx, t, admin, api.MethodPost, "service.credential.issue",

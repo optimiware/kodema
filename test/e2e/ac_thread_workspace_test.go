@@ -57,7 +57,8 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	apply := func(label, yaml string) string {
 		return i.smokeApplyPipeline(ctx, t, alice, label+"-"+i.runID, []byte(yaml), i.key("apply-"+label)).PipelineID
 	}
-	first := apply("service", fmt.Sprintf(serviceBuild, agent))
+	servicePipeline := apply("service", fmt.Sprintf(serviceBuild, agent))
+	first := servicePipeline
 	second := apply("container", fmt.Sprintf(containerBuild, i.image, i.projectID, summary))
 	if reverse {
 		first, second = second, first
@@ -65,6 +66,7 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	verify := apply("verify", fmt.Sprintf(readerStage, i.image, "checks_revision: {from: inputs.candidate}"))
 	reader := apply("reader", fmt.Sprintf(readerStage, i.image, ""))
 	delivery := apply("delivery", fmt.Sprintf(deliveryPipeline, i.image))
+	reviewReader := apply("advisory", "writes_work_ref: false\nsettles_thread: false\n"+reviewSubject)
 	defaults := decodeResult[api.CodingDefaultsResult](t, i.smokeCall(ctx, t, admin, api.MethodGet, api.OperationCodingDefaultsRead, api.CodingDefaultsRequest{ProjectID: i.projectID}, "", nil))
 	configured := decodeResult[api.CodingDefaultsResult](t, i.smokeCall(ctx, t, admin, api.MethodPut, api.OperationCodingDefaultsSet, api.CodingDefaultsSetRequest{
 		ProjectID: i.projectID, CodingDefaults: api.CodingDefaults{DefaultCodingPipelineID: first, DefaultRepositoryResourceID: repo.ResourceID, DefaultTargetRef: protectedTargetRef},
@@ -183,7 +185,10 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 		if decision == "revise" {
 			resolve.Note = revisionNote
 		}
-		i.smokeResolve(ctx, t, reviewer, resolve, i.key(label+"-resolve"))
+		resolved := i.smokeResolve(ctx, t, reviewer, resolve, i.key(label+"-resolve"))
+		if (decision == "pass") != (resolved.DecisionID != "") {
+			t.Fatalf("wrong approval evidence for %s", decision)
+		}
 		if decision == "pass" {
 			return wait(bob, execution)
 		}
@@ -209,6 +214,9 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	denied := api.ThreadStartRequest{ThreadID: id, PipelineID: second, ThreadRunOptions: api.ThreadRunOptions{Intent: "build", Instruction: followUp}}
 	_, err := i.invoke(ctx, i.smokeToken(t, harness.PersonaOperator), api.MethodPost, "thread.start", denied, i.key("operator"), &before.LifecycleVersion)
 	workspaceRefusal(t, err, 403, "")
+	// Hold an independent C1 review through the new writer's publication.
+	oldReader := start("pending-review", "stage", reviewReader, "")
+	oldReview := actionByName(t, i.smokeWaitActionRunning(ctx, t, bob, oldReader, "review", time.Minute), "review")
 	b2, c2 := build(start("follow-up", "build", second, followUp), c1.WorkCommit, followUp, harness.PersonaBob, reverse, 2)
 	w := b2.WorkOrder
 	if w.PlanRef != plan || w.SummaryRef != summary || len(w.Feedback) != 1 || w.Feedback[0].Note != revisionNote || w.Feedback[0].WorkCommit != c1.WorkCommit || w.Feedback[0].ExecutionID != revised.ExecutionID {
@@ -231,10 +239,20 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 		}
 	}
 	fresh.compareWorkspace(ctx, t, bob, c2)
+	_, err = i.invoke(ctx, reviewer, api.MethodPost, "execution.request.resolve", api.ExecutionRequestResolveRequest{
+		ExecutionID: oldReader, ActionID: oldReview.ActionID, ExpectedActionVersion: oldReview.Version, Decision: "pass", AllowStale: true,
+	}, i.key("obsolete-pass"), nil)
+	workspaceRefusal(t, err, 409, "stale_candidate")
+	i.smokeCleanupExecution(t, bob, oldReader)
+	c2 = read()
 	denied.ExpectedWorkCommit = &c1.WorkCommit
 	denied.ExpectedWorkRevision = &c1.WorkRevision
 	_, err = i.invoke(ctx, alice, api.MethodPost, "thread.start", denied, i.key("stale"), &c2.LifecycleVersion)
 	workspaceRefusal(t, err, 409, "stale_candidate")
+	verifyC2 := wait(bob, start("verify-c2", "stage", verify, ""))
+	if verifyC2.WorkOrder.WorkCommit != c2.WorkCommit || len(verifyC2.WorkOrder.Feedback) != 0 {
+		t.Fatal("C2 verification inherited C1 feedback")
+	}
 	final := review("approve", "pass", c2)
 	done := i.smokeWaitThreadState(ctx, t, bob, id, "done", time.Minute)
 	if git.lsRemote(ctx, t, url, protectedTargetRef) != c2.WorkCommit {
@@ -242,12 +260,12 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	}
 	report := i.smokeWaitReport(ctx, t, bob, smoke.ReportWant{Resource: repo.ResourceID, Ref: protectedTargetRef, ExpectedBase: base, Candidate: c2.WorkCommit, ServiceID: i.config.GitServiceID(), CorrelationID: final.ExecutionID}, time.Minute)
 	fresh.compareWorkspace(ctx, t, bob, done)
-	reopened := start("reopen", "build", apply("reopen", fmt.Sprintf(serviceBuild, agent)), "Continue after delivery")
+	reopened := start("reopen", "build", servicePipeline, "Continue after delivery")
 	i.smokeWaitActionRunning(ctx, t, bob, reopened, "implement", time.Minute)
 	if cur := read(); cur.State != "open" || cur.WorkCommit != c2.WorkCommit || cur.WriterExecutionID != reopened {
 		t.Fatal("reopen did not preserve C2")
 	}
-	i.smokeCleanupExecution(t, bob, reopened)
+	i.interruptedPush(ctx, t, bob, service, reopened, url, c2)
 	name, probe := "ThreadWorkspace", "TestE2E_AC22ThreadWorkspace"
 	if reverse {
 		name, probe = "ReverseWorkspace", "TestReleaseSmoke-ReverseWorkspace"
@@ -265,12 +283,14 @@ func testThreadWorkspace(t *testing.T, reverse bool) {
 	})
 }
 
-func workspaceRefusal(t *testing.T, err error, status int, reason string) {
+func workspaceRefusal(t *testing.T, err error, status int, reason string) *api.ContinuityErrorDetails {
 	t.Helper()
 	var e *harness.APIError
-	if !errors.As(err, &e) || e.Status != status || reason != "" && !bytes.Contains(e.Raw, []byte(reason)) {
+	var public api.Error
+	if !errors.As(err, &e) || e.Status != status || json.Unmarshal(e.Raw, &public) != nil || reason != "" && (public.Details == nil || public.Details.Reason != reason) {
 		t.Fatalf("expected HTTP %d %s; got %v", status, reason, err)
 	}
+	return public.Details
 }
 
 func (i *live) workspaceClient(t *testing.T, token harness.Secret) *client.HTTPTransport {
@@ -335,12 +355,45 @@ func (i *live) servicePublish(ctx context.Context, t *testing.T, token harness.S
 		content = `test "$(sh ` + file + `)" = empty` + "\n"
 		file = "test-" + file
 	}
+	candidate := pushWorkspace(ctx, t, g, url, view, file, content)
+	i.smokeResolve(ctx, t, token, api.ExecutionRequestResolveRequest{ExecutionID: execution, ActionID: a.ActionID, ExpectedActionVersion: a.Version, Decision: "pass", Outputs: map[string]string{"candidate": candidate, "summary": summary}}, i.key("publish-"+execution))
+}
+
+func pushWorkspace(ctx context.Context, t *testing.T, g *hostGit, url string, view api.ExecutionInspectResult, file, content string) string {
+	w := view.WorkOrder
+	a := actionByName(t, view, "implement")
 	candidate := g.commit(ctx, t, g.dir, file, content, w.Instruction)
-	g.mustRun(ctx, t, g.dir, "push", "-o", fmt.Sprintf("kodema.work=%s:%s:%d", execution, a.ActionID, a.Version), "--force-with-lease="+w.WorkRef+":"+w.WorkCommit, url, candidate+":"+w.WorkRef)
+	g.mustRun(ctx, t, g.dir, "push", "-o", fmt.Sprintf("kodema.work=%s:%s:%d", view.ExecutionID, a.ActionID, a.Version), "--force-with-lease="+w.WorkRef+":"+w.WorkCommit, url, candidate+":"+w.WorkRef)
 	if err := os.RemoveAll(g.root); err != nil {
 		t.Fatal(err)
 	}
-	i.smokeResolve(ctx, t, token, api.ExecutionRequestResolveRequest{ExecutionID: execution, ActionID: a.ActionID, ExpectedActionVersion: a.Version, Decision: "pass", Outputs: map[string]string{"candidate": candidate, "summary": summary}}, i.key("publish-"+execution))
+	return candidate
+}
+
+// Lose the service after the managed push, before it can report success.
+// Stop the abandoned request, inspect drift and deliberately retain C2.
+func (i *live) interruptedPush(ctx context.Context, t *testing.T, bob, service harness.Secret, execution, url string, c2 api.ThreadReadResult) {
+	view := i.smokeInspect(ctx, t, service, execution)
+	g := i.serviceCheckout(ctx, t, service, url, view.WorkOrder.CheckoutCommit)
+	tip := pushWorkspace(ctx, t, g, url, view, "interrupted-"+c2.ThreadID, "unfinished")
+	i.smokeCleanupExecution(t, bob, execution)
+	cur := i.smokeTaskRead(ctx, t, bob, c2.ThreadID)
+	if cur.WorkCommit != c2.WorkCommit || cur.WorkRevision != 2 || cur.WriterExecutionID != "" {
+		t.Fatal("abandoned push changed C2")
+	}
+	_, err := i.invoke(ctx, bob, api.MethodPost, "thread.start", api.ThreadStartRequest{ThreadID: c2.ThreadID, ThreadRunOptions: api.ThreadRunOptions{Intent: "build", Instruction: "Continue"}}, i.key("drift"), &cur.LifecycleVersion)
+	d := workspaceRefusal(t, err, 412, "work_ref_mismatch")
+	if d.ObservedWorkCommit == nil || *d.ObservedWorkCommit != tip || d.RecordedWorkCommit == nil || *d.RecordedWorkCommit != c2.WorkCommit {
+		t.Fatal("incorrect drift evidence")
+	}
+	req := api.RevisionRepairRequest{ThreadID: c2.ThreadID, RepositoryResourceID: c2.RepositoryResourceID, RepositoryBindingVersion: c2.RepositoryBindingVersion, WorkRef: c2.WorkRef, ExpectedWorkCommit: c2.WorkCommit, ExpectedWorkRevision: 2, ObservedWorkCommit: tip, Reason: "Preserve delivered change and isolate interrupted push"}
+	reset := func() api.RevisionRepairResult {
+		return decodeResult[api.RevisionRepairResult](t, i.smokeCall(ctx, t, bob, api.MethodPost, api.OperationResetRevision, req, i.key("reset"), &cur.LifecycleVersion))
+	}
+	repaired := reset()
+	if !reflect.DeepEqual(reset(), repaired) || repaired.WorkRef == c2.WorkRef || !repaired.WorkRefUnborn || repaired.WorkCommit != c2.WorkCommit || repaired.WorkRevision != 2 || i.newHostGit(t, harness.PersonaBob, "recovery").lsRemote(ctx, t, url, c2.WorkRef) != tip {
+		t.Fatal("reset lost or adopted the interrupted push")
+	}
 }
 
 func (i *live) exploreWorkspace(ctx context.Context, t *testing.T, bob harness.Secret, c1 api.ThreadReadResult, plan, url string) []api.TurnView {
@@ -371,8 +424,8 @@ func (i *live) exploreWorkspace(ctx context.Context, t *testing.T, bob harness.S
 		turns = append(turns, claim.Turn)
 		survivor = claim
 	}
-	if _, err := client.TurnCancel(ctx, tr, api.TurnCancelRequest{TurnID: turns[0].TurnID, Reason: "Use one plan"}); err != nil {
-		t.Fatal(err)
+	if result, err := client.TurnCancel(ctx, tr, api.TurnCancelRequest{TurnID: turns[0].TurnID, Reason: "Use one plan"}); err != nil || result.Turn.State != "cancelled" {
+		t.Fatalf("cancel sibling: %s, %v", result.Turn.State, err)
 	}
 	s := survivor.Turn
 	complete, err := client.TurnComplete(ctx, i.workspaceClient(t, agents[s.ServiceID]), api.TurnCompleteRequest{TurnID: s.TurnID, Attempt: s.Attempt, ClaimToken: survivor.ClaimToken, Body: "Plan ready", PlanRef: plan, ExpectedPlanRevision: &s.PinnedContext.PlanRevision})
@@ -441,11 +494,10 @@ actions:
       - test "$(git -C repo rev-parse HEAD)" = "$(cat /kodema/inputs/candidate)"
       - git -C repo fsck --strict --no-dangling
       - test "$(sh repo/cart-$KODEMA_THREAD.sh)" = empty
+      - if test -f "repo/test-cart-$KODEMA_THREAD.sh"; then (cd repo && sh "test-cart-$KODEMA_THREAD.sh"); fi
 `
 
-const deliveryPipeline = `writes_work_ref: true
-settles_thread: true
-inputs:
+const reviewSubject = `inputs:
   - {key: resource_id, from: thread.repository_resource_id, required: true}
   - {key: target_ref, from: thread.target_ref, required: true}
   - {key: expected_base, from: thread.expected_base, required: true}
@@ -460,7 +512,9 @@ actions:
       ref: {from: inputs.target_ref}
       expected_base: {from: inputs.expected_base}
       candidate: {from: inputs.candidate}
-  - name: integrate
+`
+
+const deliveryPipeline = "writes_work_ref: true\nsettles_thread: true\n" + reviewSubject + `  - name: integrate
     image: %s
     outputs: [commit]
     commands:

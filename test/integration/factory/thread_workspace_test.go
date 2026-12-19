@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/optimiware/kodema/api"
+	shelloidc "github.com/optimiware/kodema/internal/adapter/integration/oidc"
+	identityfixture "github.com/optimiware/kodema/test/support/boundaries/identity"
 	"github.com/optimiware/kodema/test/support/factory"
 )
 
@@ -34,6 +36,20 @@ actions:
 	}, nil, "create"))
 	request := api.ThreadStartRequest{ThreadID: thread.ThreadID, PipelineID: build.PipelineID,
 		ThreadRunOptions: api.ThreadRunOptions{Intent: "build", Instruction: "Start", RepositoryResourceID: g.ProjectResourceID, TargetRef: gitMainRef}}
+	// A still-valid OIDC session and cached lifecycle grant no authority
+	// after revocation, even before another writer has changed the thread.
+	bob := h.OIDC.Mint(t, identityfixture.TokenSpec{Subject: "bob"})
+	principal, err := shelloidc.PrincipalIDFor(h.OIDC.Issuer, "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.MustREST(h.AdminToken, "membership.grant", api.MembershipGrantRequest{ProjectID: factory.ProjectID, PrincipalID: string(principal), Roles: []string{"engineer"}}, nil, "grant")
+	h.MustREST(bob, "thread.read", api.ThreadReadRequest{ThreadID: thread.ThreadID}, nil, "")
+	version := h.membershipVersion(t, string(principal))
+	h.MustREST(h.AdminToken, "membership.revoke", api.MembershipRevokeRequest{ProjectID: factory.ProjectID, PrincipalID: string(principal)}, &version, "revoke")
+	if _, refusal := h.REST(bob, "thread.start", request, &thread.LifecycleVersion, "revoked"); refusal.Code != api.CodeUnauthenticated || refusal.Details != nil {
+		t.Fatalf("revoked engineer: %+v", refusal)
+	}
 	type outcome struct {
 		key    string
 		result api.Result
@@ -104,7 +120,7 @@ actions:
 	if old := h.waitExecutionTerminal(t, first.ExecutionID); old.State != "cancelled" {
 		t.Fatal("predecessor not cancelled")
 	}
-	run := h.waitActionRunning(t, next.ExecutionID, "implement")
-	h.MustREST(token, "execution.cancel", api.ExecutionCancelRequest{ExecutionID: run.ExecutionID}, &run.Version, "cleanup")
-	h.waitExecutionTerminal(t, run.ExecutionID)
+	h.waitActionRunning(t, next.ExecutionID, "implement")
+	cancelProtectedRefExecution(t, h, next.ExecutionID)
+	h.waitExecutionTerminal(t, next.ExecutionID)
 }

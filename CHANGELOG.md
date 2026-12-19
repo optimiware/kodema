@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+**Unreleased changes**
 
 - Coding threads (#170): opt into project defaults, pinned Explore and Build,
   verified revision publication, agent switching and revision-specific review

@@ -20,7 +20,8 @@ var documentedLiveTests = []string{
 	"TestE2E_AC11Materialization",
 	"TestE2E_AC12Outputs",
 	"TestE2E_AC13OrderedActions",
-	"TestE2E_AC16PlannedWait", "TestE2E_AC22ThreadWorkspace",
+	"TestE2E_AC16PlannedWait",
+	"TestE2E_AC22ThreadWorkspace",
 }
 
 // documentedSmokeSubtests are the six release-smoke scenarios a default run
@@ -31,7 +32,8 @@ var documentedSmokeSubtests = []string{
 	"TestReleaseSmoke/OperatorRetry",
 	"TestReleaseSmoke/ConversationHandoff",
 	"TestReleaseSmoke/ProtectedTask",
-	"TestReleaseSmoke/HumanPush", "TestReleaseSmoke/ReverseWorkspace",
+	"TestReleaseSmoke/HumanPush",
+	"TestReleaseSmoke/ReverseWorkspace",
 }
 
 // TestHarnessDocumentedRunPatternsMatchTests proves every documented live
