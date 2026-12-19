@@ -30,7 +30,7 @@ const (
 // runThread dispatches the ergonomic `kodema thread` subcommands.
 func runThread(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	if len(args) == 0 {
-		return usage(ports.Err, "thread requires a subcommand (create|run|list|show|post|watch|comment|start|restart|prompt|chat|ask|reply|cancel|complete)")
+		return usage(ports.Err, "thread requires a subcommand (create|run|list|show|post|watch|comment|build|adopt-revision|reset-revision|start|restart|prompt|chat|ask|reply|cancel|complete)")
 	}
 	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		return runHelp(ports.Out, ports.Err, append([]string{"thread"}, args[1:]...))
@@ -48,10 +48,10 @@ func runThread(ctx context.Context, config Config, args []string, ports Ports, d
 		return runThreadWatch(ctx, config, args[1:], ports, deps)
 	case "comment":
 		return runTaskComment(ctx, config, args[1:], ports, deps)
-	case "start":
-		return runTaskStartOrRestart(ctx, config, args[1:], ports, deps, false)
-	case "restart":
-		return runTaskStartOrRestart(ctx, config, args[1:], ports, deps, true)
+	case "adopt-revision", "reset-revision":
+		return runRevisionRepair(ctx, config, args[0], args[1:], ports, deps)
+	case "build", "start", "restart":
+		return runTaskStartOrRestart(ctx, config, args[1:], ports, deps, args[0])
 	case "prompt":
 		return runTaskPrompt(ctx, config, args[1:], ports, deps)
 	case "chat":
@@ -102,7 +102,9 @@ func runTaskCreate(ctx context.Context, config Config, args []string, ports Port
 	spec.listFlag(&inputPairs, "--input")
 	spec.stringFlag(&expectedBaseFromRef, "--expected-base-from-ref")
 	spec.listFlag(&metaPairs, "--meta", "--metadata")
+	var admission admissionFlags
 	if start {
+		admission.bind(spec)
 		spec.boolFlag(&completesThreadFlag, "--completes-thread")
 		spec.boolFlag(&noCompleteFlag, "--no-complete")
 	}
@@ -134,7 +136,13 @@ func runTaskCreate(ctx context.Context, config Config, args []string, ports Port
 		return usage(ports.Err, fmt.Sprintf("thread %s requires --title <text>", subcmd))
 	}
 	pipelineTarget := strings.TrimSpace(pipelineFlag)
-	if start && pipelineTarget == "" {
+	if err := admission.resolve(seen, ports.In); err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if seen["--pipeline"] && pipelineTarget == "" {
+		return usage(ports.Err, "empty --pipeline")
+	}
+	if start && pipelineTarget == "" && admission.Intent != api.IntentBuild {
 		return usage(ports.Err, "thread run requires --pipeline <name|id>")
 	}
 	inputs, err := parseKeyValues(inputPairs, "input")
@@ -177,14 +185,15 @@ func runTaskCreate(ctx context.Context, config Config, args []string, ports Port
 		if start {
 			operation = "thread.create_and_start"
 			req := api.ThreadCreateAndStartRequest{
-				ProjectID:       projectID,
-				ParentID:        strings.TrimSpace(parentFlag),
-				Title:           titleFlag,
-				Description:     descFlag,
-				PipelineID:      pipelineID,
-				Inputs:          inputs,
-				Metadata:        metadata,
-				CompletesThread: completesThread,
+				ThreadRunOptions: admission.ThreadRunOptions,
+				ProjectID:        projectID,
+				ParentID:         strings.TrimSpace(parentFlag),
+				Title:            titleFlag,
+				Description:      descFlag,
+				PipelineID:       pipelineID,
+				Inputs:           inputs,
+				Metadata:         metadata,
+				CompletesThread:  completesThread,
 			}
 			if err := req.Validate(); err != nil {
 				return api.Invocation{}, usage(ports.Err, publicMessage(err))
@@ -234,7 +243,7 @@ func runTaskCreate(ctx context.Context, config Config, args []string, ports Port
 		return status
 	}
 	result, err := ports.Client.Invoke(ctx, invocation)
-	if err != nil && pipelineTarget != "" && !resolvedByName && isNotFoundError(err) {
+	if err != nil && !admission.HasRunOptions() && pipelineTarget != "" && !resolvedByName && isNotFoundError(err) {
 		if resolved, found, lookupErr := resolvePipelineIDByName(ctx, ports, projectID, pipelineTarget); lookupErr == nil && found && resolved != pipelineTarget {
 			retryInv, retryStatus := buildInvocation(resolved, idempotencyKeyFlag)
 			if retryStatus != ExitSuccess {
@@ -244,7 +253,13 @@ func runTaskCreate(ctx context.Context, config Config, args []string, ports Port
 		}
 	}
 	if err != nil {
+		if admission.HasRunOptions() {
+			return admissionFailure(ports.Err, err, invocation.Request, admission.ThreadRunOptions)
+		}
 		return failure(ports.Err, err)
+	}
+	if admission.watch {
+		return watchAdmission(ctx, config, ports, deps, result, format)
 	}
 	if format == OutputJSON {
 		if err := renderResult(ports.Out, OutputJSON, result); err != nil {
@@ -333,6 +348,15 @@ func runTaskShow(ctx context.Context, config Config, args []string, ports Ports,
 		fmt.Fprintf(ports.Out, "current_execution\t%s\n", readView.CurrentExecution)
 	}
 	fmt.Fprintf(ports.Out, "content_version\t%d\nlifecycle_version\t%d\n", readView.ContentVersion, readView.LifecycleVersion)
+	renderCodingThread(ports.Out, readView)
+	if readView.CodingRevision != nil {
+		if readView.CurrentExecution != "" {
+			if ex, err := fetchExecutionInspect(ctx, ports, readView.CurrentExecution); err == nil && ex.WorkOrder != nil {
+				fmt.Fprintf(ports.Out, "intent\t%s\n", ex.WorkOrder.Intent)
+			}
+		}
+		renderExploreTurns(ctx, ports, ports.Out, threadID)
+	}
 	if readView.Question != nil {
 		fmt.Fprintf(ports.Out, "question_id\t%s\nquestion_assignment\t%s\nquestion_version\t%d\nquestion\t%s\n",
 			readView.Question.QuestionID, readView.Question.Assignment, readView.Question.Version, singleLine(readView.Question.Body, 160))
@@ -814,11 +838,10 @@ func sanitizeExpandedKVText(s string) string {
 	return b.String()
 }
 
-func runTaskStartOrRestart(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps, restart bool) int {
-	subcmd := "start"
+func runTaskStartOrRestart(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps, subcmd string) int {
+	restart := subcmd == "restart"
 	operation := "thread.start"
 	if restart {
-		subcmd = "restart"
 		operation = "thread.restart"
 	}
 	if hasHelpFlag(args) {
@@ -838,6 +861,8 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 		idempotencyKeyFlag  string
 	)
 	spec := newArgSpec()
+	var admission admissionFlags
+	admission.bind(spec)
 	if restart {
 		spec.stringFlag(&reasonFlag, "--reason")
 	}
@@ -855,6 +880,29 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 	if err != nil {
 		return usage(ports.Err, err.Error())
 	}
+	if subcmd == "build" {
+		if seen["--intent"] {
+			return usage(ports.Err, "thread build already specifies --intent build")
+		}
+		admission.Intent = api.IntentBuild
+		if len(positionals) == 2 && !seen["--instruction"] {
+			admission.Instruction = positionals[1]
+			seen["--instruction"] = true
+			positionals = positionals[:1]
+		}
+		if !seen["--instruction"] && !admission.stdin {
+			return usage(ports.Err, "thread build requires <thread-id> <instruction> or --stdin")
+		}
+	}
+	if err := admission.resolve(seen, ports.In); err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if seen["--pipeline"] && strings.TrimSpace(pipelineFlag) == "" {
+		return usage(ports.Err, "empty --pipeline")
+	}
+	if seen["--expected-version"] && expectedVerRaw == "" {
+		return usage(ports.Err, "empty --expected-version")
+	}
 	if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
 		return usage(ports.Err, fmt.Sprintf("thread %s requires <thread-id>", subcmd))
 	}
@@ -866,6 +914,9 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 	expectedVer, err := parsePositiveVersion(expectedVerRaw, "--expected-version")
 	if err != nil {
 		return usage(ports.Err, err.Error())
+	}
+	if expectedVer != nil && *expectedVer > api.MaxSafeRevision && admission.HasRunOptions() {
+		return usage(ports.Err, "--expected-version is outside the coding version range")
 	}
 	inputs, err := parseKeyValues(inputPairs, "input")
 	if err != nil {
@@ -920,6 +971,15 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 			return failure(ports.Err, readErr)
 		}
 		readView = fetched
+		if readView.CodingRevision != nil && (len(outputRefs) > 0 || seen["--expected-base-from-ref"]) {
+			return usage(ports.Err, "bound threads use explicit stage or delivery intent and thread bindings, not legacy forwarding")
+		}
+		if expectedVer == nil {
+			if admission.Intent != "" && (readView.ThreadID != threadID || readView.LifecycleVersion == 0 || readView.LifecycleVersion > api.MaxSafeRevision) {
+				return failure(ports.Err, fmt.Errorf("missing or invalid admission snapshot"))
+			}
+			admission.guard(readView)
+		}
 		if expectedVer == nil && readView.LifecycleVersion > 0 {
 			v := readView.LifecycleVersion
 			expectedVer = &v
@@ -952,11 +1012,12 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 		)
 		if restart {
 			req := api.ThreadRestartRequest{
-				ThreadID:        threadID,
-				Reason:          reasonFlag,
-				PipelineID:      pipelineID,
-				Inputs:          inputs,
-				CompletesThread: completesThread,
+				ThreadRunOptions: admission.ThreadRunOptions,
+				ThreadID:         threadID,
+				Reason:           reasonFlag,
+				PipelineID:       pipelineID,
+				Inputs:           inputs,
+				CompletesThread:  completesThread,
 			}
 			if err := req.Validate(); err != nil {
 				return api.Invocation{}, usage(ports.Err, publicMessage(err))
@@ -964,10 +1025,11 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 			input, err = json.Marshal(req)
 		} else {
 			req := api.ThreadStartRequest{
-				ThreadID:        threadID,
-				PipelineID:      pipelineID,
-				Inputs:          inputs,
-				CompletesThread: completesThread,
+				ThreadRunOptions: admission.ThreadRunOptions,
+				ThreadID:         threadID,
+				PipelineID:       pipelineID,
+				Inputs:           inputs,
+				CompletesThread:  completesThread,
 			}
 			if err := req.Validate(); err != nil {
 				return api.Invocation{}, usage(ports.Err, publicMessage(err))
@@ -1000,7 +1062,7 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 		return status
 	}
 	result, err := ports.Client.Invoke(ctx, invocation)
-	if err != nil && pipelineTarget != "" && !resolvedByName && projectID != "" && isNotFoundError(err) {
+	if err != nil && !admission.HasRunOptions() && pipelineTarget != "" && !resolvedByName && projectID != "" && isNotFoundError(err) {
 		if resolved, found, lookupErr := resolvePipelineIDByName(ctx, ports, projectID, pipelineTarget); lookupErr == nil && found && resolved != pipelineTarget {
 			retryInv, retryStatus := buildInvocation(resolved)
 			if retryStatus != ExitSuccess {
@@ -1010,7 +1072,13 @@ func runTaskStartOrRestart(ctx context.Context, config Config, args []string, po
 		}
 	}
 	if err != nil {
+		if admission.HasRunOptions() {
+			return admissionFailure(ports.Err, err, invocation.Request, admission.ThreadRunOptions)
+		}
 		return failure(ports.Err, err)
+	}
+	if admission.watch {
+		return watchAdmission(ctx, config, ports, deps, result, format)
 	}
 	if format == OutputJSON {
 		if err := renderResult(ports.Out, OutputJSON, result); err != nil {

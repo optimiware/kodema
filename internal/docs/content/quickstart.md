@@ -32,12 +32,14 @@ Containers and agents call Kodema's LLM proxy (`/llm/<provider>/*`) and never ho
 
 ## 4. Drive work: local agent CLI or MCP harness
 
-**Local agent CLI loop** (`--kind opencode|claude|codex|pi` — pushes work to `refs/heads/work/<thread-id>`):
+**Local agent CLI loop** (`--kind opencode|claude|codex|pi` — read-only Explore; Build uses an admitted producer):
 
 ```sh
 kodema agent up --kind opencode --model <provider/model>
 kodema thread create --title "Add health endpoint"
-kodema thread prompt <thread-id> "Implement /healthz with tests" --mode implement
+kodema thread prompt <thread-id> "Plan /healthz tests" --mode plan
+# After configuring a coding pipeline (see kodema docs workflows):
+kodema thread build <thread-id> "Implement /healthz with tests"
 kodema thread post <thread-id> --kind chat "Check edge cases"
 kodema thread watch <thread-id> --expand-refs
 kodema thread chat <thread-id>            # interactive thread alternative
@@ -50,9 +52,9 @@ kodema mcp install claude              # or opencode, codex, cursor (--print to 
 kodema docs install --target agents    # or claude, opencode, all
 ```
 
-## 5. Scaffold a 3-pipeline SDLC or review & merge `work/<task-id>` to protected `main`
+## 5. Scaffold a coding or generic SDLC or review & merge `work/<task-id>` to protected `main`
 
-Generate the complete 3-pipeline Reference SDLC (`implement.yaml`, `verify-and-merge.yaml`, `build-and-publish.yaml`, `README.md`) offline in one command:
+Generate the Reference SDLC (`coding-build.yaml`, `coding-verify.yaml`, `coding-delivery.yaml`, `implement.yaml`, `verify-and-merge.yaml`, `build-and-publish.yaml`, `README.md`) offline in one command:
 
 ```sh
 kodema pipeline init                         # writes to .kodema/pipelines/ using active project defaults
@@ -60,7 +62,7 @@ kodema pipeline render .kodema/pipelines/verify-and-merge.yaml
 kodema pipeline apply .kodema/pipelines
 ```
 
-Or inspect built-in templates offline (`kodema pipeline templates` / `kodema pipeline templates show <ref>`), including `kodema/review-gate@v1` (`resource`, `candidate`, `ref`, `expected_base`) and `kodema/merge-main@v1` (`image`, `branch`/`commit`/`from`, `target_ref`, `rebase`) — running `review` and `merge` in the **same execution** requires no `service/merge-coordinator`:
+For coding Build supply an OpenCode + Git image and follow the generated README. For generic workflows inspect built-in templates offline (`kodema pipeline templates` / `kodema pipeline templates show <ref>`), including `kodema/review-gate@v1` (`resource`, `candidate`, `ref`, `expected_base`) and `kodema/merge-main@v1` (`image`, `branch`/`commit`/`from`, `target_ref`, `rebase`) — running `review` and `merge` in the **same execution** requires no `service/merge-coordinator`:
 
 ```yaml
 # review-merge.yaml

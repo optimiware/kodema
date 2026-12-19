@@ -1,7 +1,7 @@
 # Agentic SDLC Examples
 
 A tested, end-to-end suite of SDLC pipelines and Kubernetes NetworkPolicy
-values — starting from the **canonical 3-pipeline Reference SDLC**
+values — starting from the **canonical Reference SDLC**
 ([`examples/sdlc/`](../sdlc/README.md), scaffoldable offline via
 `kodema pipeline init`) and graduating to specialized agent execution patterns
 (Patterns A, B, and C) and high-concurrency merge queues.
@@ -11,7 +11,19 @@ admission parser, service subject contracts, and hermetic multi-stage
 lifecycles by [`examples/sdlc_test.go`](../sdlc_test.go) and
 [`examples/agentic_sdlc_test.go`](../agentic_sdlc_test.go).
 
-## Recommended starting point: Reference 3-Pipeline SDLC (`examples/sdlc/`)
+## Continue a coding thread
+
+Apply `kodema pipeline apply examples/agentic-sdlc/coding-service.yaml` after
+setting both assignments to the actual enabled, agent-capable project service.
+Follow the [Build → verify → revise → another agent walkthrough](../sdlc/README.md).
+The [service producer](coding-service.yaml) inspects its assigned WorkOrder, restores
+`checkout_commit` with a fresh session, and uses the exact admitted Git lease.
+The server verifies the managed update and `candidate` before publication. AI
+review explicitly checks that output. Switch agents by selecting a different
+stored producer pipeline; `--agent-service-id` only asserts the fixed assignment.
+For a sandbox producer bind the child to its parent request using `work_attempt`.
+
+## Generic SDLC (legacy unbound threads)
 
 Most teams should start with the generic 3-pipeline starter covering all six
 SDLC steps (**implement → verify → review → rebase/merge → build → publish**)
@@ -83,7 +95,7 @@ printf '%s' "$ANTHROPIC_API_KEY" | kodema secret set ANTHROPIC_API_KEY --stdin  
 kodema agent up --kind claude --model claude-sonnet-4-6   # or --kind opencode|codex|pi
 kodema thread create --title "Add checkout validation"
 kodema thread prompt <task-id> "Outline the approach" --mode plan --repo shop
-kodema thread chat <task-id> --mode implement --repo shop
+kodema thread chat <task-id> --mode plan --repo shop
 
 # Option 2: Connect your everyday harness over MCP as PM & Orchestrator:
 kodema mcp install claude                # or codex, opencode, cursor
@@ -239,16 +251,31 @@ via OpenCode v2's session model API (note that `#variant` is honored on
 
 ## Pattern C: Option 2 Sandbox mode (`--mode sandbox` + `kodema sandbox serve`)
 
-[`pattern-c-sandbox-polyglot.yaml`](pattern-c-sandbox-polyglot.yaml) separates
-LLM reasoning and session state (the OpenCode service) from ephemeral toolchain
-execution (sandboxes):
+For managed coding, apply [backend](pattern-c-backend.yaml) and
+[frontend](pattern-c-frontend.yaml) separately. Each Build has exactly one
+sandbox writer and a confined read-only AI review of its settled candidate
+output. Configure the service's Git origin and detached read-only checkout
+support for review. The Git companion verifies each sandbox child against its
+assigned parent request. The Go and Node images must include Git.
 
-- `plan` and `ai-review` omit `sandbox_image` and run directly in the OpenCode
-  service with no sandbox container.
-- `implement-backend` launches an ephemeral Go sandbox using stock
-  `docker.io/library/golang:1.24` with `sandbox_caches: go-mod,go-build`.
-- `implement-frontend` launches an ephemeral Node sandbox using stock
-  `docker.io/library/node:22` with `sandbox_caches: npm`.
+```sh
+kodema thread build "$T" 'Implement cart validation in Go' --pipeline "$BACKEND"
+kodema watch "$BACKEND_EXECUTION"
+kodema thread show "$T"   # inspect published backend SHA and revision
+kodema thread build "$T" 'Wire validation into the Node frontend' --pipeline "$FRONTEND" \
+  --expected-work-commit "$BACKEND_SHA" --expected-work-revision "$BACKEND_REVISION"
+kodema watch "$FRONTEND_EXECUTION"
+```
+
+Frontend requires the published candidate and checks out that exact SHA. If
+another writer advances it, inspect and decide again. Verify and deliver the
+frontend revision as in the [coding walkthrough](../sdlc/README.md).
+
+The [legacy single-run example](pattern-c-sandbox-polyglot.yaml) passes backend
+and frontend candidate outputs directly into subsequent subjects, but generic
+sandbox checkout can still reuse a live work branch. Use it only for unbound
+workflows without coding publication or pinned-check guarantees.
+
 - Inside each ephemeral sandbox, `/kodema/bin/kodema sandbox serve` exposes
   `os.Root`-jailed `/workspace` MCP tools (`read_file`, `write_file`,
   `edit_file`, `glob`, `grep`, `bash`) behind constant-time Bearer auth.
@@ -271,7 +298,7 @@ execution (sandboxes):
 Provision the service account with `--role engineer` and issue its credential (`0600` atomic write, omitting plaintext from stdout), start `opencode serve --hostname 127.0.0.1 --port 4096` with the server password from `/var/run/kodema/opencode-server.password`, then launch the Kodema service:
 
 ```sh
-kodema service create opencode-shop --project project-local --role engineer
+kodema service create opencode-shop --project project-local --role engineer --capability agent
 kodema service credential issue opencode-shop \
   --project project-local \
   --ttl 30d \

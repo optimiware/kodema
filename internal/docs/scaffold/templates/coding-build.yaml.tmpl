@@ -1,0 +1,19 @@
+# Supply --image with Git, OpenCode and a configured commit identity before use.
+# coding: true selects WorkOrder v2, harness exec --coding and leased push-work.
+writes_work_ref: true
+settles_thread: false
+inputs:
+  - {key: checkout, from: thread.checkout_commit, required: true}
+  - {key: task, from: thread.instruction, required: true}
+actions:
+  - name: implement
+    uses: kodema/opencode@v1
+    with: {image: "{{ .Image }}", coding: true}
+    publishes_revision: {commit: commit}
+  - name: check
+    image: {{ .Image }}
+    timeout: 20m
+    checks_revision: {from: implement.outputs.commit}
+    commands:
+      - kodema step checkout /workspace/check --coding --from implement
+      - git -C /workspace/check fsck --strict --no-dangling

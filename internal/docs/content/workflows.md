@@ -1,5 +1,58 @@
 # Kodema Workflows
 
+## Coding threads
+
+Discuss with `thread post <id> --kind chat "..."` without mentions. Explore with
+`thread prompt <id> "..." --mode plan`. Neither starts a Build. Generate recipes
+with `kodema pipeline init`, supply an OpenCode + Git image, apply the coding files
+and use stored IDs from `kodema pipeline list`. A project Admin can replace defaults:
+
+```sh
+kodema project coding-defaults read
+kodema project coding-defaults set --expected-version "$CONFIG_VERSION" --pipeline "$BUILD"
+kodema thread create --title 'Empty cart'
+kodema thread build "$T" 'Handle empty carts' --watch
+kodema thread show "$T" --output json
+kodema thread start "$T" --intent stage --pipeline "$VERIFY" --watch
+kodema thread start "$T" --intent delivery --pipeline "$DELIVER" --watch
+kodema revise "$D1" --reason 'Add a regression test'
+kodema thread build "$T" 'Address the review' --pipeline "$SECOND_BUILD" \
+  --expected-work-commit "$C1" --expected-work-revision "$R1"
+```
+
+T is the created thread, D1 the delivery execution. Inspect C1/R1 in `thread show`
+and re-run verification and delivery for each new revision. Review `kodema inspect`
+before approval. Only a fresh matching decision covers that exact candidate and target.
+`--allow-stale` only acknowledges a moved base. `project coding-defaults clear`
+requires the latest config version. The first Build can specify `--repository-resource-id`
+and `--target-ref`; subsequent Builds restore the binding. `--agent-service-id`
+asserts the fixed service of the pipeline. `--reference` passes ordered KV pointers.
+`--stdin` preserves newlines. `thread run --intent build --title ... --instruction ...`
+creates and admits atomically. Only `thread restart` supersedes work; operator retry
+uses `thread start` without overrides. Avoid `--input-from-output` for coding.
+
+On uncertain delivery replay identical input, `--expected-version`, both guards
+(`none` and `0` before publication) and `--idempotency-key`. On stale candidate
+inspect the changed revision before deliberately resubmitting with a new key.
+Wait for an active writer. On `revision_drift`, inspect the exact observed full
+SHA in Git and compare with `thread show`. Human Engineer/Admin with repository
+access: stop writers and reconcile pending receives, then choose **one** repair
+on the open bound thread. Supply all recorded guards without refreshing them:
+
+```sh
+kodema thread adopt-revision "$T" --expected-version "$LIFECYCLE" \
+  --repository-resource-id "$RESOURCE" --repository-binding-version "$BINDING_VERSION" \
+  --work-ref "$WORK_REF" --expected-work-revision "$R1" --expected-work-commit "$C1" \
+  --observed-work-commit "$OBSERVED" --reason 'Inspected and accepted interrupted patch'
+```
+
+Adoption accepts even divergent history as a human revision. Instead use
+`reset-revision` with the same guards to retain the checkout on a fresh unborn
+ref, preserving the old branch. Confirmed deletion uses `--observed-work-commit none`
+and reset only. Neither repair proves action success. If observation changed,
+inspect again. For an occupied first ref or partial legacy binding use a new thread.
+
+
 ## 1. Planned approval gates & 3-way review decisions (`pass | revise | fail`)
 
 Use a `request` action in pipeline YAML when human or service sign-off is part of the planned flow:
@@ -44,7 +97,7 @@ Use `thread.ask` / `thread.reply` when an agent needs clarification or a human d
 
 ## 3. Multi-stage SDLC tasks, decoupled completion, hierarchy, and KV handoffs
 
-Keep an entire feature lifecycle tied to one durable task across multiple pipelines (for example `plan` -> `implement` -> `verify-and-review` -> `merge`):
+For generic unbound workflows only: keep an entire feature lifecycle tied to one durable task across multiple pipelines (for example `plan` -> `implement` -> `verify-and-review` -> `merge`):
 
 - **Decoupled task completion (`completes_thread: false` + `thread.complete`):** Declare `completes_thread: false` at the top of intermediate pipeline YAMLs (or pass `--completes-thread=false` / `--no-complete` on `kodema thread run`, `kodema thread start`, or `kodema thread restart`). Succeeding leaves the task `open` instead of prematurely marking it `done`. When all stages finish, close the task explicitly:
   ```sh
@@ -86,10 +139,10 @@ A Kodema task doubles as a shared, durable conversation thread between teammates
   ```sh
   kodema thread prompt <task-id> "Outline the migration plan" \
     [--service <svc>] [--mode chat|plan] \
-    [--pipeline <name|id>] [--repo <repo>] [--base-ref <ref>] \
+    [--repo <repo>] [--base-ref <ref>] \
     [--session fresh|reuse] [--no-watch]
   ```
-  Without `--pipeline`, sends one durable room prompt frame with explicit `service/<id>` mention(s) (`mode: chat|plan`) to admit disposable read-only agent turn(s) without synthesizing any pipeline or execution, and watches per-target `turn.read` status until terminal unless `--no-watch` is set. Pass `--pipeline <name|id>` to admit a governed pipeline execution (including `implement`/`fix` work).
+  Explore sends one read-only Turn per mentioned agent and shows the submission-time checkout SHA on a bound thread. `--no-watch` returns immediately. Migrate `thread prompt --pipeline` and former `implement`/`fix` conversational modes to `thread build`; use `thread start` for generic execution.
 - **Multi-turn interactive thread loop:**
   ```sh
   kodema thread chat <task-id> [--service <svc>] [--mode chat|plan] [--repo <repo>] [--base-ref <ref>] [--session fresh|reuse] [--watch]
@@ -99,6 +152,7 @@ A Kodema task doubles as a shared, durable conversation thread between teammates
   - `/steer <msg>` / `/pause [msg]` — send an authorized targeted `turn.control` directive to the active agent turn
   - `/note <msg>` — post a human comment only without starting a turn
   - `/mode <chat|plan>` — switch the active conversational turn mode
+  - `/build <instruction>` — start a Build against the displayed revision. `/draft` shows a refused instruction; `/status` explicitly refreshes guards.
   - `/run <pipeline> [k=v...]` — start a governed stored pipeline execution on the thread and tail progress
   - `/status` — refresh thread, execution, and branch status
   - `/quit` — close the SSE stream and exit cleanly

@@ -333,21 +333,23 @@ func runInit(ctx context.Context, config Config, args []string, ports Ports, dep
 	return ExitSuccess
 }
 
-// runProject dispatches `kodema project <create|list>`.
+// runProject dispatches `kodema project <create|list|coding-defaults>`.
 func runProject(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
 	if len(args) == 0 {
-		return usage(ports.Err, "project requires a subcommand (create|list)")
+		return usage(ports.Err, "project requires a subcommand (create|list|coding-defaults)")
 	}
 	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		return runHelp(ports.Out, ports.Err, append([]string{"project"}, args[1:]...))
 	}
 	switch args[0] {
+	case "coding-defaults":
+		return runCodingDefaults(ctx, config, args[1:], ports, deps)
 	case "create":
 		return runProjectCreate(ctx, config, args[1:], ports, deps)
 	case "list", "ls":
 		return runProjectList(ctx, config, args[1:], ports, deps)
 	default:
-		return usage(ports.Err, fmt.Sprintf("unknown project subcommand %q (want create or list)", args[0]))
+		return usage(ports.Err, fmt.Sprintf("unknown project subcommand %q (want create, list or coding-defaults)", args[0]))
 	}
 }
 
@@ -970,4 +972,109 @@ func fetchAllRepositories(ctx context.Context, ports Ports, projectID string) ([
 			return page.Repositories, page.NextCursor
 		},
 	)
+}
+
+func runCodingDefaults(ctx context.Context, config Config, args []string, ports Ports, deps CommandDeps) int {
+	if hasHelpFlag(args) {
+		return runHelp(ports.Out, ports.Err, []string{"project", "coding-defaults"})
+	}
+	var d api.CodingDefaults
+	var project, version, key, output string
+	spec := newArgSpec()
+	spec.stringFlag(&project, "--project", "-p")
+	spec.stringFlag(&d.DefaultCodingPipelineID, "--pipeline")
+	spec.stringFlag(&d.DefaultRepositoryResourceID, "--repository-resource-id")
+	spec.stringFlag(&d.DefaultTargetRef, "--target-ref")
+	spec.stringFlag(&d.DefaultAgentServiceID, "--agent-service-id", "--service")
+	spec.stringFlag(&version, "--expected-version")
+	spec.stringFlag(&key, "--idempotency-key")
+	spec.stringFlag(&output, "--output")
+	pos, seen, err := spec.parse(args)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	if len(pos) == 0 {
+		pos = []string{"read"}
+	}
+	if len(pos) != 1 {
+		return usage(ports.Err, "project coding-defaults [read|set|clear]")
+	}
+	if err := config.Validate(); err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	format, err := resolveOutputFormat(output, config)
+	if err != nil {
+		return usage(ports.Err, err.Error())
+	}
+	project = resolveProject(project, config, ports, deps)
+	if project == "" {
+		return usage(ports.Err, "coding-defaults requires a project")
+	}
+	var req interface{ Validate() error } = api.CodingDefaultsRequest{ProjectID: project}
+	op := api.OperationCodingDefaultsRead
+	switch pos[0] {
+	case "read":
+		if seen["--expected-version"] || seen["--idempotency-key"] {
+			return usage(ports.Err, "read does not take version or key")
+		}
+	case "clear":
+		op = api.OperationCodingDefaultsClear
+	case "set", "configure":
+		op = api.OperationCodingDefaultsSet
+		req = api.CodingDefaultsSetRequest{ProjectID: project, CodingDefaults: d}
+	default:
+		return usage(ports.Err, "project coding-defaults [read|set|clear]")
+	}
+	if op != api.OperationCodingDefaultsSet && d != (api.CodingDefaults{}) {
+		return usage(ports.Err, "only set accepts defaults")
+	}
+	if err := req.Validate(); err != nil {
+		return usage(ports.Err, publicMessage(err))
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return failure(ports.Err, err)
+	}
+	inv := api.Invocation{Operation: op, Request: api.Request{Input: raw}}
+	if op != api.OperationCodingDefaultsRead {
+		v, err := parsePositiveVersion(version, "--expected-version")
+		if err != nil || v == nil || *v > api.MaxSafeRevision {
+			return usage(ports.Err, "supply --expected-version from project coding-defaults read")
+		}
+		inv.Request.ExpectedVersion = v
+		inv.Request.IdempotencyKey, err = makeIdempotencyKey(key, op, deps.Login.Random)
+		if err != nil {
+			return failure(ports.Err, err)
+		}
+	}
+	if err := inv.Validate(); err != nil {
+		return usage(ports.Err, publicMessage(err))
+	}
+	if ports.Client == nil {
+		return failure(ports.Err, fmt.Errorf("no public client is configured"))
+	}
+	result, err := ports.Client.Invoke(ctx, inv)
+	if err != nil {
+		if inv.Request.IdempotencyKey != "" {
+			fmt.Fprintf(ports.Err, "idempotency_key=%s\n", inv.Request.IdempotencyKey)
+		}
+		return failure(ports.Err, err)
+	}
+	if format == OutputJSON {
+		if err := renderResult(ports.Out, format, result); err != nil {
+			return failure(ports.Err, err)
+		}
+		return ExitSuccess
+	}
+	var r api.CodingDefaultsResult
+	if err := json.Unmarshal(result.Body, &r); err != nil {
+		return failure(ports.Err, err)
+	}
+	fmt.Fprintf(ports.Out, "project_id\t%s\ncoding_defaults_version\t%d\n", r.ProjectID, r.CodingDefaultsVersion)
+	if d := r.CodingDefaults; d != nil {
+		fmt.Fprintf(ports.Out, "default_coding_pipeline_id\t%s\ndefault_repository_resource_id\t%s\ndefault_target_ref\t%s\ndefault_agent_service_id\t%s\n", d.DefaultCodingPipelineID, orDash(d.DefaultRepositoryResourceID), orDash(d.DefaultTargetRef), orDash(d.DefaultAgentServiceID))
+	} else {
+		fmt.Fprintln(ports.Out, "coding_defaults\tunconfigured")
+	}
+	return ExitSuccess
 }

@@ -1,6 +1,4 @@
-// Package scaffold embeds and renders Kodema's canonical 3-pipeline Reference
-// SDLC starter bundle (`implement.yaml`, `verify-and-merge.yaml`,
-// `build-and-publish.yaml`, and `README.md`).
+// Package scaffold embeds and renders coding and generic Reference SDLC recipes.
 //
 // This package is neutral and standard-library only so the Userland CLI
 // (`kodema pipeline init`) and example contract tests share the exact same
@@ -18,7 +16,7 @@ import (
 )
 
 // DefaultImage is a real, lightweight, digest-pinned Alpine + git image that
-// lets the scaffolded SDLC pipelines run as an executable dry run out of the
+// lets the generic SDLC pipelines run as an executable dry run out of the
 // box once pulled.
 const DefaultImage = "docker.io/alpine/git:2.49.1@sha256:c0280cf9572316299b08544065d3bf35db65043d5e3963982ec50647d2746e26"
 
@@ -31,7 +29,7 @@ const DefaultDir = ".kodema/pipelines"
 //go:embed templates/*.tmpl
 var templateFS embed.FS
 
-// Options parameterizes the rendered 3-pipeline SDLC starter bundle.
+// Options parameterizes the rendered SDLC starter bundle.
 // Zero values fall back to generic defaults suitable for examples/sdlc/ and
 // offline scaffolding.
 type Options struct {
@@ -66,6 +64,10 @@ type templateSpec struct {
 }
 
 var bundleSpecs = []templateSpec{
+	{outName: "coding-build.yaml", tmplPath: "templates/coding-build.yaml.tmpl"},
+	{outName: "coding-verify.yaml", tmplPath: "templates/coding-verify.yaml.tmpl"},
+	{outName: "coding-delivery.yaml", tmplPath: "templates/coding-delivery.yaml.tmpl"},
+
 	{outName: "implement.yaml", tmplPath: "templates/implement.yaml.tmpl"},
 	{outName: "verify-and-merge.yaml", tmplPath: "templates/verify-and-merge.yaml.tmpl"},
 	{outName: "build-and-publish.yaml", tmplPath: "templates/build-and-publish.yaml.tmpl"},
