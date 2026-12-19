@@ -93,6 +93,9 @@ type CandidateChecks interface {
 // Every boundary is required: a missing seam would silently skip verification,
 // journaling or observation.
 type ServiceConfig struct {
+	// ReceivePending vetoes old-tip refusal while a native receive may
+	// still apply, including after a worker restart.
+	ReceivePending      func(string) bool
 	Checks              CandidateChecks
 	RequireAppliedCheck bool
 	TenantID            id.TenantID
@@ -172,6 +175,7 @@ type BackupManifest struct {
 // smart-HTTP read authorization seam and the atomic ref receive sequence. It
 // starts no process itself and never imports Shell or Kernel internals.
 type Service struct {
+	receivePending      func(string) bool
 	checks              CandidateChecks
 	requireAppliedCheck bool
 	tenant              id.TenantID
@@ -236,17 +240,18 @@ func NewService(config ServiceConfig) (*Service, error) {
 	}
 	return &Service{
 		checks: config.Checks, requireAppliedCheck: config.RequireAppliedCheck,
-		tenant:      tenant,
-		storage:     config.Storage,
-		policies:    config.Policies,
-		executor:    config.Executor,
-		observer:    config.Observer,
-		journal:     config.Journal,
-		verify:      config.Verify,
-		retention:   config.Retention,
-		clock:       config.Clock,
-		keepRefs:    keepRefs,
-		resourceIDs: resourceIDs,
+		tenant:         tenant,
+		storage:        config.Storage,
+		policies:       config.Policies,
+		executor:       config.Executor,
+		observer:       config.Observer,
+		journal:        config.Journal,
+		verify:         config.Verify,
+		retention:      config.Retention,
+		clock:          config.Clock,
+		receivePending: config.ReceivePending,
+		keepRefs:       keepRefs,
+		resourceIDs:    resourceIDs,
 	}, nil
 }
 
@@ -370,6 +375,51 @@ func (service *Service) ResolveRefHead(ctx context.Context, repository, resource
 		state.Commit = ""
 	}
 	return RefState{Ref: ref, Commit: state.Commit}, nil
+}
+
+// ObserveCoding reads one policy snapshot for both mapping and R. The worker
+// has already verified its binding and, when requested, excluded receives.
+// No work-tip equality is assumed: readers still restore the recorded checkout
+// during drift, and only the operation owner can interpret a missing work ref.
+func (service *Service) ObserveCoding(ctx context.Context, q api.GitObservationRequest) (api.GitObservationResult, error) {
+	if err := service.AuthorizeCoding(ctx, q); err != nil {
+		return api.GitObservationResult{}, err
+	}
+	return service.keepRefs.observe(ctx, service.tenant, q)
+}
+
+// AuthorizeCoding is checked before installing a guard, and again under it.
+func (service *Service) AuthorizeCoding(ctx context.Context, q api.GitObservationRequest) error {
+	denied := fault.New(fault.Forbidden, "Git access refused")
+	if !q.Valid() || q.TenantID != string(service.tenant) || !validExactRef(q.Ref) || q.TargetRef != "" && !validExactRef(q.TargetRef) {
+		return denied
+	}
+	var actor Identity
+	switch q.Actor.Kind {
+	case "human":
+		actor.Roles = q.Roles
+	case "service":
+		actor.ServiceID, actor.ProjectScoped = q.Actor.ID, true
+	case "execution":
+		actor.Execution = true
+	}
+	policy, err := service.currentPolicy(ctx, q.Repository)
+	if errors.Is(err, ErrRepositoryUnknown) {
+		return denied
+	}
+	if err != nil {
+		return err
+	}
+	if actor.Validate() != nil || service.VerifyResourceBinding(q.Repository, q.ResourceID, policy) != nil {
+		return denied
+	}
+	if d, err := policy.AuthorizeRead(ReadRequest{Identity: actor}); err != nil || d != DecisionAllow {
+		return denied
+	}
+	if _, protected := policy.ApprovalFor(q.Ref); protected {
+		return denied
+	}
+	return nil
 }
 
 // validExactRef reports whether value is an exact anchored ref safe to pass to
@@ -1112,6 +1162,9 @@ func (service *Service) recoverLocked(ctx context.Context, sourceEventID string)
 		}
 		return RecoveryResult{Entry: reported, Outcome: RecoveryApplied, Report: response, Reported: true}, nil
 	case RecoveryNotApplied:
+		if service.receivePending != nil && service.receivePending(entry.Repository) {
+			return RecoveryResult{Entry: entry, Outcome: RecoveryUnknown}, ErrUncertain
+		}
 		refused, err := service.recordRefused(ctx, entry, nil)
 		if err != nil {
 			return RecoveryResult{Entry: refused}, err

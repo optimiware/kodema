@@ -126,7 +126,9 @@ func (executor *Executor) Run(ctx context.Context, command git.Command) (git.Com
 	environment = append(environment, executor.env...)
 	environment = append(environment, extra...)
 	child.Env = environment
-	child.Stdin = nil
+	if command.Stdin != "" {
+		child.Stdin = strings.NewReader(command.Stdin)
+	}
 	stdout := newBoundedBuffer(executor.maxOut)
 	stderr := newBoundedBuffer(executor.maxOut)
 	child.Stdout = stdout
