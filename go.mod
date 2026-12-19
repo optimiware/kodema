@@ -3,7 +3,6 @@ module github.com/optimiware/kodema
 go 1.27.3
 
 require (
-	github.com/dlclark/regexp2/v2 v2.15.0
 	github.com/jackc/pgx/v5 v5.12.0
 	github.com/nats-io/nats.go v1.55.0
 	go.yaml.in/yaml/v3 v3.0.6

@@ -35,9 +35,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/dlclark/regexp2/v2"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/control/pipeline"
@@ -513,16 +510,9 @@ func exampleCollectSchemaViolations(schema map[string]any, value any, path strin
 			*violations = append(*violations, fmt.Sprintf("%s is %d bytes; at most %d are allowed", path, len(typed), maximum))
 		}
 		if pattern, ok := schema["pattern"].(string); ok {
-			// JSON Schema patterns use ECMAScript, including lookaheads that
-			// Go's regexp does not support. Bound the backtracking matcher.
-			compiled, err := regexp2.Compile(pattern, regexp2.ECMAScript|regexp2.Unicode)
+			matched, err := exampleMatchPattern(pattern, typed)
 			if err != nil {
 				*violations = append(*violations, fmt.Sprintf("%s has an uncompilable pattern %q: %v", path, pattern, err))
-				return
-			}
-			compiled.MatchTimeout = time.Second
-			if matched, err := compiled.MatchString(typed); err != nil {
-				*violations = append(*violations, fmt.Sprintf("%s failed to evaluate pattern %q: %v", path, pattern, err))
 			} else if !matched {
 				*violations = append(*violations, fmt.Sprintf("%s = %q does not match %q", path, typed, pattern))
 			}
@@ -535,6 +525,49 @@ func exampleCollectSchemaViolations(schema map[string]any, value any, path strin
 			}
 		}
 	}
+}
+
+// exampleMatchPattern translates only the exact lookahead forms emitted by
+// api.OperationInputSchema. Each assertion is anchored at its original position;
+// unknown lookaheads reach regexp unchanged and fail compilation.
+func exampleMatchPattern(pattern, value string) (bool, error) {
+	const (
+		heads    = `^refs/heads/`
+		reserved = `HEAD$|(?:internal|work)(?:/|$)`
+		invalid  = `.*(?:\.\.|//|/\.|\.lock(?:/|$)|[/.]$)`
+		name     = `[A-Za-z0-9_][A-Za-z0-9_./-]*$`
+		branch   = `(?!` + invalid + `)` + name
+		admin    = `admin(?:/|$)`
+		repo     = `[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*$`
+		zero     = `(?:0{40}|0{64})$`
+		hexID    = `(?:[0-9a-f]{40}|[0-9a-f]{64})`
+		oid      = `(?!` + zero + `)` + hexID
+	)
+	var exclude string
+	switch pattern {
+	case heads + `(?!` + reserved + `)` + branch:
+		pattern = heads + name
+		exclude = heads + `(?:` + reserved + `|` + invalid + `)`
+	case heads + `(?=work/)` + branch:
+		// The initial 'w' satisfies the first character class of name.
+		pattern = heads + `work/[A-Za-z0-9_./-]*$`
+		exclude = heads + invalid
+	case `^(?!` + admin + `)` + repo:
+		pattern, exclude = `^`+repo, `^`+admin
+	case `^` + oid + `$`:
+		pattern, exclude = `^`+hexID+`$`, `^`+zero
+	case `^(?:` + oid + `)?$`:
+		pattern, exclude = `^`+hexID+`?$`, `^`+zero
+	case `\S`:
+		// ECMAScript whitespace includes Unicode space separators and BOM.
+		pattern = `[^\t-\r\p{Zs}\x{2028}\x{2029}\x{FEFF}]`
+	}
+	matched, err := regexp.MatchString(pattern, value)
+	if err != nil || !matched || exclude == "" {
+		return matched, err
+	}
+	excluded, err := regexp.MatchString(exclude, value)
+	return !excluded && err == nil, err
 }
 
 // exampleWireType names one decoded JSON value's type for a failure message.
