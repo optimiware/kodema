@@ -11,12 +11,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/optimiware/kodema/api"
 	"github.com/optimiware/kodema/internal/apps/kit/servicekit"
+	"github.com/optimiware/kodema/internal/id"
 )
 
 func gitTest(t *testing.T, dir string, args ...string) string {
@@ -161,14 +163,104 @@ type crashStore struct {
 
 type pushCounter struct {
 	servicekit.GitCommandExecutor
-	count int
+	count      int
+	beforePush func()
 }
 
 func (c *pushCounter) Run(ctx context.Context, cmd servicekit.GitCommand) (servicekit.GitCommandResult, error) {
 	if slices.Contains(cmd.Args, "push") {
 		c.count++
+		if c.beforePush != nil {
+			c.beforePush()
+		}
 	}
 	return c.GitCommandExecutor.Run(ctx, cmd)
+}
+
+// Observe contention using an independent file descriptor. Signal only
+// after recovery has seen the live intent and reached its lock boundary.
+type observingRecoveryStore struct {
+	*FileStateStore
+	contended chan error
+}
+
+func (s observingRecoveryStore) LockPush(ctx context.Context, tenant id.TenantID, project id.ProjectID, executionID, actionID string) (ActionRecord, func(), error) {
+	file, err := os.Open(s.actionPath(tenant, project, executionID, actionID) + ".push.lock")
+	if err == nil {
+		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		_ = file.Close()
+	}
+	s.contended <- err
+	return s.FileStateStore.LockPush(ctx, tenant, project, executionID, actionID)
+}
+
+func TestManagedLivePushExcludesRecovery(t *testing.T) {
+	f := newCodingFixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	paused, resume := make(chan struct{}), make(chan struct{})
+	counter := &pushCounter{GitCommandExecutor: f.manager.executor, beforePush: func() {
+		close(paused)
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	}}
+	f.manager.executor = counter
+	driver := &fakeDriver{name: "codex", fn: func(_ context.Context, r TurnRequest, _ func(TurnEvent)) (TurnResult, error) {
+		return TurnResult{Text: "done"}, os.WriteFile(filepath.Join(r.Workdir, "fix"), []byte("ok"), 0600)
+	}}
+	writer := f.adapter(t, driver)
+	writerDone := make(chan error, 1)
+	go func() { writerDone <- writer.RunOnce(ctx) }()
+	select {
+	case <-paused:
+	case err := <-writerDone:
+		t.Fatalf("writer exited before Git: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	other, err := NewFileStateStore(filepath.Dir(f.store.actionsDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, _, err := other.LoadAction(ctx, "tenant", "project", "e1", "a1")
+	if err != nil || intent.Stage != ActionStagePushIntent {
+		t.Fatalf("expected live intent: %s %v", intent.Stage, err)
+	}
+	// A second action can proceed even while this one is inside Git.
+	_, unlock, err := other.LockPush(ctx, "tenant", "project", "e1", "a2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	contended := make(chan error, 1)
+	recovery := f.adapter(t, driver)
+	recovery.store = observingRecoveryStore{other, contended}
+	recoveryDone := make(chan error, 1)
+	go func() { recoveryDone <- recovery.RunOnce(ctx) }()
+	select {
+	case err := <-contended:
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			t.Fatalf("live writer not holding action lock: %v", err)
+		}
+	case err := <-recoveryDone:
+		t.Fatalf("recovery bypassed live writer: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	close(resume)
+	if err = <-writerDone; err != nil {
+		t.Fatal(err)
+	}
+	if err = <-recoveryDone; err != nil {
+		t.Fatal(err)
+	}
+	final, _, err := other.LoadAction(ctx, "tenant", "project", "e1", "a1")
+	if err != nil || !final.Resolved || !final.Pushed || final.Candidate != intent.Candidate || counter.count != 1 || len(driver.reqs) != 1 ||
+		len(f.resolves) != 1 || f.resolves[0].Decision != servicekit.DecisionPass || f.resolves[0].Outputs["sha"] != intent.Candidate {
+		t.Fatalf("live push misclassified: stage=%s pushes=%d resolves=%+v err=%v", final.Stage, counter.count, f.resolves, err)
+	}
 }
 
 func TestManagedCheckpointInterleavedAdapters(t *testing.T) {

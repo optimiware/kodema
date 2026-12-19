@@ -171,6 +171,25 @@ func (store *FileStateStore) LoadAction(ctx context.Context, tenant id.TenantID,
 	return record, true, nil
 }
 
+// LockPush uses a separate per-action flock so a holder can still SaveAction.
+// Process death releases the lock. A timeout is never evidence of a crash.
+func (store *FileStateStore) LockPush(ctx context.Context, tenant id.TenantID, project id.ProjectID, executionID, actionID string) (ActionRecord, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return ActionRecord{}, nil, err
+	}
+	path := store.actionPath(tenant, project, executionID, actionID)
+	release, err := servicekit.AcquireFileLock(path+".push.lock", store.syncDir)
+	if err != nil {
+		return ActionRecord{}, nil, fmt.Errorf("lock managed push: %w", err)
+	}
+	record, _, err := store.LoadAction(ctx, tenant, project, executionID, actionID)
+	if err != nil {
+		release()
+		return ActionRecord{}, nil, err
+	}
+	return record, release, nil
+}
+
 // SaveAction atomically persists one per-action completion/idempotency record.
 func (store *FileStateStore) SaveAction(ctx context.Context, record ActionRecord) error {
 	if err := ctx.Err(); err != nil {

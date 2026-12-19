@@ -477,6 +477,9 @@ type StateStore interface {
 	SaveTask(ctx context.Context, state ThreadState) error
 	LoadAction(ctx context.Context, tenant id.TenantID, project id.ProjectID, executionID, actionID string) (ActionRecord, bool, error)
 	SaveAction(ctx context.Context, record ActionRecord) error
+	// LockPush excludes competing managed pushes and recovery for this action.
+	// The returned checkpoint is read under the lock; release after settlement.
+	LockPush(ctx context.Context, tenant id.TenantID, project id.ProjectID, executionID, actionID string) (ActionRecord, func(), error)
 }
 
 // WorktreeCheckout describes one prepared isolated per-task Git worktree.

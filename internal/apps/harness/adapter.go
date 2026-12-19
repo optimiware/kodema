@@ -915,6 +915,19 @@ func (a *Adapter) executeRegisteredTurn(turnCtx context.Context, turn *activeTur
 	if err != nil {
 		return fmt.Errorf("load harness action checkpoint: %w", err)
 	}
+	// A visible intent can still belong to a live Git invocation. Only
+	// recover the record observed after acquiring the producer's lock.
+	if found && existing.Lease != nil && !existing.Resolved {
+		locked, release, lockErr := a.store.LockPush(callCtx, a.tenant, a.project, scanned.ExecutionID, scanned.ActionID)
+		if lockErr != nil {
+			return lockErr
+		}
+		defer release()
+		if locked.Lease == nil || !sameActionEffect(existing, locked) {
+			return servicekit.ErrStaleVersion
+		}
+		existing = locked
+	}
 	if found && existing.Stage == ActionStageFailureReady {
 		if existing.ThreadID != threadID {
 			return servicekit.ErrStaleVersion
@@ -1628,6 +1641,16 @@ git rev-parse HEAD`)
 	var branch, candidate string
 	var pushed bool
 	if lease != nil {
+		// No provider work runs under this lock. A competing worker may
+		// already have checkpointed a decision while our provider ran.
+		locked, release, lockErr := a.store.LockPush(turnRunCtx, a.tenant, a.project, scanned.ExecutionID, scanned.ActionID)
+		if lockErr != nil {
+			return lockErr
+		}
+		defer release()
+		if locked.Stage != "" || locked.Pushed || locked.Resolved {
+			return servicekit.ErrStaleVersion
+		}
 		refreshed, inspectErr := servicekit.InspectExecution(turnRunCtx, a.handler, current.ExecutionID)
 		if inspectErr != nil {
 			return inspectErr
