@@ -236,26 +236,11 @@ func decodeRequest[T any](call ops.AuthorizedCall) (T, error) {
 	if err != nil {
 		return zero, ops.WireRefusal(err)
 	}
-	// #181 replaces these attempt fences with sandbox linkage and managed
-	// verification. Run options are checked in thread admission after replay.
-	if continuityUnavailable(value) {
-		return zero, fault.New(fault.UnsupportedCapability, "thread continuity is not enabled")
-	}
 	typed, ok := value.(T)
 	if !ok {
 		return zero, fault.New(fault.InternalFailure, "operation request decoded into an unexpected type")
 	}
 	return typed, nil
-}
-
-func continuityUnavailable(request any) bool {
-	switch r := request.(type) {
-	case api.PipelineStartRequest:
-		return r.WorkAttempt != nil
-	case api.VerifyRequest:
-		return r.WorkAttempt != nil
-	}
-	return false
 }
 
 // respond encodes one typed result DTO as the transport result.

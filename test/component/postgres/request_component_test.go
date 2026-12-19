@@ -325,6 +325,7 @@ func TestOutputSubmissionVersusCancelOnPostgreSQL(t *testing.T) {
 		"yaml_sha256": seededContainerYAMLSHA(), "snapshot": pgtest.GoldenJSONOf(rawJSON(runningContainerDocument(t))),
 		"token_nonce": seededNonce, "token_expires_at": seeded.tokenExpires,
 		"workspace_id": "workspace-output", "failure": pgtest.NullValue, "created_at": seeded.created,
+		"work_child_id": pgtest.NullValue,
 	})
 	// derived: staging reduces to a running->running action commit at the
 	// service clock, and actionCommitValues stamps activated_at from commit.At
@@ -572,6 +573,7 @@ func requireCancelledRows(t *testing.T, ctx context.Context, env *requestRaceEnv
 		"yaml_sha256": seededRequestYAMLSHA(), "snapshot": pgtest.GoldenJSONOf(rawJSON(runningRequestDocument(t))),
 		"token_nonce": pgtest.NullValue, "token_expires_at": pgtest.NullValue,
 		"workspace_id": "workspace-request", "failure": pgtest.NullValue, "created_at": seeded.created,
+		"work_child_id": pgtest.NullValue,
 	})
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "actions", map[string]any{"id": string(actionID)}, map[string]any{
 		"id": string(actionID), "execution_id": string(executionID), "tenant_id": "tenant-1", "project_id": "project-1",
@@ -711,6 +713,7 @@ func TestExecutionSettlementPersistsOutputsAndFailureOnPostgreSQL(t *testing.T) 
 			"yaml_sha256": seededContainerYAMLSHA(), "snapshot": pgtest.GoldenJSONOf(rawJSON(runningContainerDocument(t))),
 			"token_nonce": seededNonce, "token_expires_at": seeded.tokenExpires,
 			"workspace_id": "workspace-output", "failure": pgtest.NullValue, "created_at": seeded.created,
+			"work_child_id": pgtest.NullValue,
 		})
 		env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "actions", map[string]any{"id": string(actionID)}, map[string]any{
 			"id": string(actionID), "execution_id": string(executionID), "tenant_id": "tenant-1", "project_id": "project-1",
@@ -753,7 +756,8 @@ func TestExecutionSettlementPersistsOutputsAndFailureOnPostgreSQL(t *testing.T) 
 			"yaml_sha256": seededContainerYAMLSHA(), "snapshot": pgtest.GoldenJSONOf(rawJSON(runningContainerDocument(t))),
 			"token_nonce": seededNonce, "token_expires_at": seeded.tokenExpires,
 			"workspace_id": "workspace-output", "failure": pgtest.NullValue,
-			"created_at": seeded.created,
+			"work_child_id": pgtest.NullValue,
+			"created_at":    seeded.created,
 		})
 		env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "actions", map[string]any{"id": string(actionID)}, map[string]any{
 			"id": string(actionID), "execution_id": string(executionID), "tenant_id": "tenant-1", "project_id": "project-1",
@@ -807,7 +811,8 @@ func TestExecutionSettlementPersistsOutputsAndFailureOnPostgreSQL(t *testing.T) 
 			"yaml_sha256": seededContainerYAMLSHA(), "snapshot": pgtest.GoldenJSONOf(rawJSON(runningContainerDocument(t))),
 			"token_nonce": seededNonce, "token_expires_at": seeded.tokenExpires,
 			"workspace_id": "workspace-output", "failure": `{"kind":"runtime","reason":"workload_exited","detail":"exit status 2"}`,
-			"created_at": seeded.created,
+			"work_child_id": pgtest.NullValue,
+			"created_at":    seeded.created,
 		})
 		env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "actions", map[string]any{"id": string(actionID)}, map[string]any{
 			"id": string(actionID), "execution_id": string(executionID), "tenant_id": "tenant-1", "project_id": "project-1",
@@ -873,8 +878,9 @@ func seedPendingRequestExecution(t *testing.T, env *requestRaceEnv, executionID 
 		"principal_id": "execution-principal-1", "state": "queued", "version": int64(1),
 		"yaml_sha256": pgtest.SHA256(yaml), "snapshot": pgtest.GoldenJSONOf(rawJSON(document)),
 		"token_nonce": pgtest.NullValue, "token_expires_at": pgtest.NullValue,
-		"workspace_id": string(snapshotdoc.DeriveWorkspaceID(executionID)),
-		"failure":      pgtest.NullValue, "created_at": pgtest.FixtureTime,
+		"workspace_id":  string(snapshotdoc.DeriveWorkspaceID(executionID)),
+		"work_child_id": pgtest.NullValue,
+		"failure":       pgtest.NullValue, "created_at": pgtest.FixtureTime,
 	})
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "actions", map[string]any{"id": string(snapshotdoc.DeriveActionID(executionID, 0))}, map[string]any{
 		"id": string(snapshotdoc.DeriveActionID(executionID, 0)), "execution_id": string(executionID),
@@ -1001,8 +1007,9 @@ func TestRequestActivationPersistsExactRowsOnPostgreSQL(t *testing.T) {
 		"principal_id": "execution-principal-1", "state": "running", "version": int64(3),
 		"yaml_sha256": pgtest.SHA256(yaml), "snapshot": pgtest.GoldenJSONOf(rawJSON(document)),
 		"token_nonce": nonce, "token_expires_at": expiry,
-		"workspace_id": string(snapshotdoc.DeriveWorkspaceID(executionID)),
-		"failure":      pgtest.NullValue, "created_at": pgtest.FixtureTime,
+		"workspace_id":  string(snapshotdoc.DeriveWorkspaceID(executionID)),
+		"work_child_id": pgtest.NullValue,
+		"failure":       pgtest.NullValue, "created_at": pgtest.FixtureTime,
 	})
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "actions", map[string]any{"id": string(actionID)}, map[string]any{
 		"id": string(actionID), "execution_id": string(executionID), "tenant_id": "tenant-1", "project_id": "project-1",
@@ -1045,8 +1052,9 @@ func TestRequestActivationPersistsExactRowsOnPostgreSQL(t *testing.T) {
 		"principal_id": "execution-principal-1", "state": "running", "version": int64(3),
 		"yaml_sha256": pgtest.SHA256(yaml), "snapshot": string(document),
 		"token_nonce": nonce, "token_expires_at": expiry,
-		"workspace_id": string(snapshotdoc.DeriveWorkspaceID(executionID)),
-		"failure":      pgtest.NullValue, "created_at": pgtest.FixtureTime,
+		"workspace_id":  string(snapshotdoc.DeriveWorkspaceID(executionID)),
+		"work_child_id": pgtest.NullValue,
+		"failure":       pgtest.NullValue, "created_at": pgtest.FixtureTime,
 	})
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "actions", map[string]any{"id": string(actionID)}, map[string]any{
 		"id": string(actionID), "execution_id": string(executionID),
@@ -1275,7 +1283,8 @@ func TestObservedResolveFailOnPostgreSQL(t *testing.T) {
 		"principal_id": "execution-principal-1", "state": "failed", "version": int64(2),
 		"yaml_sha256": seededRequestYAMLSHA(), "snapshot": pgtest.GoldenJSONOf(rawJSON(runningRequestDocument(t))),
 		"token_nonce": pgtest.NullValue, "token_expires_at": pgtest.NullValue,
-		"workspace_id": "workspace-request",
+		"workspace_id":  "workspace-request",
+		"work_child_id": pgtest.NullValue,
 		"failure": pgtest.GoldenJSONOf(engine.Failure{
 			Kind: engine.FailureRuntime, Reason: "answer_rejected",
 			Detail: "request action was answered with a failing decision",
@@ -1418,8 +1427,9 @@ func TestObservedResolvePassNonLastOnPostgreSQL(t *testing.T) {
 		"principal_id": "execution-principal-1", "state": "running", "version": int64(4),
 		"yaml_sha256": pgtest.SHA256(yaml), "snapshot": pgtest.GoldenJSONOf(rawJSON(document)),
 		"token_nonce": pgtest.NullValue, "token_expires_at": pgtest.NullValue,
-		"workspace_id": string(snapshotdoc.DeriveWorkspaceID(executionID)),
-		"failure":      pgtest.NullValue, "created_at": pgtest.FixtureTime,
+		"workspace_id":  string(snapshotdoc.DeriveWorkspaceID(executionID)),
+		"work_child_id": pgtest.NullValue,
+		"failure":       pgtest.NullValue, "created_at": pgtest.FixtureTime,
 	})
 	env.shard.RequireGoldenRow(t, ctx, env.runtime, env.scope, "actions", map[string]any{"id": string(actionID)}, map[string]any{
 		"id": string(actionID), "execution_id": string(executionID), "tenant_id": "tenant-1", "project_id": "project-1",

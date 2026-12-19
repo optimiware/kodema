@@ -543,6 +543,83 @@ func testCodingGit(t *testing.T, format string) {
 	if state := loadJournalEntry(t, layout.journalDirectory, inflight.SourceEventID).State; state != git.JournalReported {
 		t.Fatalf("late receive became %s", state)
 	}
+	t.Run("stopped-managed-receive", func(t *testing.T) {
+		// Native CAS succeeds but the worker dies before recording post.
+		next := local("commit-tree", tree, "-p", b1, "-m", "unproven")
+		intent := recoveryEntry("missing-post")
+		intent.Managed, intent.ManagedTenant, intent.State = true, repo.TenantID, git.JournalIntended
+		intent.Repository, intent.ResourceID, intent.Ref = repo.Repository, repo.ResourceID, q.Ref
+		intent.ExpectedBase, intent.Candidate = b1, next
+		seedJournalEntry(t, layout.journalDirectory, intent)
+		end := s.beginReceivePack(q.Repository)
+		if end == nil {
+			t.Fatal("cannot begin receive")
+		}
+		local("update-ref", q.Ref, next, b1)
+		end(false)
+		cmd := ReconcileManagedConfig{TenantID: provisionTenantID, StorageRoot: layout.storageRoot, JournalDirectory: layout.journalDirectory,
+			Repository: q.Repository, Ref: q.Ref, SourceEventID: intent.SourceEventID, VerificationID: intent.VerificationID, ObservedCommit: next, ConfirmedStopped: true}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := ReconcileManagedReceive(t.Context(), cmd); err == nil {
+			t.Fatal("ignored orphaned native child")
+		}
+		markers, err := filepath.Glob(filepath.Join(s.guardDir(q.Repository), "receive-*"))
+		if err != nil || len(markers) != 1 {
+			t.Fatal(markers, err)
+		}
+		// Positive stop evidence, as for the late native child above.
+		if err := os.Remove(markers[0]); err != nil {
+			t.Fatal(err)
+		}
+		offlineVerifier := &recoveryVerifier{}
+		cfg.Verify = offlineVerifier
+		s, err = New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RecoverPending(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := ReconcileManagedReceive(t.Context(), cmd); err == nil {
+			t.Fatal("live worker allowed maintenance")
+		}
+		post(git.RefHeadHTTPPath, q, 503)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		local("update-ref", q.Ref, b1, next)
+		if err := ReconcileManagedReceive(t.Context(), cmd); err == nil {
+			t.Fatal("moved tip accepted")
+		}
+		local("update-ref", q.Ref, next, b1)
+		wrong := cmd
+		wrong.Repository = "shop/other"
+		if err := ReconcileManagedReceive(t.Context(), wrong); err == nil {
+			t.Fatal("wrong repository accepted")
+		}
+		for range 2 {
+			if err := ReconcileManagedReceive(t.Context(), cmd); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s, err = New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RecoverPending(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		closed := loadJournalEntry(t, layout.journalDirectory, intent.SourceEventID)
+		if closed.State != git.JournalUnproven || closed.Reportable() || offlineVerifier.calls() != 0 {
+			t.Fatalf("unexpected proof: %+v", closed)
+		}
+		if got := observe(); !q.FenceReceives || got.Commit != next {
+			t.Fatalf("repair observation: %+v", got)
+		}
+		finish()
+	})
 	entry := recoveryEntry("pending")
 	entry.Repository, entry.Ref, entry.State = q.Repository, q.Ref, git.JournalUncertain
 	seedJournalEntry(t, layout.journalDirectory, entry)

@@ -203,7 +203,7 @@ func (s *Server) settled(ctx context.Context, repository, ref string) error {
 			if err != nil {
 				return err
 			}
-			if found && entry.Repository == repository && entry.Ref == ref &&
+			if found && entry.Repository == repository && entry.Ref == ref && entry.State != git.JournalUnproven &&
 				entry.State != git.JournalReported && entry.State != git.JournalRefused {
 				return fault.New(fault.DependencyUnavailable, "unsettled receive")
 			}
