@@ -919,17 +919,16 @@ func (service *Service) Ask(ctx context.Context, command AskCommand) (AskResult,
 		}
 	}
 	coding := current.BaseCommit != "" || unit.Selection.Intent != "" || unit.Selection.Pin != nil
-	if unit.Selection.PipelineID != "" {
-		if coding && !unit.Selection.hasStarter() {
+	// A generic handoff may interrupt a run even when its original
+	// starter cannot start again. Preserve the kind and reauthorize at reply.
+	if coding && unit.Selection.PipelineID != "" {
+		if !unit.Selection.hasStarter() {
 			return AskResult{}, fault.New(fault.VersionConflict, "missing coding starter provenance")
 		}
-		// An unstarted legacy selection has no historical kind. Capture the
-		// current one when binding it; never substitute for a recorded kind.
-		start, starter, err := service.initiatorStartRead(ctx, current.Scope, unit.Selection.Initiator, unit.Selection.InitiatorKind)
+		start, _, err := service.initiatorStartRead(ctx, current.Scope, unit.Selection.Initiator, unit.Selection.InitiatorKind)
 		if err != nil {
 			return AskResult{}, err
 		}
-		unit.Selection.InitiatorKind = starter.Kind
 		authority = append(authority, start)
 	}
 	if coding {

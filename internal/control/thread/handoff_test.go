@@ -58,6 +58,28 @@ func cancelCommand(actor authorize.Principal, expectedLifecycle uint64) thread.C
 	}
 }
 
+func TestGenericAskPreservesOperatorStarterWithoutRequiringFreshStart(t *testing.T) {
+	env := newTestEnv(t)
+	actor := humanActor(engineerPrincipal, tenancy.RoleEngineer)
+	value := baseTask()
+	value.Initiator = operatorPrincipal
+	env.reader.put(value)
+	run := openExecution(2)
+	run.Selection = &thread.Continuation{PipelineID: pipelineID, Initiator: operatorPrincipal, InitiatorKind: identity.KindHuman}
+	env.executions.put(run)
+	_, err := env.service.Ask(t.Context(), askCommand(actor, 4, "Which candidate?", roleAssignment(t, tenancy.RoleReviewer)))
+	requireNoError(t, err, "interrupt generic retry")
+	unit := env.ports.lastAsk(t)
+	if unit.Selection == nil || unit.Selection.Initiator != operatorPrincipal || unit.Selection.InitiatorKind != identity.KindHuman {
+		t.Fatalf("interruption changed the starter: %+v", unit.Selection)
+	}
+	for _, read := range unit.Authority {
+		if read.Operation == "thread.start" {
+			t.Fatal("generic interruption required a new start grant")
+		}
+	}
+}
+
 // TestAskCommitsWaitingHandoff proves ask is one indivisible command: question,
 // waiting state, cancellation of the nonterminal execution at its version,
 // credential revocation, event and publish, with no request action.
