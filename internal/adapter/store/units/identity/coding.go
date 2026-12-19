@@ -38,6 +38,11 @@ func (a *Adapter) CodingAuthority(ctx context.Context, actor authorize.Principal
 		starter = starter || read.Operation == "thread.start"
 	}
 	if actor.Kind == identity.KindService {
+		// Both initial admission and a bound continuation must identify the
+		// same project-owned starter. A tenant worker is not that starter.
+		if starter && actor.Scope != scope {
+			return nil, fault.New(fault.Forbidden, "coding requires a project service")
+		}
 		svc, lock, err := a.ReadCodingService(ctx, service.ServiceReadRequest{Scope: actor.Scope, ServiceID: service.ServiceID(actor.ID)})
 		if err != nil {
 			return nil, err

@@ -137,6 +137,23 @@ func RunIntent(t *testing.T, db backend) {
 		t.Fatalf("expired credential consumed the start: %+v, outcomes %v", retry, live.Outcomes)
 	}
 	live.AuthorityLocks = nil
+	// A project service can be reauthorized as the stored initiator of
+	// a handoff. The answer comes from the independently assigned human.
+	question, err := s.Ask(ctx, thread.AskCommand{Actor: alice, Scope: scope, ThreadID: retry.ThreadID,
+		ExpectedLifecycleVersion: retry.LifecycleVersion, CallerKey: "service-ask", Content: content("service-ask"),
+		Question: "Proceed?", Assignment: request.Assignment{Kind: request.AssignmentRole, Role: tenancy.RoleReviewer}})
+	must(t, err)
+	pending, err := tasks.Get(ctx, scope, retry.ThreadID)
+	must(t, err)
+	resumed, err := s.Reply(ctx, thread.ReplyCommand{Actor: ruth, Scope: scope, ThreadID: retry.ThreadID,
+		QuestionID: pending.Question.ID, ExpectedQuestionVersion: question.QuestionVersion, ExpectedLifecycleVersion: question.LifecycleVersion,
+		Answer: "Yes", CallerKey: "service-reply", Content: content("service-reply")})
+	must(t, err)
+	_, continued, err := aggregates.LoadWithAdmitted(ctx, scope, resumed.ExecutionID)
+	must(t, err)
+	if continued.StartedBy != serviceCmd.Actor.ID || continued.Snapshot.WorkOrder.HandoffAnswer != "Yes" {
+		t.Fatalf("lost project service on continuation: %s", continued.StartedBy)
+	}
 	first, err := s.Create(ctx, cmd)
 	must(t, err)
 	get := func() thread.Thread {
@@ -173,6 +190,22 @@ func RunIntent(t *testing.T, db backend) {
 		Actor: coding.Actor{Kind: "execution", ID: string(second.ExecutionID)}, Commit: live.Tip, At: at}))
 	publish.Writes = append(publish.Writes, store.Write{Table: "actions", ID: string(action.ID), ExpectVersion: 1, Values: map[string]any{"state": "succeeded"}})
 	apply(publish)
+	// A tenant-wide service may be an enforcer, but cannot start a stage
+	// whose continuation would require a project-owned service principal.
+	wide := tenancy.Scope{TenantID: scope.TenantID}
+	_, err = db.Execute(ctx, wide, store.Unit{Writes: []store.Write{insert("services", "tenant-starter", map[string]any{
+		"name": "tenant-starter", "state": "enabled", "roles": []byte(`["engineer"]`), "capabilities": []byte(`[]`), "version": 1,
+	})}})
+	must(t, err)
+	wideActor := identity.Principal{ID: "tenant-starter", Kind: identity.KindService, Scope: wide,
+		Enabled: true, Roles: []tenancy.Role{tenancy.RoleEngineer}, Version: 1}
+	observations := len(live.Requests)
+	_, err = s.Start(ctx, thread.StartCommand{Actor: wideActor, Scope: scope, ThreadID: first.ThreadID, ExpectedLifecycleVersion: 3,
+		CallerKey: "wide", Content: content("wide"), PipelineID: "verify", Run: api.ThreadRunOptions{Intent: "stage"}})
+	requireClass(t, err, fault.Forbidden)
+	if len(live.Requests) != observations || get().LifecycleVersion != 3 {
+		t.Fatal("tenant-wide starter reached workspace admission")
+	}
 	reader, err := s.Start(ctx, thread.StartCommand{Actor: alice, Scope: scope, ThreadID: first.ThreadID, ExpectedLifecycleVersion: 3, CallerKey: "verify",
 		Content: content("verify"), PipelineID: "verify", Run: api.ThreadRunOptions{Intent: "stage"}})
 	must(t, err)
